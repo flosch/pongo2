@@ -11,7 +11,7 @@
 ### Security
 
 - **Autoescape & XSS**:
-  - Stop marking in-template list literals `[...]` safe and stop propagating container safety in `last`, `random`, and non-string `slice`, preventing raw XSS such as `{{ [user_input]|random }}`.
+  - Stop marking in-template list literals `[...]` safe and stop propagating container safety in `last`, `random`, and non-string `slice`, preventing raw XSS such as `{{ [user_input]|random }}`. Mark trusted items safe instead: `[html|safe]`.
   - Escape output of `{% filter %}` through the standard autoescaping writer (`writeValue`), guard nil filter returns, preserve safety on `upper`, and skip autoescaping filters when `{% autoescape off %}` is active.
   - Restrict `safeseq` to string values and reset `isSafe` on field, map-key, and index traversal so marking a container safe never bypasses escaping of its fields or elements.
   - Pass the call-site `ExecutionContext` into macros and `block.Super`, propagate active `{% autoescape %}` state into `{% include %}` and `{% ssi ... parsed %}`, and only mark macro / `block.Super` results safe when autoescaping was enabled.
@@ -223,7 +223,7 @@ pongo2 v7 is the first stable release since v6.1.0. It brings pongo2 significant
 - Prevent stack overflow by limiting macro call depth.
 - Prevent DoS via huge parameters: `floatformat` returns an error for more than 1000 decimals, `center`, `ljust` and `rjust` for more than 10000 padding characters.
 - **[Backwards-Incompatible]** Division and modulo by zero return an execution error. Integer division panicked before, and float division by zero rendered `+Inf`.
-- **[Backwards-Incompatible]** Fix string indexing to return the character instead of the byte value, e.g. `{{ "hello".0 }}` renders `h` instead of `104` (Django compatibility).
+- **[Backwards-Incompatible]** Fix string indexing to return the character instead of the byte value, e.g. `{{ word.0 }}` renders `h` instead of `104` for `word = "hello"` (Django compatibility).
 - Fix `NewSet` to validate that loaders are not nil.
 - Return errors from the template writer from `Execute*` instead of ignoring them.
 - Fix a data race when creating templates concurrently from one template set (#322).
