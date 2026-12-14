@@ -55,6 +55,7 @@ This release brings pongo2 significantly closer to Django template behavior.
 - Fix `widthratio` to use `math.Round` for correct ratio calculation.
 - Fix `ifnotequal` error message to say "ifnotequal" instead of "ifequal".
 - Fix `cycle` and `ifchanged` tags to use per-execution state instead of shared AST node state (fixes race conditions).
+- Fix `FSLoader` resolving templates with OS-specific separators, which broke `embed.FS` and other `fs.FS` loaders on Windows (#373).
 
 ### Refactoring
 

@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"log"
 	"os"
+	"path"
 	"path/filepath"
 )
 
@@ -24,12 +25,15 @@ func NewFSLoader(fs fs.FS) *FSLoader {
 	}
 }
 
+// Abs resolves name relative to the directory of base as a slash-separated fs.FS path.
 func (l *FSLoader) Abs(base, name string) string {
-	return filepath.Join(filepath.Dir(base), name)
+	// fs.FS paths are always slash-separated, so path/filepath must not be used here.
+	return path.Join(path.Dir(base), name)
 }
 
-func (l *FSLoader) Get(path string) (io.Reader, error) {
-	return l.fs.Open(path)
+// Get opens the named template from the underlying fs.FS.
+func (l *FSLoader) Get(name string) (io.Reader, error) {
+	return l.fs.Open(name)
 }
 
 // LocalFilesystemLoader represents a local filesystem loader with basic

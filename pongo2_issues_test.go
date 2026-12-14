@@ -3089,3 +3089,28 @@ func TestBugTrimBlocksImportedMacro(t *testing.T) {
 		}
 	}
 }
+
+// TestIssue373 checks that FSLoader resolves slash-separated fs.FS paths on every OS.
+func TestIssue373(t *testing.T) {
+	memFS := fstest.MapFS{
+		"templates/index.tpl":           &fstest.MapFile{Data: []byte(`{% include "partials/header.tpl" %}body`)},
+		"templates/partials/header.tpl": &fstest.MapFile{Data: []byte("header|")},
+	}
+	loader := pongo2.NewFSLoader(memFS)
+
+	if got, want := loader.Abs("templates/index.tpl", "partials/header.tpl"), "templates/partials/header.tpl"; got != want {
+		t.Errorf("Abs = %q, want %q", got, want)
+	}
+
+	tpl, err := pongo2.NewSet("issue373", loader).FromFile("templates/index.tpl")
+	if err != nil {
+		t.Fatalf("FromFile: %v", err)
+	}
+	got, err := tpl.Execute(nil)
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if want := "header|body"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}

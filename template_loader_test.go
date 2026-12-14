@@ -2,7 +2,6 @@ package pongo2
 
 import (
 	"io"
-	"path/filepath"
 	"testing"
 	"testing/fstest"
 )
@@ -17,7 +16,7 @@ func TestFSLoader(t *testing.T) {
 
 	t.Run("Abs", func(t *testing.T) {
 		absPath := loader.Abs("templates/base.tpl", "child.tpl")
-		expected := filepath.Join("templates", "child.tpl")
+		expected := "templates/child.tpl"
 		if absPath != expected {
 			t.Errorf("Abs = %q, want %q", absPath, expected)
 		}
