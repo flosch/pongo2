@@ -146,6 +146,10 @@ type Token struct {
 	// TrimWhitespaces is true for whitespace-trimming delimiters ({{-, -}}, {%-, -%}).
 	// When true, adjacent whitespace in HTML content should be stripped.
 	TrimWhitespaces bool
+
+	// verbatim marks raw HTML emitted inside a {% verbatim %} block so
+	// surrounding whitespace trimming never alters verbatim content.
+	verbatim bool
 }
 
 // lexerStateFn represents a state function in the lexer's state machine.
@@ -204,15 +208,22 @@ type lexer struct {
 	// inVerbatim is true when inside a {% verbatim %} block.
 	// In verbatim mode, template tags are treated as raw HTML.
 	inVerbatim bool
+
+	// trimNextHTML trims leading whitespace on the next non-verbatim HTML token
+	// (set by {%- verbatim -%} / {% endverbatim -%}).
+	trimNextHTML bool
 }
 
 // String returns a human-readable representation of the token for debugging.
-// Long values (>1000 chars) are truncated to show the beginning and end.
+// Long values (>1000 bytes) are truncated on rune boundaries to show the beginning and end.
 // Format: <Token Typ=TYPE (num) Val='value' Line=N Col=N, WT=bool>
 func (t *Token) String() string {
 	val := t.Val
 	if len(val) > 1000 {
-		val = fmt.Sprintf("%s...%s", val[:10], val[len(val)-5:])
+		runes := []rune(val)
+		if len(runes) > 15 {
+			val = fmt.Sprintf("%s...%s", string(runes[:10]), string(runes[len(runes)-5:]))
+		}
 	}
 
 	typ := ""
@@ -293,12 +304,33 @@ func (l *lexer) length() int {
 //   - TokenSymbol: Whitespace-trimming symbols ({{-, -}}, {%-, -%}) have
 //     TrimWhitespaces set to true and the "-" is removed from Val
 func (l *lexer) emit(t TokenType) {
+	val := l.value()
+	if t == TokenHTML && !l.inVerbatim {
+		if l.trimNextHTML {
+			val = strings.TrimLeft(val, tokenSpaceChars)
+			l.trimNextHTML = false
+		}
+		if len(l.tokens) > 0 {
+			prev := l.tokens[len(l.tokens)-1]
+			if prev.Typ == TokenHTML && !prev.verbatim {
+				prev.Val += val
+				l.start = l.pos
+				l.startline = l.line
+				l.startcol = l.col
+				return
+			}
+		}
+	} else if t == TokenSymbol {
+		l.trimNextHTML = false
+	}
+
 	tok := &Token{
 		Filename: l.name,
 		Typ:      t,
-		Val:      l.value(),
+		Val:      val,
 		Line:     l.startline,
 		Col:      l.startcol,
+		verbatim: t == TokenHTML && l.inVerbatim,
 	}
 
 	if t == TokenString {
@@ -409,9 +441,10 @@ func (l *lexer) emitRemainingHTML() {
 // ignoreSingleLineComment skips over a single-line comment {# ... #}.
 // Comments are not emitted as tokens; they are completely discarded.
 // Reports an error if the comment is not closed or contains a newline.
-func (l *lexer) ignoreSingleLineComment() {
+// Returns true if a comment (or comment error) was processed.
+func (l *lexer) ignoreSingleLineComment() bool {
 	if !strings.HasPrefix(l.input[l.pos:], "{#") {
-		return
+		return false
 	}
 
 	l.emitRemainingHTML()
@@ -423,10 +456,10 @@ func (l *lexer) ignoreSingleLineComment() {
 		switch l.peek() {
 		case EOF:
 			l.errorf("Single-line comment not closed.")
-			return
+			return true
 		case '\n':
 			l.errorf("Newline not permitted in a single-line comment.")
-			return
+			return true
 		}
 
 		if strings.HasPrefix(l.input[l.pos:], "#}") {
@@ -438,33 +471,76 @@ func (l *lexer) ignoreSingleLineComment() {
 		l.next()
 	}
 	l.ignore() // ignore whole comment
+	return true
+}
+
+// matchVerbatimTag checks whether s starts with {% [-]? <spaces> name <spaces> [-]? %}.
+func matchVerbatimTag(s, name string) (width int, trimLeft, trimRight, ok bool) {
+	if !strings.HasPrefix(s, "{%") {
+		return 0, false, false, false
+	}
+	i := 2
+	if i < len(s) && s[i] == '-' {
+		trimLeft = true
+		i++
+	}
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+		i++
+	}
+	if !strings.HasPrefix(s[i:], name) {
+		return 0, false, false, false
+	}
+	i += len(name)
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+		i++
+	}
+	if i < len(s) && s[i] == '-' {
+		trimRight = true
+		i++
+	}
+	if !strings.HasPrefix(s[i:], "%}") {
+		return 0, false, false, false
+	}
+	return i + 2, trimLeft, trimRight, true
 }
 
 // processVerbatimTag handles {% verbatim %} and {% endverbatim %} tags.
 // Content inside verbatim blocks is treated as raw HTML, not parsed as
 // template syntax. This allows including literal {{ }} or {% %} in output.
+// Returns true if a verbatim open/close tag was consumed.
 //
 // TODO: Support verbatim tag names as per Django docs:
 // https://docs.djangoproject.com/en/dev/ref/templates/builtins/#verbatim
-func (l *lexer) processVerbatimTag() {
+func (l *lexer) processVerbatimTag() bool {
 	if l.inVerbatim {
-		// end verbatim
-		if strings.HasPrefix(l.input[l.pos:], "{% endverbatim %}") {
+		if w, _, trimRight, ok := matchVerbatimTag(l.input[l.pos:], "endverbatim"); ok {
 			l.emitRemainingHTML()
-			w := len("{% endverbatim %}")
 			l.pos += w
 			l.col += w
 			l.ignore()
 			l.inVerbatim = false
+			if trimRight {
+				l.trimNextHTML = true
+			}
+			return true
 		}
-	} else if strings.HasPrefix(l.input[l.pos:], "{% verbatim %}") { // tag
+		return false
+	}
+
+	if w, trimLeft, _, ok := matchVerbatimTag(l.input[l.pos:], "verbatim"); ok {
 		l.emitRemainingHTML()
+		if trimLeft && len(l.tokens) > 0 {
+			if prev := l.tokens[len(l.tokens)-1]; prev.Typ == TokenHTML && !prev.verbatim {
+				prev.Val = strings.TrimRight(prev.Val, tokenSpaceChars)
+			}
+		}
 		l.inVerbatim = true
-		w := len("{% verbatim %}")
 		l.pos += w
 		l.col += w
 		l.ignore()
+		return true
 	}
+	return false
 }
 
 // run is the main lexer loop that processes the entire input.
@@ -475,13 +551,17 @@ func (l *lexer) processVerbatimTag() {
 // The loop terminates when EOF is reached or an error occurs.
 func (l *lexer) run() {
 	for {
-		l.processVerbatimTag()
+		if l.processVerbatimTag() {
+			continue
+		}
 
 		if !l.inVerbatim {
 			// Ignore single-line comments {# ... #}
-			l.ignoreSingleLineComment()
-			if l.errored {
-				return
+			if l.ignoreSingleLineComment() {
+				if l.errored {
+					return
+				}
+				continue
 			}
 
 			if strings.HasPrefix(l.input[l.pos:], "{{") || // variable
@@ -563,6 +643,9 @@ outer_loop:
 			}
 		}
 
+		if r := l.peek(); r != EOF {
+			return l.errorf("Unexpected character '%c' within tag/variable.", r)
+		}
 		break
 	}
 
@@ -635,6 +718,8 @@ func (l *lexer) stateString() lexerStateFn {
 			switch l.peek() {
 			case '"', '\'', '\\', 'n', 't', 'r':
 				l.next()
+			case EOF:
+				return l.errorf("Unexpected EOF, string not closed.")
 			default:
 				return l.errorf("Unknown escape sequence: \\%c", l.peek())
 			}

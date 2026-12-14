@@ -237,13 +237,13 @@ func (tpl *Template) applyWhitespaceOptions() {
 
 	for _, t := range tpl.tokens {
 		if tpl.Options.LStripBlocks {
-			if prev.Typ == TokenHTML && t.Typ != TokenHTML && t.Val == "{%" {
+			if prev.Typ == TokenHTML && !prev.verbatim && t.Typ != TokenHTML && t.Val == "{%" {
 				prev.Val = strings.TrimRight(prev.Val, "\t ")
 			}
 		}
 
 		if tpl.Options.TrimBlocks {
-			if prev.Typ != TokenHTML && t.Typ == TokenHTML && prev.Val == "%}" {
+			if prev.Typ != TokenHTML && t.Typ == TokenHTML && !t.verbatim && prev.Val == "%}" {
 				if len(t.Val) > 0 && t.Val[0] == '\n' {
 					t.Val = t.Val[1:]
 				}

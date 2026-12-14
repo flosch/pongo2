@@ -8,11 +8,13 @@ func (p *Parser) parseDocElement() (INode, error) {
 
 	switch t.Typ {
 	case TokenHTML:
-		if left := p.PeekTypeN(-1, TokenSymbol); left != nil && left.TrimWhitespaces {
-			t.Val = strings.TrimLeft(t.Val, tokenSpaceChars)
-		}
-		if right := p.PeekTypeN(1, TokenSymbol); right != nil && right.TrimWhitespaces {
-			t.Val = strings.TrimRight(t.Val, tokenSpaceChars)
+		if !t.verbatim {
+			if left := p.PeekTypeN(-1, TokenSymbol); left != nil && left.TrimWhitespaces {
+				t.Val = strings.TrimLeft(t.Val, tokenSpaceChars)
+			}
+			if right := p.PeekTypeN(1, TokenSymbol); right != nil && right.TrimWhitespaces {
+				t.Val = strings.TrimRight(t.Val, tokenSpaceChars)
+			}
 		}
 		n := &nodeHTML{token: t}
 		p.Consume() // consume HTML element
