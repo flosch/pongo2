@@ -36,6 +36,28 @@ func AsSafeValue(i any) *Value {
 	}
 }
 
+// isMarkedSafe reports whether v, or a *Value or cycle value it wraps, is
+// marked safe and must therefore not be autoescaped.
+func (v *Value) isMarkedSafe() bool {
+	for v != nil {
+		if v.safe {
+			return true
+		}
+		switch inner := v.Interface().(type) {
+		case *Value:
+			v = inner
+		case *tagCycleValue:
+			if inner == nil {
+				return false
+			}
+			v = inner.value
+		default:
+			return false
+		}
+	}
+	return false
+}
+
 func (v *Value) getResolvedValue() reflect.Value {
 	rv := v.val
 	// Unwrap pointers and interfaces to get to the underlying value

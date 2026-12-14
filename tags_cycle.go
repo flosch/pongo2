@@ -83,46 +83,51 @@ func (node *tagCycleNode) Execute(ctx *ExecutionContext, writer TemplateWriter) 
 			return err
 		}
 
-		t.value = val
+		t.value = cycleItemValue(item, val)
 
 		if !t.node.silent {
-			// Apply autoescape like Django's render_value_in_context
-			if ctx.Autoescape && !item.FilterApplied("safe") && val.IsString() {
-				val, err = ctx.template.set.ApplyFilter("escape", val, nil)
-				if err != nil {
-					return err
-				}
-			}
-			if _, err := writer.WriteString(val.String()); err != nil {
-				return err
-			}
+			return writeCycleValue(ctx, writer, t.value)
 		}
 	} else {
 		// Regular call
 
 		cycleValue := &tagCycleValue{
 			node:  node,
-			value: val,
+			value: cycleItemValue(item, val),
 		}
 
 		if node.asName != "" {
 			ctx.Private[node.asName] = cycleValue
 		}
 		if !node.silent {
-			// Apply autoescape like Django's render_value_in_context
-			if ctx.Autoescape && !item.FilterApplied("safe") && val.IsString() {
-				val, err = ctx.template.set.ApplyFilter("escape", val, nil)
-				if err != nil {
-					return err
-				}
-			}
-			if _, err := writer.WriteString(val.String()); err != nil {
-				return err
-			}
+			return writeCycleValue(ctx, writer, cycleValue.value)
 		}
 	}
 
 	return nil
+}
+
+// cycleItemValue marks val as safe if the cycle item applied the safe filter,
+// so the marking survives when the value is later output via its "as" name.
+func cycleItemValue(item IEvaluator, val *Value) *Value {
+	if item.FilterApplied("safe") {
+		return AsSafeValue(val)
+	}
+	return val
+}
+
+// writeCycleValue writes val, HTML-escaping it under autoescape unless it is
+// marked safe (like Django's render_value_in_context).
+func writeCycleValue(ctx *ExecutionContext, writer TemplateWriter, val *Value) error {
+	if ctx.Autoescape && !val.isMarkedSafe() {
+		escaped, err := ctx.template.set.ApplyFilter("escape", val, nil)
+		if err != nil {
+			return err
+		}
+		val = escaped
+	}
+	_, err := writer.WriteString(val.String())
+	return err
 }
 
 // tagCycleParser parses the {% cycle %} tag. It accepts multiple values

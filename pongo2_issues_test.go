@@ -1,6 +1,7 @@
 package pongo2_test
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"strings"
@@ -2576,5 +2577,192 @@ func TestIssue386TrimBlocksExtendsStableAcrossExecuteBlocks(t *testing.T) {
 	}
 	if after != want {
 		t.Errorf("after ExecuteBlocks: got %q, want %q", after, want)
+	}
+}
+
+// testStringer is a non-string value whose String() returns untrusted content.
+type testStringer struct{ body string }
+
+// String returns the wrapped body unmodified.
+func (s testStringer) String() string { return s.body }
+
+// testIntStringer is an int-kinded value whose String() returns markup.
+type testIntStringer int
+
+// String returns a fixed markup string regardless of the underlying int.
+func (testIntStringer) String() string { return "<b>admin</b>" }
+
+// TestBugAutoescapeStringer tests that values implementing fmt.Stringer whose
+// Go kind is not string are HTML-escaped when autoescape is enabled.
+// Bug: escaping was gated on Value.IsString(), but output used Value.String(),
+// which honors fmt.Stringer, so Stringer output was written unescaped (XSS).
+func TestBugAutoescapeStringer(t *testing.T) {
+	const payload = `<script>alert("x")</script>`
+	const escaped = `&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;`
+
+	tests := []struct {
+		name     string
+		template string
+		ctx      pongo2.Context
+		expected string
+	}{
+		{
+			name:     "plain string",
+			template: `{{ x }}`,
+			ctx:      pongo2.Context{"x": payload},
+			expected: escaped,
+		},
+		{
+			name:     "struct stringer",
+			template: `{{ x }}`,
+			ctx:      pongo2.Context{"x": testStringer{payload}},
+			expected: escaped,
+		},
+		{
+			name:     "pointer stringer",
+			template: `{{ x }}`,
+			ctx:      pongo2.Context{"x": &testStringer{payload}},
+			expected: escaped,
+		},
+		{
+			name:     "int-kinded stringer",
+			template: `{{ x }}`,
+			ctx:      pongo2.Context{"x": testIntStringer(1)},
+			expected: "&lt;b&gt;admin&lt;/b&gt;",
+		},
+		{
+			name:     "bytes.Buffer",
+			template: `{{ x }}`,
+			ctx:      pongo2.Context{"x": bytes.NewBufferString(payload)},
+			expected: escaped,
+		},
+		{
+			name:     "strings.Builder",
+			template: `{{ x }}`,
+			ctx: pongo2.Context{"x": func() *strings.Builder {
+				var b strings.Builder
+				b.WriteString(payload)
+				return &b
+			}()},
+			expected: escaped,
+		},
+		{
+			name:     "stringer with safe filter",
+			template: `{{ x|safe }}`,
+			ctx:      pongo2.Context{"x": testStringer{payload}},
+			expected: payload,
+		},
+		{
+			name:     "stringer with autoescape off",
+			template: `{% autoescape off %}{{ x }}{% endautoescape %}`,
+			ctx:      pongo2.Context{"x": testStringer{payload}},
+			expected: payload,
+		},
+		{
+			name:     "stringer with escape filter is not double-escaped",
+			template: `{{ x|escape }}`,
+			ctx:      pongo2.Context{"x": testStringer{payload}},
+			expected: escaped,
+		},
+		{
+			name:     "integer output unchanged",
+			template: `{{ x }}`,
+			ctx:      pongo2.Context{"x": 42},
+			expected: "42",
+		},
+		{
+			name:     "cycle with stringer",
+			template: `{% for n in seq %}{% cycle x %}{% endfor %}`,
+			ctx:      pongo2.Context{"seq": []int{1}, "x": testStringer{payload}},
+			expected: escaped,
+		},
+		{
+			name:     "cycle reference with stringer",
+			template: `{% cycle "a" x as c %}{% cycle c %}`,
+			ctx:      pongo2.Context{"x": testStringer{payload}},
+			expected: "a" + escaped,
+		},
+		{
+			name:     "cycle with stringer and safe filter",
+			template: `{% for n in seq %}{% cycle x|safe %}{% endfor %}`,
+			ctx:      pongo2.Context{"seq": []int{1}, "x": testStringer{payload}},
+			expected: payload,
+		},
+		{
+			name:     "cycle alias is escaped",
+			template: `{% cycle x as c silent %}{{ c }}`,
+			ctx:      pongo2.Context{"x": payload},
+			expected: escaped,
+		},
+		{
+			name:     "cycle alias keeps safe filter",
+			template: `{% cycle x|safe as c silent %}{{ c }}`,
+			ctx:      pongo2.Context{"x": payload},
+			expected: payload,
+		},
+		{
+			name:     "cycle alias with escape filter is not double-escaped",
+			template: `{% cycle x|escape as c silent %}{{ c }}`,
+			ctx:      pongo2.Context{"x": payload},
+			expected: escaped,
+		},
+		{
+			name:     "cycle with escape filter is not double-escaped",
+			template: `{% for n in seq %}{% cycle x|escape %}{% endfor %}`,
+			ctx:      pongo2.Context{"seq": []int{1}, "x": payload},
+			expected: escaped,
+		},
+		{
+			name:     "unsafe value in map[string]any is escaped",
+			template: `{{ m.k }}`,
+			ctx:      pongo2.Context{"m": map[string]any{"k": pongo2.AsValue(payload)}},
+			expected: escaped,
+		},
+		{
+			name:     "safe value in map[string]any is not escaped",
+			template: `{{ m.k }}`,
+			ctx:      pongo2.Context{"m": map[string]any{"k": pongo2.AsSafeValue(payload)}},
+			expected: payload,
+		},
+		{
+			name:     "nested safe value is not escaped",
+			template: `{{ x }}`,
+			ctx:      pongo2.Context{"x": pongo2.AsValue(pongo2.AsSafeValue(payload))},
+			expected: payload,
+		},
+		{
+			name:     "safeseq items are not escaped",
+			template: `{% for i in l|safeseq %}{{ i }}{% endfor %}`,
+			ctx:      pongo2.Context{"l": []string{payload}},
+			expected: payload,
+		},
+		{
+			name:     "safeseq items in cycle are not escaped",
+			template: `{% for i in l|safeseq %}{% cycle i %}{% endfor %}`,
+			ctx:      pongo2.Context{"l": []string{payload}},
+			expected: payload,
+		},
+		{
+			name:     "function returning safe value as any is not escaped",
+			template: `{{ f() }}`,
+			ctx:      pongo2.Context{"f": func() any { return pongo2.AsSafeValue(payload) }},
+			expected: payload,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tpl, err := pongo2.FromString(tt.template)
+			if err != nil {
+				t.Fatalf("parse error: %v", err)
+			}
+			result, err := tpl.Execute(tt.ctx)
+			if err != nil {
+				t.Fatalf("execute error: %v", err)
+			}
+			if result != tt.expected {
+				t.Errorf("got %q, want %q", result, tt.expected)
+			}
+		})
 	}
 }
