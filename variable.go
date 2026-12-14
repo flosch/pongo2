@@ -328,7 +328,7 @@ func (vr *variableResolver) resolveNextPart(
 	}
 
 	// Resolve pointer
-	if current.Kind() == reflect.Ptr {
+	if current.Kind() == reflect.Pointer {
 		current = current.Elem()
 		if !current.IsValid() {
 			return reflect.Value{}, true, nil

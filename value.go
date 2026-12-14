@@ -68,7 +68,7 @@ func (v *Value) isMarkedSafe() bool {
 func (v *Value) getResolvedValue() reflect.Value {
 	rv := v.val
 	// Unwrap pointers and interfaces to get to the underlying value
-	for rv.IsValid() && (rv.Kind() == reflect.Ptr || rv.Kind() == reflect.Interface) {
+	for rv.IsValid() && (rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface) {
 		rv = rv.Elem()
 	}
 	return rv
