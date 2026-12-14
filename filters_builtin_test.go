@@ -4973,3 +4973,92 @@ func TestFilterStringformatBoundsOutput(t *testing.T) {
 		}
 	}
 }
+
+func TestFilterSecurityAndSafetyFixes(t *testing.T) {
+	xss := `<script>alert(1)</script>`
+	escapedXSS := `&lt;script&gt;alert(1)&lt;/script&gt;`
+
+	cases := []struct {
+		name     string
+		tpl      string
+		ctx      Context
+		expected string
+	}{
+		{
+			name:     "safeseq does not mark map elements safe",
+			tpl:      `{% for u in items|safeseq %}{{ u.bio }}{% endfor %}`,
+			ctx:      Context{"items": []map[string]string{{"bio": xss}}},
+			expected: escapedXSS,
+		},
+		{
+			name:     "slice of safe list does not mark elements safe",
+			tpl:      `{{ [u]|slice:"0:1"|last }}|{{ [u]|slice:"0:1"|random }}`,
+			ctx:      Context{"u": xss},
+			expected: escapedXSS + "|" + escapedXSS,
+		},
+		{
+			name:     "escapejs escapes dollar for template literal safety",
+			tpl:      `{{ u|escapejs }}`,
+			ctx:      Context{"u": "${alert(1)}"},
+			expected: `\u0024{alert(1)}`,
+		},
+		{
+			name:     "escapejs escapes double backslash before n",
+			tpl:      `{{ u|escapejs }}`,
+			ctx:      Context{"u": `\\n`},
+			expected: `\u005C\u005Cn`,
+		},
+		{
+			name:     "removetags handles slash separator, quoted gt, null bytes, and preserves whitespace",
+			tpl:      `{{ s|safe|removetags:"script,a" }}`,
+			ctx:      Context{"s": "  <script/src=x>1</script><scr\x00ipt>2</script><a title=\"1 > 2\">3</a>  "},
+			expected: "  123  ",
+		},
+		{
+			name:     "escapeseq|join does not double-escape",
+			tpl:      `{{ ["<b>a</b>", "<i>b</i>"]|escapeseq|join:", " }}`,
+			expected: `&lt;b&gt;a&lt;/b&gt;, &lt;i&gt;b&lt;/i&gt;`,
+		},
+		{
+			name:     "safeseq|join preserves safe elements and escapes unsafe separator",
+			tpl:      `{{ ["<b>a</b>", "<i>b</i>"]|safeseq|join:", " }}|{{ ["<b>a</b>", "<i>b</i>"]|safeseq|join:"<hr>" }}`,
+			expected: `<b>a</b>, <i>b</i>|<b>a</b>&lt;hr&gt;<i>b</i>`,
+		},
+		{
+			name:     "linebreaks and urlize honor isMarkedSafe on cycle values",
+			tpl:      `{% cycle "<b>a</b>\nb"|safe as c silent %}{{ c|linebreaksbr }}`,
+			expected: `<b>a</b><br />b`,
+		},
+		{
+			name:     "cut drops safety whenever argument contains semicolon",
+			tpl:      `{{ "a &amp; b"|safe|cut:"; " }}`,
+			expected: `a &amp;ampb`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tpl, err := FromString(tc.tpl)
+			if err != nil {
+				t.Fatalf("parse(%q): %v", tc.tpl, err)
+			}
+			out, err := tpl.Execute(tc.ctx)
+			if err != nil {
+				t.Fatalf("execute(%q): %v", tc.tpl, err)
+			}
+			if out != tc.expected {
+				t.Errorf("got %q, want %q", out, tc.expected)
+			}
+		})
+	}
+
+	t.Run("safeseq does not mark non-string items safe directly", func(t *testing.T) {
+		res, err := filterSafeseq(AsValue([]map[string]string{{"bio": xss}}), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Index(0).isMarkedSafe() {
+			t.Error("safeseq must not mark map element safe")
+		}
+	})
+}

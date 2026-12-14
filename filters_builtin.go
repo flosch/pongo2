@@ -102,6 +102,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"math/rand"
 	"net/url"
 	"reflect"
@@ -161,7 +162,7 @@ var htmlEscapeReplacer = strings.NewReplacer(
 
 // withInputSafety returns s as a value that is marked safe only if in is.
 func withInputSafety(in *Value, s string) *Value {
-	if in.safe {
+	if in.isMarkedSafe() {
 		return AsSafeValue(s)
 	}
 	return AsValue(s)
@@ -169,7 +170,7 @@ func withInputSafety(in *Value, s string) *Value {
 
 // escapeUnlessSafe returns the string of in, HTML-escaped unless in is marked safe.
 func escapeUnlessSafe(in *Value) string {
-	if in.safe {
+	if in.isMarkedSafe() {
 		return in.String()
 	}
 	return htmlEscapeReplacer.Replace(in.String())
@@ -288,7 +289,7 @@ func init() {
 	// Not preserveSafety: Django escapes join's separator under autoescape, which
 	// pongo2 filters can't do, so a safe list must not make the separator safe.
 	mustRegisterFilter("join", filterJoin)
-	mustRegisterFilter("last", preserveSafety(filterLast))
+	mustRegisterFilter("last", filterLast)
 	mustRegisterFilter("length", filterLength)
 	mustRegisterFilter("length_is", filterLengthis)
 	mustRegisterFilter("linebreaks", preserveSafety(filterLinebreaks))
@@ -299,10 +300,10 @@ func init() {
 	mustRegisterFilter("make_list", filterMakelist)
 	mustRegisterFilter("phone2numeric", preserveSafety(filterPhone2numeric))
 	mustRegisterFilter("pluralize", filterPluralize)
-	mustRegisterFilter("random", preserveSafety(filterRandom))
+	mustRegisterFilter("random", filterRandom)
 	mustRegisterFilter("removetags", preserveSafety(filterRemovetags))
 	mustRegisterFilter("rjust", preserveSafety(filterRjust))
-	mustRegisterFilter("slice", preserveSafety(filterSlice))
+	mustRegisterFilter("slice", filterSlice)
 	mustRegisterFilter("split", filterSplit)
 	// Not preserveSafety (unlike Django): the format string, which may come from
 	// a variable, ends up in the output and must not inherit the input's safety.
@@ -776,10 +777,15 @@ func filterEscapejs(in *Value, param *Value) (*Value, error) {
 			continue
 		}
 
-		// Handle pongo2-specific escape sequences: \r -> \u000D, \n -> \u000A
+		// Handle pongo2-specific escape sequences: \r -> \u000D, \n -> \u000A,
+		// and \\ -> \u005C\u005C so \\n does not turn into \u005C\u000A.
 		if c == '\\' && idx+size < len(sin) {
 			nextByte := sin[idx+size]
 			switch nextByte {
+			case '\\':
+				b.WriteString(`\u005C\u005C`)
+				idx += size + 1
+				continue
 			case 'r':
 				b.WriteString(`\u000D`)
 				idx += size + 1
@@ -792,7 +798,7 @@ func filterEscapejs(in *Value, param *Value) (*Value, error) {
 		}
 
 		switch {
-		// Characters that must be escaped for JavaScript string safety
+		// Characters that must be escaped for JavaScript string and template-literal safety
 		case c == '\\':
 			b.WriteString(`\u005C`)
 		case c == '\'':
@@ -801,6 +807,8 @@ func filterEscapejs(in *Value, param *Value) (*Value, error) {
 			b.WriteString(`\u0022`)
 		case c == '`':
 			b.WriteString(`\u0060`)
+		case c == '$':
+			b.WriteString(`\u0024`)
 		case c == '<':
 			b.WriteString(`\u003C`)
 		case c == '>':
@@ -969,7 +977,7 @@ func filterAddslashesStr(in Value, _ Value) (string, bool, error) {
 func filterCutCore(in Value, param Value) (string, bool) {
 	arg := param.String()
 	out := strings.ReplaceAll(in.String(), arg, "")
-	return out, arg != ";" && in.isMarkedSafe()
+	return out, !strings.Contains(arg, ";") && in.isMarkedSafe()
 }
 
 func filterCut(in *Value, param *Value) (*Value, error) {
@@ -1229,21 +1237,26 @@ func filterIriencode(in *Value, param *Value) (*Value, error) {
 //	{{ "abc"|join:"-" }}
 //
 // Output: "a-b-c"
-func filterJoinCore(in Value, param Value) (string, bool) {
+func filterJoinCore(in Value, param Value) (out string, safe bool, ok bool) {
 	if !in.CanSlice() {
-		return "", false
+		return "", false, false
 	}
 	sep := param.String()
 	if sep == "" && in.IsString() {
 		// Joining the runes of a string without a separator yields the string.
-		return in.String(), true
+		return in.String(), in.isMarkedSafe(), true
 	}
 
 	var b strings.Builder
 	if in.IsString() {
 		s := in.String()
-		// Exactly the output size, which the value size limit checked.
-		b.Grow(len(s) + max(utf8.RuneCountInString(s)-1, 0)*len(sep))
+		gaps := max(utf8.RuneCountInString(s)-1, 0)
+		if len(sep) == 0 || gaps <= (math.MaxInt-len(s))/len(sep) {
+			grow := len(s) + gaps*len(sep)
+			if grow <= 1<<20 {
+				b.Grow(grow)
+			}
+		}
 		first := true
 		for _, r := range s {
 			if !first {
@@ -1252,42 +1265,62 @@ func filterJoinCore(in Value, param Value) (string, bool) {
 			first = false
 			b.WriteRune(r)
 		}
-		return b.String(), true
+		return b.String(), false, true
 	}
 
 	rv := in.getResolvedValue()
 	n := rv.Len()
+	if n == 0 {
+		return "", false, true
+	}
+
+	// If every item in the sequence is marked safe (e.g. from safeseq or escapeseq),
+	// preserve safety on the joined output while escaping an unsafe separator.
+	allSafe := true
+	items := make([]Value, n)
+	for i := range n {
+		items[i] = valueFromReflect(rv.Index(i))
+		if !items[i].isMarkedSafe() {
+			allSafe = false
+		}
+	}
+
+	joinSep := sep
+	if allSafe && !param.isMarkedSafe() {
+		joinSep = htmlEscapeReplacer.Replace(sep)
+	}
 	for i := range n {
 		if i > 0 {
-			b.WriteString(sep)
+			b.WriteString(joinSep)
 		}
-		item := rv.Index(i)
-		if item.Kind() == reflect.Interface {
-			item = item.Elem()
-		}
-		itemVal := Value{val: item}
-		b.WriteString(itemVal.String())
+		b.WriteString(items[i].String())
 	}
-	return b.String(), true
+	return b.String(), allSafe, true
 }
 
 func filterJoin(in *Value, param *Value) (*Value, error) {
-	s, ok := filterJoinCore(*in, *param)
+	s, safe, ok := filterJoinCore(*in, *param)
 	if !ok {
 		return in, nil
+	}
+	if safe {
+		return AsSafeValue(s), nil
 	}
 	return AsValue(s), nil
 }
 
 func filterJoinVal(in Value, param Value) (Value, error) {
-	s, ok := filterJoinCore(in, param)
+	s, safe, ok := filterJoinCore(in, param)
 	if !ok {
 		return in, nil
 	}
 	if s == "" {
+		if safe {
+			return *valueSafeEmpty, nil
+		}
 		return *valueEmpty, nil
 	}
-	return Value{val: reflect.ValueOf(s)}, nil
+	return Value{val: reflect.ValueOf(s), safe: safe}, nil
 }
 
 // filterLast returns the last element of a slice/array or the last character
@@ -1769,7 +1802,7 @@ func filterUrlize(in *Value, param *Value) (*Value, error) {
 		autoescape = param.Bool()
 	}
 
-	s, err := filterUrlizeHelper(in.String(), autoescape, autoescape && !in.safe, -1)
+	s, err := filterUrlizeHelper(in.String(), autoescape, autoescape && !in.isMarkedSafe(), -1)
 	if err != nil {
 		return nil, &Error{
 			Sender:    "filter:urlize",
@@ -1790,7 +1823,7 @@ func filterUrlize(in *Value, param *Value) (*Value, error) {
 //
 // Output: 'Check out <a href="http://www.reallylongdomainname.com/path" rel="nofollow">www.reallylongdomai…</a>'
 func filterUrlizetrunc(in *Value, param *Value) (*Value, error) {
-	s, err := filterUrlizeHelper(in.String(), true, !in.safe, param.Integer())
+	s, err := filterUrlizeHelper(in.String(), true, !in.isMarkedSafe(), param.Integer())
 	if err != nil {
 		return nil, &Error{
 			Sender:    "filter:urlizetrunc",
@@ -2114,12 +2147,88 @@ var reTagName = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9]*$`)
 // Output: "alert('xss')"
 //
 // Note: For XSS prevention, use a proper HTML sanitization library.
+// removeNamedTagsOnce strips matching HTML tags (case-insensitive) in a single
+// quote-aware pass, handling HTML5 '/' attribute separators and '>' inside
+// quoted attribute values without compiling regexes.
+func removeNamedTagsOnce(s string, tagSet map[string]bool) string {
+	var b strings.Builder
+	last := 0
+	for i := 0; i < len(s); {
+		rel := strings.IndexByte(s[i:], '<')
+		if rel < 0 {
+			break
+		}
+		start := i + rel
+		j := start + 1
+		if j < len(s) && s[j] == '/' {
+			j++
+		}
+		nameStart := j
+		for j < len(s) && ((s[j] >= 'a' && s[j] <= 'z') || (s[j] >= 'A' && s[j] <= 'Z') || (s[j] >= '0' && s[j] <= '9')) {
+			j++
+		}
+		if j == nameStart || j >= len(s) {
+			i = start + 1
+			continue
+		}
+		boundary := s[j]
+		if boundary != '>' && boundary != '/' && !isHTMLWhitespace(boundary) {
+			i = start + 1
+			continue
+		}
+		if !tagSet[strings.ToLower(s[nameStart:j])] {
+			i = start + 1
+			continue
+		}
+		// Scan to closing '>' while respecting quoted attributes.
+		end := -1
+		var quote byte
+		for k := j; k < len(s); k++ {
+			c := s[k]
+			if quote != 0 {
+				if c == quote {
+					quote = 0
+				}
+				continue
+			}
+			if c == '"' || c == '\'' {
+				quote = c
+				continue
+			}
+			if c == '>' {
+				end = k
+				break
+			}
+		}
+		if end < 0 {
+			// Fall back to unquoted '>' if an attribute quote was never closed.
+			if relEnd := strings.IndexByte(s[j:], '>'); relEnd >= 0 {
+				end = j + relEnd
+			}
+		}
+		if end < 0 {
+			i = start + 1
+			continue
+		}
+		if last == 0 {
+			b.Grow(len(s))
+		}
+		b.WriteString(s[last:start])
+		last = end + 1
+		i = last
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
 func filterRemovetags(in *Value, param *Value) (*Value, error) {
-	s := in.String()
+	s := strings.ReplaceAll(in.String(), "\x00", "")
 	tags := strings.Split(param.String(), ",")
 
-	// Build regex patterns for all specified tags
-	var patterns []*regexp.Regexp
+	tagSet := make(map[string]bool, len(tags))
 	for _, tag := range tags {
 		tag = strings.TrimSpace(tag)
 		if tag == "" {
@@ -2131,26 +2240,31 @@ func filterRemovetags(in *Value, param *Value) (*Value, error) {
 				OrigError: fmt.Errorf("invalid tag name '%s'", tag),
 			}
 		}
+		tagSet[strings.ToLower(tag)] = true
+	}
+	if len(tagSet) == 0 {
+		return AsValue(s), nil
+	}
 
-		// Match opening tags (with optional attributes), closing tags, and self-closing tags
-		// Case-insensitive matching
-		// Pattern matches: <tag>, <tag attr>, </tag>, <tag/>, <tag />
-		re, err := regexp.Compile(fmt.Sprintf(`(?i)</?%s(?:\s[^>]*)?/?>`, regexp.QuoteMeta(tag)))
-		if err != nil {
+	const maxIterations = 100
+	for i := range maxIterations {
+		if strings.IndexByte(s, '<') < 0 {
+			return AsValue(s), nil
+		}
+		next := removeNamedTagsOnce(s, tagSet)
+		if next == s {
+			return AsValue(s), nil
+		}
+		s = next
+		if i == maxIterations-1 {
 			return nil, &Error{
 				Sender:    "filter:removetags",
-				OrigError: fmt.Errorf("removetags-filter regexp error with tag '%s': %v", tag, err),
+				OrigError: fmt.Errorf("tag stripping did not converge after max iterations (%d); input may be maliciously crafted", maxIterations),
 			}
 		}
-		patterns = append(patterns, re)
 	}
 
-	result, err := stripTagsIteratively(s, patterns, 100, "filter:removetags")
-	if err != nil {
-		return nil, err
-	}
-
-	return AsValue(result), nil
+	return AsValue(s), nil
 }
 
 // filterRjust right-aligns the value in a field of a given width by padding
@@ -2249,7 +2363,11 @@ func filterSlice(in *Value, param *Value) (*Value, error) {
 		to = vto
 	} // otherwise, the slice remains [x, len]
 
-	return in.Slice(from, to), nil
+	sliced := in.Slice(from, to)
+	if in.IsString() && in.isMarkedSafe() {
+		return AsSafeValue(sliced.String()), nil
+	}
+	return sliced, nil
 }
 
 // reTitleApostrophe matches a lowercase letter followed by an apostrophe and an uppercase letter.
@@ -2970,8 +3088,12 @@ func filterSafeseq(in *Value, param *Value) (*Value, error) {
 		} else {
 			item = key
 		}
-		// Create a new Value marked as safe
-		result = append(result, AsSafeValue(item.Interface()))
+		// Match filterSafe: only mark strings safe so maps/structs cannot leak safety.
+		if item.IsString() {
+			result = append(result, AsSafeValue(item.String()))
+		} else {
+			result = append(result, item)
+		}
 		return true
 	}, func() {})
 
