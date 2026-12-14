@@ -2,8 +2,9 @@ package pongo2
 
 // tagCycleValue holds the current value and state of a cycle.
 type tagCycleValue struct {
-	node  *tagCycleNode
-	value *Value
+	node     *tagCycleNode
+	value    *Value
+	inString bool // guards String() against self-referencing values
 }
 
 // tagCycleNode represents the {% cycle %} tag.
@@ -47,8 +48,14 @@ type tagCycleNode struct {
 	silent   bool
 }
 
-// String returns the string representation of the current cycle value.
+// String returns the string representation of the current cycle value, or an
+// empty string if that value (indirectly) refers back to this cycle value.
 func (cv *tagCycleValue) String() string {
+	if cv.inString {
+		return ""
+	}
+	cv.inString = true
+	defer func() { cv.inString = false }()
 	return cv.value.String()
 }
 

@@ -36,10 +36,14 @@ func AsSafeValue(i any) *Value {
 	}
 }
 
+// maxSafeUnwrapDepth bounds the wrapper chain isMarkedSafe inspects, so
+// self-referencing cycle values cannot make it loop forever.
+const maxSafeUnwrapDepth = 16
+
 // isMarkedSafe reports whether v, or a *Value or cycle value it wraps, is
 // marked safe and must therefore not be autoescaped.
 func (v *Value) isMarkedSafe() bool {
-	for v != nil {
+	for depth := 0; v != nil && depth < maxSafeUnwrapDepth; depth++ {
 		if v.safe {
 			return true
 		}

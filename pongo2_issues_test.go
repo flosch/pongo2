@@ -2766,3 +2766,53 @@ func TestBugAutoescapeStringer(t *testing.T) {
 		})
 	}
 }
+
+// TestBugSelfReferencingCycleValue tests that a cycle value which (indirectly)
+// refers to itself neither hangs nor crashes when it is rendered.
+// Bug: isMarkedSafe followed the wrapper chain without a bound (endless loop)
+// and tagCycleValue.String() recursed until the stack overflowed.
+func TestBugSelfReferencingCycleValue(t *testing.T) {
+	tests := []struct {
+		name     string
+		template string
+		expected string
+	}{
+		{
+			name:     "silent cycle output via alias",
+			template: `{% cycle "a" w as c silent %}{% for w in [c] %}{% cycle c %}{% endfor %}{{ c }}`,
+			expected: "",
+		},
+		{
+			name:     "cycle output via reference",
+			template: `{% cycle "a" w as c %}{% for w in [c] %}{% cycle c %}{% endfor %}`,
+			expected: "a",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tpl, err := pongo2.FromString(tt.template)
+			if err != nil {
+				t.Fatalf("parse error: %v", err)
+			}
+
+			done := make(chan string, 1)
+			go func() {
+				result, err := tpl.Execute(nil)
+				if err != nil {
+					t.Errorf("execute error: %v", err)
+				}
+				done <- result
+			}()
+
+			select {
+			case result := <-done:
+				if result != tt.expected {
+					t.Errorf("got %q, want %q", result, tt.expected)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("rendering a self-referencing cycle value did not terminate")
+			}
+		})
+	}
+}
