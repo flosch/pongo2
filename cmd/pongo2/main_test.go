@@ -8,8 +8,9 @@ import (
 	"testing"
 )
 
-// runIn writes files into a new working directory and runs the command there.
-func runIn(t *testing.T, files map[string]string, stdin string, args ...string) (string, error) {
+// runIn writes files into a new working directory, runs the command there and
+// returns what it wrote to stdout and stderr.
+func runIn(t *testing.T, files map[string]string, stdin string, args ...string) (string, string, error) {
 	t.Helper()
 	dir := t.TempDir()
 	for name, content := range files {
@@ -24,7 +25,7 @@ func runIn(t *testing.T, files map[string]string, stdin string, args ...string) 
 	t.Chdir(dir)
 	var stdout, stderr bytes.Buffer
 	err := run(args, strings.NewReader(stdin), &stdout, &stderr)
-	return stdout.String(), err
+	return stdout.String(), stderr.String(), err
 }
 
 // TestRender checks the rendered output for each data source and flag.
@@ -37,13 +38,13 @@ func TestRender(t *testing.T) {
 		want  string
 	}{
 		{
-			name: "json integers stay integers",
+			name: "json numbers",
 			files: map[string]string{
-				"t":      `{{ port }} {{ port + 1 }} {{ tags|join:"," }}`,
-				"d.json": `{"port": 8080, "tags": ["a", "b"]}`,
+				"t":      `{{ port }} {{ port + 1 }} {{ ratio }} {{ huge }} {{ tags|join:"," }}`,
+				"d.json": `{"port": 8080, "ratio": 0.5, "huge": 1e400, "tags": ["a", "b"]}`,
 			},
 			args: []string{"t", "d.json"},
-			want: "8080 8081 a,b",
+			want: "8080 8081 0.500000 1e400 a,b",
 		},
 		{
 			name: "yaml",
@@ -53,6 +54,12 @@ func TestRender(t *testing.T) {
 			},
 			args: []string{"t", "d.yml"},
 			want: "web 4 a,b",
+		},
+		{
+			name:  "yaml with only comments",
+			files: map[string]string{"t": "ok", "d.yaml": "# nothing here\n"},
+			args:  []string{"t", "d.yaml"},
+			want:  "ok",
 		},
 		{
 			name: "toml",
@@ -67,20 +74,21 @@ func TestRender(t *testing.T) {
 			name: "xml maps like xmltodict",
 			files: map[string]string{
 				"t": `{{ cfg["@id"] }} {{ cfg.mode }} {% for s in cfg.server %}{{ s["@name"] }}={{ s["#text"] }};{% endfor %}` +
-					`{{ cfg.empty|default:"none" }}`,
-				"d.xml": `<cfg id="7"><server name="s1">x</server><server name="s2"/><mode>prod</mode><empty/></cfg>`,
+					`{{ cfg.empty|default:"none" }} {{ cfg.p["#text"] }}/{{ cfg.p.b }} {{ cfg.item }}`,
+				"d.xml": `<cfg xmlns:x="urn:x" id="7"><server name="s1">x</server><server name="s2"/><server name="s3">z</server>` +
+					`<mode>prod</mode><empty/><p>text<b>bold</b></p><x:item>ns</x:item></cfg>`,
 			},
 			args: []string{"t", "d.xml"},
-			want: "7 prod s1=x;s2=;none",
+			want: "7 prod s1=x;s2=;s3=z;none text/bold ns",
 		},
 		{
 			name: "env file",
 			files: map[string]string{
-				"t":     `{{ A }}|{{ B }}|{{ C }}|{{ D }}`,
-				"d.env": "# comment\n\nexport A=1\nB = \"line\\tnext\"\nC='raw\\t'\nD=x=y\r\n",
+				"t":     `{{ A }}|{{ B }}|{{ C }}|{{ D }}|{{ E }}`,
+				"d.env": "# comment\n\nexport A=1\nB = \"line\\tnext\"\nC='raw\\t'\nD=x=y\r\nE=aba\n",
 			},
 			args: []string{"t", "d.env"},
-			want: "1|line\tnext|raw\\t|x=y",
+			want: "1|line\tnext|raw\\t|x=y|aba",
 		},
 		{
 			name: "later files and -D override, nested maps merge",
@@ -91,6 +99,16 @@ func TestRender(t *testing.T) {
 			},
 			args: []string{"t", "a.yaml", "b.json", "-D", "db.port=9", "-D", "extra.key=x"},
 			want: "b u 9 x",
+		},
+		{
+			name: "plain values and maps replace each other",
+			files: map[string]string{
+				"t":      `{{ db }} {{ name.first }} {{ v.w }}`,
+				"a.yaml": "db:\n  host: a\nname: x\n",
+				"b.json": `{"db": "plain", "name": {"first": "y"}}`,
+			},
+			args: []string{"t", "a.yaml", "b.json", "-D", "v=1", "-D", "v.w=2"},
+			want: "plain y 2",
 		},
 		{
 			name:  "template from stdin",
@@ -143,6 +161,12 @@ func TestRender(t *testing.T) {
 			want:  "x",
 		},
 		{
+			name:  "-lstrip-blocks",
+			files: map[string]string{"t": "  {% if true %}x{% endif %}"},
+			args:  []string{"-lstrip-blocks", "t"},
+			want:  "x",
+		},
+		{
 			name: "include resolves relative to the including template",
 			files: map[string]string{
 				"sub/main.tpl": `{% include "part.tpl" %}`,
@@ -154,7 +178,7 @@ func TestRender(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := runIn(t, tt.files, tt.stdin, tt.args...)
+			got, _, err := runIn(t, tt.files, tt.stdin, tt.args...)
 			if err != nil {
 				t.Fatalf("run() error = %v", err)
 			}
@@ -167,7 +191,7 @@ func TestRender(t *testing.T) {
 
 // TestOutputFile checks that -o writes the output to the file instead of stdout.
 func TestOutputFile(t *testing.T) {
-	stdout, err := runIn(t, map[string]string{"t": "hi"}, "", "-o", "out.txt", "t")
+	stdout, _, err := runIn(t, map[string]string{"t": "hi"}, "", "-o", "out.txt", "t")
 	if err != nil {
 		t.Fatalf("run() error = %v", err)
 	}
@@ -183,54 +207,151 @@ func TestOutputFile(t *testing.T) {
 	}
 }
 
-// TestErrors checks that invalid arguments and data fail with a message naming the problem.
-func TestErrors(t *testing.T) {
+// TestExitStatus checks the exit status of runs that do not render, the usage
+// text for -h and invalid usage, and the error message for failures.
+func TestExitStatus(t *testing.T) {
 	tests := []struct {
-		name    string
-		files   map[string]string
-		stdin   string
-		args    []string
-		wantErr string
+		name     string
+		files    map[string]string
+		stdin    string
+		args     []string
+		wantCode int
+		wantErr  string // part of the message on stderr for status 1
 	}{
-		{name: "no arguments", wantErr: errUsage.Error()},
-		{name: "unknown flag", args: []string{"-nope", "t"}, wantErr: errUsage.Error()},
-		{name: "help", args: []string{"-h"}, wantErr: "help requested"},
-		{name: "stdin twice", args: []string{"-", "-"}, wantErr: "can be read only once"},
-		{name: "unknown format", args: []string{"-f", "ini", "t"}, wantErr: `unknown format "ini"`},
+		{name: "help", args: []string{"-h"}, wantCode: 0},
+		{name: "no arguments", wantCode: 2},
+		{name: "unknown flag", args: []string{"-nope", "t"}, wantCode: 2},
+		{name: "stdin twice", args: []string{"-", "-"}, wantCode: 1, wantErr: "can be read only once"},
+		{name: "unknown format", args: []string{"-f", "ini", "t"}, wantCode: 1, wantErr: `unknown format "ini"`},
 		{
-			name:    "unknown extension",
-			files:   map[string]string{"t": "", "d.txt": "a=1"},
-			args:    []string{"t", "d.txt"},
-			wantErr: "d.txt: unknown data format",
+			name:     "missing data file",
+			files:    map[string]string{"t": ""},
+			args:     []string{"t", "d.json"},
+			wantCode: 1,
+			wantErr:  "read data: open d.json",
 		},
 		{
-			name:    "top level is not a mapping",
-			files:   map[string]string{"t": "", "d.yaml": "- 1"},
-			args:    []string{"t", "d.yaml"},
-			wantErr: "d.yaml: the data must be a mapping",
+			name:     "unknown extension",
+			files:    map[string]string{"t": "", "d.txt": "a=1"},
+			args:     []string{"t", "d.txt"},
+			wantCode: 1,
+			wantErr:  "d.txt: unknown data format",
 		},
 		{
-			name:    "data after the json value",
-			files:   map[string]string{"t": "", "d.json": `{"a": 1} {"b": 2}`},
-			args:    []string{"t", "d.json"},
-			wantErr: "unexpected data after",
+			name:     "top level is not a mapping",
+			files:    map[string]string{"t": "", "d.yaml": "- 1"},
+			args:     []string{"t", "d.yaml"},
+			wantCode: 1,
+			wantErr:  "d.yaml: the data must be a mapping",
 		},
 		{
-			name:    "env line without =",
-			files:   map[string]string{"t": "", "d.env": "A=1\nB\n"},
-			args:    []string{"t", "d.env"},
-			wantErr: "line 2: want KEY=VALUE",
+			name:     "broken json",
+			files:    map[string]string{"t": "", "d.json": `{"a": `},
+			args:     []string{"t", "d.json"},
+			wantCode: 1,
+			wantErr:  "d.json: json:",
 		},
-		{name: "template syntax error from stdin", stdin: "{{ x", args: []string{"-"}, wantErr: "parse template"},
-		{name: "template syntax error from file", files: map[string]string{"t": "{{ x"}, args: []string{"t"}, wantErr: "parse template"},
-		{name: "-D without =", files: map[string]string{"t": ""}, args: []string{"-D", "a", "t"}, wantErr: "want key=value"},
-		{name: "-D with empty key part", files: map[string]string{"t": ""}, args: []string{"-D", "a..b=1", "t"}, wantErr: "want key=value"},
+		{
+			name:     "broken yaml",
+			files:    map[string]string{"t": "", "d.yaml": "a: ["},
+			args:     []string{"t", "d.yaml"},
+			wantCode: 1,
+			wantErr:  "d.yaml: yaml:",
+		},
+		{
+			name:     "broken toml",
+			files:    map[string]string{"t": "", "d.toml": "a ="},
+			args:     []string{"t", "d.toml"},
+			wantCode: 1,
+			wantErr:  "d.toml: toml:",
+		},
+		{
+			name:     "broken xml",
+			files:    map[string]string{"t": "", "d.xml": "<a><b></a>"},
+			args:     []string{"t", "d.xml"},
+			wantCode: 1,
+			wantErr:  "d.xml: xml:",
+		},
+		{
+			name:     "xml without root element",
+			files:    map[string]string{"t": "", "d.xml": `<?xml version="1.0"?>`},
+			args:     []string{"t", "d.xml"},
+			wantCode: 1,
+			wantErr:  "d.xml: xml: no root element",
+		},
+		{
+			name:     "data after the json value",
+			files:    map[string]string{"t": "", "d.json": `{"a": 1} {"b": 2}`},
+			args:     []string{"t", "d.json"},
+			wantCode: 1,
+			wantErr:  "unexpected data after",
+		},
+		{
+			name:     "env line without =",
+			files:    map[string]string{"t": "", "d.env": "A=1\nB\n"},
+			args:     []string{"t", "d.env"},
+			wantCode: 1,
+			wantErr:  "line 2: want KEY=VALUE",
+		},
+		{
+			name:     "env value with invalid escape",
+			files:    map[string]string{"t": "", "d.env": `A="\q"`},
+			args:     []string{"t", "d.env"},
+			wantCode: 1,
+			wantErr:  "line 1: invalid quoted value",
+		},
+		{
+			name:     "-D without =",
+			files:    map[string]string{"t": ""},
+			args:     []string{"-D", "a", "t"},
+			wantCode: 1,
+			wantErr:  "want key=value",
+		},
+		{
+			name:     "-D with empty key part",
+			files:    map[string]string{"t": ""},
+			args:     []string{"-D", "a..b=1", "t"},
+			wantCode: 1,
+			wantErr:  "want key=value",
+		},
+		{
+			name:     "template syntax error from stdin",
+			stdin:    "{{ x",
+			args:     []string{"-"},
+			wantCode: 1,
+			wantErr:  "parse template",
+		},
+		{
+			name:     "template syntax error from file",
+			files:    map[string]string{"t": "{{ x"},
+			args:     []string{"t"},
+			wantCode: 1,
+			wantErr:  "parse template",
+		},
+		{
+			name:     "output file cannot be created",
+			files:    map[string]string{"t": ""},
+			args:     []string{"-o", "missing/out.txt", "t"},
+			wantCode: 1,
+			wantErr:  "create output",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := runIn(t, tt.files, tt.stdin, tt.args...)
-			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-				t.Errorf("run() error = %v, want it to contain %q", err, tt.wantErr)
+			_, runStderr, err := runIn(t, tt.files, tt.stdin, tt.args...)
+			var stderr bytes.Buffer
+			code := exitCode(err, &stderr)
+			if code != tt.wantCode {
+				t.Fatalf("exit status = %d, want %d (error: %v)", code, tt.wantCode, err)
+			}
+			if code != 1 {
+				if !strings.Contains(runStderr, "Usage: pongo2") {
+					t.Errorf("stderr = %q, want the usage text", runStderr)
+				}
+				return
+			}
+			if msg := stderr.String(); !strings.HasPrefix(msg, "pongo2: ") || !strings.Contains(msg, tt.wantErr) {
+				t.Errorf("stderr = %q, want a pongo2 error containing %q", msg, tt.wantErr)
 			}
 		})
 	}
