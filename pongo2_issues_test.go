@@ -81,10 +81,8 @@ func TestIssue289(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Like Django, add truncates both floats to integers: 5 + -1 (a
-	// positive 1.5 would yield 6).
-	if str != "4" {
-		t.Fatalf("Expected '4', but got '%s'.", str)
+	if str != "3.500000" {
+		t.Fatalf("Expected '3.500000', but got '%s'.", str)
 	}
 }
 
@@ -3926,7 +3924,8 @@ func TestIssue143MacrosOutsideBlocksOfChildTemplates(t *testing.T) {
 	})
 }
 
-// TestIssue342AddLikeDjango checks the add filter against outputs of Django 4.2.
+// TestIssue342AddLikeDjango checks the add filter against outputs of Django
+// 4.2, except that a float operand makes a float sum instead of truncating.
 func TestIssue342AddLikeDjango(t *testing.T) {
 	tests := []struct {
 		tpl  string
@@ -3942,8 +3941,13 @@ func TestIssue342AddLikeDjango(t *testing.T) {
 		{`{{ "1.5"|add:1 }}`, nil, ""},
 		{`{{ "10"|add:"x" }}`, nil, "10x"},
 		{`{{ "1"|add:"2" }}`, nil, "3"},
-		{`{{ 3.5|add:2.1 }}`, nil, "5"},
-		{`{{ f|add:2.1 }}`, pongo2.Context{"f": -3.5}, "-1"},
+		{`{{ 3.5|add:2.1 }}`, nil, "5.600000"},
+		{`{{ f|add:2.1 }}`, pongo2.Context{"f": -3.5}, "-1.400000"},
+		{`{{ f|add:g }}`, pongo2.Context{"f": 0.9, "g": 0.9}, "1.800000"},
+		{`{{ 3.5|add:"2" }}`, nil, "5.500000"},
+		{`{{ b|add:0.5 }}`, pongo2.Context{"b": true}, "1.500000"},
+		{`{{ 3.5|add:"2.1" }}`, nil, ""},
+		{`{{ 3.5|add:"x" }}`, nil, ""},
 		{`{{ b|add:1 }}`, pongo2.Context{"b": true}, "2"},
 		{`{{ l1|add:l2|join:"," }}`, pongo2.Context{"l1": []int{1, 2}, "l2": []string{"a"}}, "1,2,a"},
 		{`{{ "+7"|add:"1_000" }}`, nil, "1007"},
