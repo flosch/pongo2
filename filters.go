@@ -80,9 +80,23 @@ type filterCall struct {
 	filterFunc FilterFunction
 }
 
+// autoescapingFilters are builtin filters that HTML-escape unsafe input
+// themselves, which they must only do while autoescape is on (like Django's
+// needs_autoescape).
+var autoescapingFilters = map[string]bool{
+	"linebreaks":   true,
+	"linebreaksbr": true,
+}
+
+// Execute evaluates the filter parameter and applies the filter to v.
 func (fc *filterCall) Execute(v *Value, ctx *ExecutionContext) (*Value, error) {
 	var param *Value
 	var err error
+
+	// With autoescape off, escaping filters must treat their input as trusted.
+	if !ctx.Autoescape && autoescapingFilters[fc.name] {
+		v = &Value{val: v.val, safe: true}
+	}
 
 	if fc.parameter != nil {
 		param, err = fc.parameter.Evaluate(ctx)

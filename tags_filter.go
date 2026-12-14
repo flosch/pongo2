@@ -64,7 +64,9 @@ func (node *tagFilterNode) Execute(ctx *ExecutionContext, writer TemplateWriter)
 		return err
 	}
 
-	value := AsValue(temp.String())
+	// The body is rendered template output (already escaped), so it is safe like
+	// Django's rendered nodelist; escaping filters must not escape it again.
+	value := AsSafeValue(temp.String())
 
 	for _, call := range node.filterChain {
 		var param *Value

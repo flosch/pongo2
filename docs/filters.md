@@ -201,7 +201,7 @@ Like Django, autoescaping depends on the final value of a filter chain. Filters 
 
 ### linebreaks
 
-Converts newlines into `<p>` and `<br />` tags.
+Converts newlines into `<p>` and `<br />` tags. While autoescape is on, the input is HTML-escaped first unless it is marked safe (e.g. `{{ html|safe|linebreaks }}`).
 
 ```django
 {{ "Line 1\n\nLine 2"|linebreaks }}
@@ -212,7 +212,7 @@ Converts newlines into `<p>` and `<br />` tags.
 
 ### linebreaksbr
 
-Converts newlines into `<br />` tags.
+Converts newlines into `<br />` tags. While autoescape is on, the input is HTML-escaped first unless it is marked safe.
 
 ```django
 {{ "Line 1\nLine 2"|linebreaksbr }}

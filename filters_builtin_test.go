@@ -4692,3 +4692,46 @@ func TestFilterSafeMarksValueSafe(t *testing.T) {
 		t.Errorf("got %q, want %q", out.String(), "<b>x</b>")
 	}
 }
+
+// filterEscapingCase is a template rendered with a context value d and its expected output.
+type filterEscapingCase struct {
+	name     string
+	tpl      string
+	d        any
+	expected string
+}
+
+// runFilterEscapingCases renders each case in a fresh template set and compares the output.
+func runFilterEscapingCases(t *testing.T, cases []filterEscapingCase) {
+	t.Helper()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			set := NewSet("filter-escaping", &DummyLoader{})
+			tpl, err := set.FromString(tc.tpl)
+			if err != nil {
+				t.Fatalf("parse error: %v", err)
+			}
+			out, err := tpl.Execute(Context{"d": tc.d})
+			if err != nil {
+				t.Fatalf("execution error: %v", err)
+			}
+			if out != tc.expected {
+				t.Errorf("got %q, want %q", out, tc.expected)
+			}
+		})
+	}
+}
+
+// TestFilterLinebreaksEscapesUnsafeInput ensures linebreaks/linebreaksbr escape
+// unsafe input under autoescape before marking their output safe (like Django).
+func TestFilterLinebreaksEscapesUnsafeInput(t *testing.T) {
+	runFilterEscapingCases(t, []filterEscapingCase{
+		{"linebreaks escapes", "{{ d|linebreaks }}", "<script>x</script>\n\nA & B", "<p>&lt;script&gt;x&lt;/script&gt;</p>\n\n<p>A &amp; B</p>"},
+		{"linebreaksbr escapes", "{{ d|linebreaksbr }}", "<b>a</b>\nb", "&lt;b&gt;a&lt;/b&gt;<br />b"},
+		{"trailing safe does not skip escaping", "{{ d|linebreaks|safe }}", "<b>", "<p>&lt;b&gt;</p>"},
+		{"safe input is kept", "{{ d|safe|linebreaks }}", "<b>a</b>", "<p><b>a</b></p>"},
+		{"AsSafeValue input is kept", "{{ d|linebreaksbr }}", AsSafeValue("<b>a</b>\nb"), "<b>a</b><br />b"},
+		{"autoescape off", "{% autoescape off %}{{ d|linebreaksbr }}{% endautoescape %}", "<b>a</b>\nb", "<b>a</b><br />b"},
+		{"filter tag escapes body once", "{% filter linebreaksbr %}<b>{{ d }}</b>\nx{% endfilter %}", "<i>", "<b>&lt;i&gt;</b><br />x"},
+	})
+}

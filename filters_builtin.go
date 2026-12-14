@@ -145,6 +145,14 @@ var htmlEscapeReplacer = strings.NewReplacer(
 	"'", "&#39;",
 )
 
+// escapeUnlessSafe returns the string of in, HTML-escaped unless in is marked safe.
+func escapeUnlessSafe(in *Value) string {
+	if in.safe {
+		return in.String()
+	}
+	return htmlEscapeReplacer.Replace(in.String())
+}
+
 // stripTagsIteratively applies tag-stripping regex patterns iteratively until convergence.
 // This handles obfuscated tags like "<sc<script>ript>" which become "<script>" after first pass.
 // Returns an error if stripping doesn't converge within maxIterations.
@@ -1243,6 +1251,9 @@ func filterInteger(in *Value, param *Value) (*Value, error) {
 // newlines to form paragraphs, then replace remaining single newlines
 // with <br /> within each paragraph.
 //
+// Unless the input is marked safe (e.g. via |safe), it is HTML-escaped
+// first while autoescape is on, like Django.
+//
 // Usage:
 //
 //	{{ "First line\nSecond line"|linebreaks }}
@@ -1253,7 +1264,7 @@ func filterInteger(in *Value, param *Value) (*Value, error) {
 //
 // Output: "<p>Para 1</p>\n\n<p>Para 2</p>"
 func filterLinebreaks(in *Value, param *Value) (*Value, error) {
-	s := normalizeNewlines(in.String())
+	s := normalizeNewlines(escapeUnlessSafe(in))
 
 	// Split on two or more consecutive newlines (paragraph breaks)
 	paras := reDoubleNewline.Split(s, -1)
@@ -1287,13 +1298,16 @@ func filterSplit(in *Value, param *Value) (*Value, error) {
 // filterLinebreaksbr converts all newlines in a string to HTML <br /> tags.
 // Unlike linebreaks, this filter does not wrap text in <p> tags.
 //
+// Unless the input is marked safe (e.g. via |safe), it is HTML-escaped
+// first while autoescape is on, like Django.
+//
 // Usage:
 //
 //	{{ "First line\nSecond line\nThird line"|linebreaksbr }}
 //
 // Output: "First line<br />Second line<br />Third line"
 func filterLinebreaksbr(in *Value, param *Value) (*Value, error) {
-	s := normalizeNewlines(in.String())
+	s := normalizeNewlines(escapeUnlessSafe(in))
 	return AsSafeValue(strings.ReplaceAll(s, "\n", "<br />")), nil
 }
 
