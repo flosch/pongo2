@@ -692,6 +692,8 @@ func (v *Value) Iterate(fn func(idx, count int, key, value *Value) bool, empty f
 	v.IterateOrder(fn, empty, false, false)
 }
 
+const iterateChunkSize = 64
+
 // IterateOrder behaves like Value.Iterate, but can iterate through an array/slice/string in reverse. Does
 // not affect the iteration through a map because maps don't have any particular order.
 // However, you can force an order using the `sorted` keyword (and even use `reversed sorted`).
@@ -702,99 +704,181 @@ func (v *Value) IterateOrder(fn func(idx, count int, key, value *Value) bool, em
 	rv := v.getResolvedValue()
 	switch rv.Kind() {
 	case reflect.Map:
-		keys := sortedKeys(rv.MapKeys())
-		keyLen := len(keys)
-		if keyLen == 0 {
-			empty()
-			return
-		}
-		if sorted {
-			if reverse {
-				sort.Sort(sort.Reverse(keys))
-			} else {
-				sort.Sort(keys)
-			}
-		}
-		kvVals := make([]Value, keyLen*2)
-		for idx, key := range keys {
-			kvVals[idx*2] = valueFromReflect(key)
-			kvVals[idx*2+1] = valueFromReflect(rv.MapIndex(key))
-			if !fn(idx, keyLen, &kvVals[idx*2], &kvVals[idx*2+1]) {
-				return
-			}
-		}
-		return // done
+		iterateMap(rv, fn, empty, reverse, sorted)
+		return
 	case reflect.Array, reflect.Slice:
-		itemCount := rv.Len()
-		if itemCount == 0 {
-			empty()
-			return
-		}
-
-		if !sorted {
-			vals := make([]Value, itemCount)
-			for i := range itemCount {
-				srcIdx := i
-				if reverse {
-					srcIdx = itemCount - 1 - i
-				}
-				vals[i] = valueFromReflect(rv.Index(srcIdx))
-				if !fn(i, itemCount, &vals[i], nil) {
-					return
-				}
-			}
-			return
-		}
-
-		vals := make([]Value, itemCount)
-		items := make(valuesList, itemCount)
-		for i := range itemCount {
-			vals[i] = valueFromReflect(rv.Index(i))
-			items[i] = &vals[i]
-		}
-		if reverse {
-			sort.Sort(sort.Reverse(items))
-		} else {
-			sort.Sort(items)
-		}
-		for idx, item := range items {
-			if !fn(idx, itemCount, item, nil) {
-				return
-			}
-		}
-		return // done
+		iterateSlice(rv, fn, empty, reverse, sorted)
+		return
 	case reflect.String:
-		rs := []rune(rv.String())
-		charCount := len(rs)
-
-		if charCount > 0 {
-			if sorted {
-				sort.SliceStable(rs, func(i, j int) bool {
-					return rs[i] < rs[j]
-				})
-			}
-
-			if reverse {
-				for i, j := 0, charCount-1; i < j; i, j = i+1, j-1 {
-					rs[i], rs[j] = rs[j], rs[i]
-				}
-			}
-
-			charVals := make([]Value, charCount)
-			for i := range charCount {
-				charVals[i] = Value{val: reflect.ValueOf(string(rs[i]))}
-				if !fn(i, charCount, &charVals[i], nil) {
-					return
-				}
-			}
-		} else {
-			empty()
-		}
-		return // done
+		iterateString(rv.String(), fn, empty, reverse, sorted)
+		return
 	default:
 		logf("Value.Iterate() not available for type: %s\n", rv.Kind().String())
 	}
 	empty()
+}
+
+func iterateMap(rv reflect.Value, fn func(idx, count int, key, value *Value) bool, empty func(), reverse, sorted bool) {
+	keyLen := rv.Len()
+	if keyLen == 0 {
+		empty()
+		return
+	}
+	if !sorted {
+		iter := rv.MapRange()
+		var chunk []Value
+		offset := 0
+		for idx := 0; iter.Next(); idx++ {
+			if offset == len(chunk) {
+				chunk = make([]Value, min(keyLen-idx, iterateChunkSize)*2)
+				offset = 0
+			}
+			chunk[offset] = valueFromReflect(iter.Key())
+			chunk[offset+1] = valueFromReflect(iter.Value())
+			kPtr, vPtr := &chunk[offset], &chunk[offset+1]
+			offset += 2
+			if !fn(idx, keyLen, kPtr, vPtr) {
+				return
+			}
+		}
+		return
+	}
+	keys := sortedKeys(rv.MapKeys())
+	if reverse {
+		sort.Sort(sort.Reverse(keys))
+	} else {
+		sort.Sort(keys)
+	}
+	var chunk []Value
+	offset := 0
+	for idx, key := range keys {
+		if offset == len(chunk) {
+			chunk = make([]Value, min(keyLen-idx, iterateChunkSize)*2)
+			offset = 0
+		}
+		chunk[offset] = valueFromReflect(key)
+		chunk[offset+1] = valueFromReflect(rv.MapIndex(key))
+		kPtr, vPtr := &chunk[offset], &chunk[offset+1]
+		offset += 2
+		if !fn(idx, keyLen, kPtr, vPtr) {
+			return
+		}
+	}
+}
+
+func iterateSlice(rv reflect.Value, fn func(idx, count int, key, value *Value) bool, empty func(), reverse, sorted bool) {
+	itemCount := rv.Len()
+	if itemCount == 0 {
+		empty()
+		return
+	}
+	if !sorted {
+		var chunk []Value
+		offset := 0
+		for i := range itemCount {
+			if offset == len(chunk) {
+				chunk = make([]Value, min(itemCount-i, iterateChunkSize))
+				offset = 0
+			}
+			srcIdx := i
+			if reverse {
+				srcIdx = itemCount - 1 - i
+			}
+			chunk[offset] = valueFromReflect(rv.Index(srcIdx))
+			ptr := &chunk[offset]
+			offset++
+			if !fn(i, itemCount, ptr, nil) {
+				return
+			}
+		}
+		return
+	}
+	vals := make([]Value, itemCount)
+	items := make(valuesList, itemCount)
+	for i := range itemCount {
+		vals[i] = valueFromReflect(rv.Index(i))
+		items[i] = &vals[i]
+	}
+	if reverse {
+		sort.Sort(sort.Reverse(items))
+	} else {
+		sort.Sort(items)
+	}
+	for idx, item := range items {
+		if !fn(idx, itemCount, item, nil) {
+			return
+		}
+	}
+}
+
+func iterateString(s string, fn func(idx, count int, key, value *Value) bool, empty func(), reverse, sorted bool) {
+	if s == "" {
+		empty()
+		return
+	}
+	if !sorted {
+		charCount := utf8.RuneCountInString(s)
+		var chunk []Value
+		offset := 0
+		if !reverse {
+			pos := 0
+			for i := range charCount {
+				if offset == len(chunk) {
+					chunk = make([]Value, min(charCount-i, iterateChunkSize))
+					offset = 0
+				}
+				r, size := utf8.DecodeRuneInString(s[pos:])
+				pos += size
+				chunk[offset] = Value{val: reflect.ValueOf(string(r))}
+				ptr := &chunk[offset]
+				offset++
+				if !fn(i, charCount, ptr, nil) {
+					return
+				}
+			}
+			return
+		}
+		pos := len(s)
+		for i := range charCount {
+			if offset == len(chunk) {
+				chunk = make([]Value, min(charCount-i, iterateChunkSize))
+				offset = 0
+			}
+			r, size := utf8.DecodeLastRuneInString(s[:pos])
+			pos -= size
+			chunk[offset] = Value{val: reflect.ValueOf(string(r))}
+			ptr := &chunk[offset]
+			offset++
+			if !fn(i, charCount, ptr, nil) {
+				return
+			}
+		}
+		return
+	}
+	rs := []rune(s)
+	charCount := len(rs)
+	sort.SliceStable(rs, func(i, j int) bool {
+		return rs[i] < rs[j]
+	})
+	if reverse {
+		for i, j := 0, charCount-1; i < j; i, j = i+1, j-1 {
+			rs[i], rs[j] = rs[j], rs[i]
+		}
+	}
+	var chunk []Value
+	offset := 0
+	for i := range charCount {
+		if offset == len(chunk) {
+			chunk = make([]Value, min(charCount-i, iterateChunkSize))
+			offset = 0
+		}
+		chunk[offset] = Value{val: reflect.ValueOf(string(rs[i]))}
+		ptr := &chunk[offset]
+		offset++
+		if !fn(i, charCount, ptr, nil) {
+			return
+		}
+	}
 }
 
 // Interface gives you access to the underlying value.

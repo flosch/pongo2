@@ -1,6 +1,8 @@
 package pongo2_test
 
 import (
+	"io"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -194,4 +196,66 @@ func TestLimitsJoinSingleElementAndEmptySeparator(t *testing.T) {
 	if err != nil || out != "a" {
 		t.Fatalf("got %q, %v; want %q", out, err, "a")
 	}
+}
+
+func TestLimitsSortedLoopAndLazyIncludeCache(t *testing.T) {
+	t.Run("sorted loop over large slice rejects before sorting", func(t *testing.T) {
+		set := limitedSet(t, fstest.MapFS{}, pongo2.Limits{MaxSteps: 500})
+		tpl, err := set.FromString(`{% for x in items sorted %}{{ x }}{% endfor %}`)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		items := make([]int, 1000)
+		if _, err := tpl.Execute(pongo2.Context{"items": items}); err == nil || !strings.Contains(err.Error(), "render limit exceeded") {
+			t.Errorf("got %v, want render limit error", err)
+		}
+	})
+
+	t.Run("dynamic include in loop loads file once per render", func(t *testing.T) {
+		loads := 0
+		loader := &countingLoader{
+			files: map[string]string{
+				"main.html": `{% for i in range(10) %}{% include name %}{% endfor %}`,
+				"part.html": `x`,
+			},
+			onGet: func(path string) {
+				if path == "part.html" {
+					loads++
+				}
+			},
+		}
+		set := pongo2.NewSet("lazy-cache", loader)
+		tpl, err := set.FromFile("main.html")
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		out, err := tpl.Execute(pongo2.Context{"name": "part.html"})
+		if err != nil {
+			t.Fatalf("execute: %v", err)
+		}
+		if out != "xxxxxxxxxx" {
+			t.Errorf("got %q, want %q", out, "xxxxxxxxxx")
+		}
+		if loads != 1 {
+			t.Errorf("part.html loaded %d times, want 1", loads)
+		}
+	})
+}
+
+type countingLoader struct {
+	files map[string]string
+	onGet func(path string)
+}
+
+func (l *countingLoader) Abs(_, name string) string { return name }
+
+func (l *countingLoader) Get(path string) (io.Reader, error) {
+	if l.onGet != nil {
+		l.onGet(path)
+	}
+	s, ok := l.files[path]
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	return strings.NewReader(s), nil
 }

@@ -153,15 +153,21 @@ type templateSource struct {
 	loadedBy    *Template // template whose parsing loads this one, if any
 }
 
+// findLoading returns the template currently being parsed on the loadedBy chain
+// whose file name matches name, or nil.
+func (tpl *Template) findLoading(name string) *Template {
+	for t := tpl; t != nil; t = t.loadedBy {
+		if !t.isTplString && t.name == name {
+			return t
+		}
+	}
+	return nil
+}
+
 // isLoading reports whether the file template name is being parsed by this
 // template or by one of the templates that loaded it.
 func (tpl *Template) isLoading(name string) bool {
-	for t := tpl; t != nil; t = t.loadedBy {
-		if !t.isTplString && t.name == name {
-			return true
-		}
-	}
-	return false
+	return tpl.findLoading(name) != nil
 }
 
 // newTemplate creates a new template with the given name and source.
@@ -455,7 +461,13 @@ var execBufferPool = sync.Pool{
 func (tpl *Template) executeNested(ctx *ExecutionContext, context Context, writer TemplateWriter) error {
 	buf := execBufferPool.Get().(*bytes.Buffer)
 	buf.Reset()
-	if est := tpl.estimatedSize(); buf.Cap() < est {
+	// Cap nested pre-allocation so deep recursive includes cannot hold
+	// maxRenderDepth huge buffers simultaneously.
+	est := min(tpl.estimatedSize(), 64*1024)
+	if maxOut := ctx.render.limits.MaxOutputBytes; maxOut > 0 {
+		est = min(est, max(0, maxOut-ctx.render.output))
+	}
+	if buf.Cap() < est {
 		buf.Grow(est)
 	}
 	err := tpl.executeInRenderWithAutoescape(context, buf, ctx.render, ctx.Autoescape)

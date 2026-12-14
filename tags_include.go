@@ -113,20 +113,29 @@ func (node *tagIncludeNode) Execute(ctx *ExecutionContext, writer TemplateWriter
 			return ctx.Error("Filename for 'include'-tag evaluated to an empty string.", nil)
 		}
 
-		// Open first so if_exists only suppresses a missing target file and never
-		// swallows nested missing extends/include errors inside an existing template.
-		set := ctx.template.set
-		resolvedName, fd, openErr := set.openTemplateFile(node.base, name)
-		if openErr != nil {
-			if node.ifExists {
-				return nil
+		key := lazyIncludeKey{base: node.base, name: name}
+		if cached, ok := ctx.render.lazyIncludes[key]; ok {
+			includedTpl = cached
+		} else {
+			// Open first so if_exists only suppresses a missing target file and never
+			// swallows nested missing extends/include errors inside an existing template.
+			set := ctx.template.set
+			resolvedName, fd, openErr := set.openTemplateFile(node.base, name)
+			if openErr != nil {
+				if node.ifExists {
+					return nil
+				}
+				return openErr
 			}
-			return openErr
-		}
-		var parseErr error
-		includedTpl, parseErr = set.parseTemplateFile(set.errorFilename(node.base, name), resolvedName, fd, nil)
-		if parseErr != nil {
-			return parseErr
+			var parseErr error
+			includedTpl, parseErr = set.parseTemplateFile(set.errorFilename(node.base, name), resolvedName, fd, nil)
+			if parseErr != nil {
+				return parseErr
+			}
+			if ctx.render.lazyIncludes == nil {
+				ctx.render.lazyIncludes = make(map[lazyIncludeKey]*Template)
+			}
+			ctx.render.lazyIncludes[key] = includedTpl
 		}
 	}
 
@@ -162,12 +171,11 @@ func (node *tagIncludeNode) parseStatic(doc *Parser, filenameToken *Token) (bool
 	}
 	node.filename = includedFilename
 
-	// Check if this template is currently being parsed (recursive include)
-	// If so, we must use lazy evaluation to avoid infinite recursion at parse time
-	if doc.template.isLoading(includedFilename) {
-		node.lazy = true
-		// Create a simple evaluator that returns the static filename
-		node.filenameEvaluator = newStringResolver(filenameToken, filenameToken.Val)
+	// Check if this template is currently being parsed (recursive include).
+	// Bind directly to the ancestor Template so execution does not re-read and
+	// re-parse the file on every recursive call.
+	if ancestor := doc.template.findLoading(includedFilename); ancestor != nil {
+		node.tpl = ancestor
 		if err := closeTemplateFile(fd); err != nil {
 			return false, updateErrorToken(&Error{
 				Filename:  includedFilename,

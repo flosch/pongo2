@@ -1,5 +1,10 @@
 package pongo2
 
+import (
+	"math"
+	"math/bits"
+)
+
 // tagForNode represents the {% for %} tag.
 //
 // The for tag loops over each item in a sequence (slice, array, map, or string).
@@ -101,6 +106,19 @@ func (node *tagForNode) Execute(ctx *ExecutionContext, writer TemplateWriter) (f
 	// Is it a loop in a loop? Guard against templates overwriting "forloop".
 	if parent, ok := ctx.Private["forloop"].(*tagForLoopInformation); ok {
 		loopInfo.Parentloop = parent
+	}
+
+	// Bound upfront O(N log N) sorting before IterateOrder allocates and sorts.
+	if node.sorted && forCtx.render.limits.MaxSteps > 0 {
+		if n := obj.Len(); n > 1 {
+			logN := max(1, bits.Len(uint(n))-1)
+			if n > math.MaxInt/logN {
+				return forCtx.stepLimitError()
+			}
+			if err := forCtx.countSteps(n * logN); err != nil {
+				return err
+			}
+		}
 	}
 
 	obj.IterateOrder(func(idx, count int, key, value *Value) bool {
