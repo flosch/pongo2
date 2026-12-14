@@ -20,12 +20,14 @@ import (
 //	{{ pongo2.version }}
 type Context map[string]any
 
+// checkForValidIdentifiers returns an error naming the first key that is not a valid identifier.
 func (c Context) checkForValidIdentifiers() error {
-	for k, v := range c {
+	for k := range c {
 		if !isValidIdentifier(k) {
+			// The value is left out on purpose: it may hold secrets that end up in logs.
 			return &Error{
 				Sender:    "checkForValidIdentifiers",
-				OrigError: fmt.Errorf("context-key '%s' (value: '%+v') is not a valid identifier", k, v),
+				OrigError: fmt.Errorf("context-key '%s' is not a valid identifier", k),
 			}
 		}
 	}

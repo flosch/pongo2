@@ -1,6 +1,9 @@
 package pongo2
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestSetAutoescape(t *testing.T) {
 	original := DefaultSet.autoescape
@@ -66,5 +69,20 @@ func TestCheckForValidIdentifiersWithEmptyKey(t *testing.T) {
 	err := ctx.checkForValidIdentifiers()
 	if err == nil {
 		t.Error("expected error for empty key, got nil")
+	}
+}
+
+// TestCheckForValidIdentifiersHidesValue ensures the error for an invalid key
+// does not echo the key's value, which may be a secret.
+func TestCheckForValidIdentifiersHidesValue(t *testing.T) {
+	err := Context{"bad-key": "s3cr3t-token"}.checkForValidIdentifiers()
+	if err == nil {
+		t.Fatal("expected error for invalid key, got nil")
+	}
+	if strings.Contains(err.Error(), "s3cr3t-token") {
+		t.Errorf("error leaks the context value: %v", err)
+	}
+	if !strings.Contains(err.Error(), "bad-key") {
+		t.Errorf("error does not name the key: %v", err)
 	}
 }
