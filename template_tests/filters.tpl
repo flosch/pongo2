@@ -127,6 +127,9 @@ last
 
 urlencode
 {{ "http://www.example.org/foo?a=b&c=d"|urlencode }}
+{{ "hello world/x"|urlencode }}
+{{ "http://www.example.org/foo bar?a=b"|urlencode:"/" }}
+{{ "a/b:c"|urlencode:"/:" }}
 
 linebreaksbr
 {{ simple.newline_text|linebreaksbr }}

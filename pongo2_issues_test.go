@@ -4350,3 +4350,46 @@ func TestIssue265TimeFiltersParseStrings(t *testing.T) {
 		}
 	}
 }
+
+// TestIssue286UrlencodeLikeDjango checks that urlencode escapes like Django's
+// urlencode, with %20 for spaces and an argument for safe characters, but
+// escapes "/" by default.
+func TestIssue286UrlencodeLikeDjango(t *testing.T) {
+	memFS := fstest.MapFS{
+		"default.j2": {Data: []byte(`{{ v|urlencode }}`)},
+		"safe.j2":    {Data: []byte(`{{ v|urlencode:s }}`)},
+		"link.j2":    {Data: []byte(`<a href="/{{ v|urlencode }}">`)},
+	}
+	set := pongo2.NewSet("issue286", pongo2.NewFSLoader(memFS))
+	tests := []struct {
+		file string
+		v    string
+		s    string
+		want string
+	}{
+		{"default.j2", "hello world", "", "hello%20world"},
+		{"default.j2", "a&b=c+d", "", "a%26b%3Dc%2Bd"},
+		{"default.j2", "a/b", "", "a%2Fb"},
+		{"default.j2", "-._~ä€", "", "-._~%C3%A4%E2%82%AC"},
+		{"safe.j2", "/path?a=b", "/", "/path%3Fa%3Db"},
+		{"safe.j2", "a/b c", "", "a%2Fb%20c"},
+		{"safe.j2", "a/ä:b", "ä/", "a/%C3%A4%3Ab"},
+		{"safe.j2", "a&b", "&", "a&amp;b"},
+		{"link.j2", "/evil.com", "", `<a href="/%2Fevil.com">`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.file+" "+tt.v, func(t *testing.T) {
+			tpl, err := set.FromFile(tt.file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := tpl.Execute(pongo2.Context{"v": tt.v, "s": tt.s})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tt.want {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

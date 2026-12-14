@@ -4948,6 +4948,23 @@ func TestFilterTruncateHTMLTagsLikeDjango(t *testing.T) {
 	}
 }
 
+// BenchmarkFilterUrlencode measures urlencode on typical and long inputs.
+func BenchmarkFilterUrlencode(b *testing.B) {
+	for _, bc := range []struct{ name, in string }{
+		{"plain", "hello-world_123"},
+		{"query", "hello world & more/path?x=1"},
+		{"unicode", "Grüße aus Köln, 東京"},
+		{"long", strings.Repeat("a b/c?", 200)},
+	} {
+		b.Run(bc.name, func(b *testing.B) {
+			in, param := AsValue(bc.in), AsValue(nil)
+			for b.Loop() {
+				_, _ = filterUrlencode(in, param)
+			}
+		})
+	}
+}
+
 // BenchmarkFilterTruncateHTMLManyTags measures the HTML truncate filters on
 // input with many open tags and close tags that skip them.
 func BenchmarkFilterTruncateHTMLManyTags(b *testing.B) {

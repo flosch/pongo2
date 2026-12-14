@@ -58,9 +58,8 @@ package pongo2
      first, last, parentloop — but NOT a .length attribute.
      Django ref: django/template/defaulttags.py ForNode.
 
-   - urlencode: Uses Go's url.QueryEscape. Django difference: Django uses
-     urllib.parse.quote(safe='/') which encodes spaces as %20 and preserves /.
-     Go's url.QueryEscape encodes spaces as + and encodes / as %2F.
+   - urlencode: Encodes like Django's urllib.parse.quote, but escapes / unless
+     the argument lists it as safe; Django keeps / by default.
 
    - iriencode: Uses Go's url.QueryEscape for non-IRI characters. Django
      difference: Django's iri_to_uri() uses urllib.parse.quote() which encodes
@@ -1877,24 +1876,74 @@ func filterLjust(in *Value, param *Value) (*Value, error) {
 	return AsValue(s + strings.Repeat(" ", times)), nil
 }
 
-// filterUrlencode encodes a string for safe use in a URL query string
-// using Go's url.QueryEscape.
+// filterUrlencode percent-encodes a value for use in a URL path or query
+// like Django's urlencode, keeping the ASCII characters of the argument.
 //
-// Django difference: Django's urlencode uses urllib.parse.quote(safe='/') which
-// encodes spaces as %20 and preserves forward slashes. Go's url.QueryEscape
-// encodes spaces as + and encodes forward slashes as %2F.
+// Django difference: Django keeps / unless the argument is given; pongo2
+// escapes it, so that a value such as "/evil.com" cannot turn a relative
+// link into one to another host. Use urlencode:"/" for Django's output.
 //
 // Usage:
 //
 //	{{ "hello world"|urlencode }}
 //
-// Output: "hello+world"
+// Output: "hello%20world"
 //
-//	{{ "http://example.org/path?a=b"|urlencode }}
+//	{{ "/path?a=b"|urlencode:"/" }}
 //
-// Output: "http%3A%2F%2Fexample.org%2Fpath%3Fa%3Db"
+// Output: "/path%3Fa%3Db"
 func filterUrlencode(in *Value, param *Value) (*Value, error) {
-	return AsValue(url.QueryEscape(in.String())), nil
+	safe := ""
+	if !param.IsNil() {
+		safe = param.String()
+	}
+	return AsValue(urlQuote(in.String(), safe)), nil
+}
+
+// urlUnreserved marks the bytes urlQuote never escapes: letters, digits and -._~.
+var urlUnreserved = func() (keep [256]bool) {
+	for _, r := range "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~" {
+		keep[r] = true
+	}
+	return keep
+}()
+
+// urlQuote percent-encodes the bytes of s like Python's urllib.parse.quote,
+// keeping unreserved characters and the ASCII characters of safe.
+func urlQuote(s, safe string) string {
+	keep := &urlUnreserved
+	if safe != "" {
+		withSafe := urlUnreserved
+		for i := 0; i < len(safe); i++ {
+			if safe[i] < utf8.RuneSelf {
+				withSafe[safe[i]] = true
+			}
+		}
+		keep = &withSafe
+	}
+	escapes := 0
+	for i := 0; i < len(s); i++ {
+		if !keep[s[i]] {
+			escapes++
+		}
+	}
+	if escapes == 0 {
+		return s
+	}
+	const hexDigits = "0123456789ABCDEF"
+	var buf [64]byte
+	t := buf[:0]
+	if n := len(s) + 2*escapes; n > len(buf) {
+		t = make([]byte, 0, n)
+	}
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; keep[c] {
+			t = append(t, c)
+		} else {
+			t = append(t, '%', hexDigits[c>>4], hexDigits[c&0x0f])
+		}
+	}
+	return string(t)
 }
 
 // normalizeNewlines converts \r\n and lone \r to \n.

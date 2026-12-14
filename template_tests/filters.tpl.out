@@ -127,6 +127,9 @@ t
 
 urlencode
 http%3A%2F%2Fwww.example.org%2Ffoo%3Fa%3Db%26c%3Dd
+hello%20world%2Fx
+http%3A//www.example.org/foo%20bar%3Fa%3Db
+a/b:c
 
 linebreaksbr
 this is a text<br />with a new line in it

@@ -3,6 +3,7 @@ package pongo2
 import (
 	"fmt"
 	"math/big"
+	"net/url"
 	"regexp"
 	"strings"
 	"testing"
@@ -1632,6 +1633,38 @@ func FuzzBuiltinFilters(f *testing.F) {
 				// Only panics matter here; random input may fail to execute.
 				_, _ = tpl.Execute(nil)
 			}
+		}
+	})
+}
+
+// FuzzURLQuote checks urlQuote against url.QueryEscape, which differs only in
+// writing spaces as "+", and checks that unescaping its output restores the input.
+func FuzzURLQuote(f *testing.F) {
+	f.Add("hello world", "")
+	f.Add("/a b?c=d&e+f#g", "/")
+	f.Add("ä€😀 %41", "%")
+	f.Add("\x00\xff\xfe", "ä/")
+	f.Fuzz(func(t *testing.T, s, safe string) {
+		if got, want := urlQuote(s, ""), strings.ReplaceAll(url.QueryEscape(s), "+", "%20"); got != want {
+			t.Fatalf("urlQuote(%q, \"\") = %q, want %q", s, got, want)
+		}
+		got := urlQuote(s, safe)
+		for i := 0; i < len(got); i++ {
+			c := got[i]
+			if c == '%' && !strings.Contains(safe, "%") {
+				i += 2
+				continue
+			}
+			keep := urlUnreserved[c] || (c < 0x80 && strings.IndexByte(safe, c) >= 0)
+			if !keep {
+				t.Fatalf("urlQuote(%q, %q) = %q keeps %q", s, safe, got, c)
+			}
+		}
+		if strings.Contains(safe, "%") {
+			return
+		}
+		if back, err := url.PathUnescape(got); err != nil || back != s {
+			t.Fatalf("PathUnescape(%q) = %q, %v; want %q", got, back, err, s)
 		}
 	})
 }

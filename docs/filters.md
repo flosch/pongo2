@@ -277,13 +277,16 @@ for non-IRI characters. IRI-safe characters (`/#%[]=:;$&()+,!?*@'~`) are preserv
 
 ### urlencode
 
-URL-encodes a string using Go's `url.QueryEscape`.
-
-> **Django difference:** Django uses `%20` for spaces and preserves `/`. Go's `url.QueryEscape` uses `+` for spaces and encodes `/` as `%2F`.
+Percent-encodes a value for use in a URL path or query, like Django: everything except letters, digits and `-._~` is escaped as UTF-8 bytes, spaces as `%20`. The optional argument lists further characters to keep unescaped (only ASCII characters count).
 
 ```django
-{{ "hello world"|urlencode }}  {# hello+world #}
+{{ "hello world"|urlencode }}            {# hello%20world #}
+{{ "a&b=c"|urlencode }}                  {# a%26b%3Dc #}
+{{ "/path?a=b"|urlencode:"/" }}          {# /path%3Fa%3Db #}
+<a href="/search?q={{ query|urlencode }}">
 ```
+
+> **Django difference:** Django keeps `/` unless an argument is given, pongo2 escapes it. Otherwise a value such as `/evil.com` in `<a href="/{{ slug|urlencode }}">` would make the link `//evil.com`, which points to another host. Use `urlencode:"/"` for Django's output, e.g. to encode a whole path.
 
 ## Number Filters
 
