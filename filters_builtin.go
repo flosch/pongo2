@@ -331,8 +331,8 @@ func init() {
 	mustRegisterFilter("unordered_list", preserveSafety(filterUnorderedList))
 	mustRegisterFilter("slugify", preserveSafety(filterSlugify))
 	mustRegisterFilter("filesizeformat", preserveSafety(filterFilesizeformat))
-	mustRegisterFilter("safeseq", preserveSafety(filterSafeseq))
-	mustRegisterFilter("escapeseq", preserveSafety(filterEscapeseq))
+	mustRegisterFilter("safeseq", filterSafeseq)
+	mustRegisterFilter("escapeseq", filterEscapeseq)
 	mustRegisterFilter("json_script", preserveSafety(filterJSONScript))
 
 	mustRegisterFilter("float", filterFloat)     // pongo-specific
@@ -1506,16 +1506,10 @@ func filterLast(in *Value, param *Value) (*Value, error) {
 }
 
 func filterLastVal(in Value, _ Value) (Value, error) {
-	var out Value
 	if in.CanSlice() && in.Len() > 0 {
-		out = *in.Index(in.Len() - 1)
-	} else {
-		out = *valueEmpty
+		return *in.Index(in.Len() - 1), nil
 	}
-	if !out.safe && in.isMarkedSafe() {
-		out.safe = true
-	}
-	return out, nil
+	return *valueEmpty, nil
 }
 
 // filterUpper converts a string to uppercase.

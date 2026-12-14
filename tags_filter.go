@@ -83,7 +83,7 @@ func (node *tagFilterNode) Execute(ctx *ExecutionContext, writer TemplateWriter)
 			param = valueNil
 		}
 		in := value
-		if !ctx.Autoescape && autoescapingFilters[call.name] && !in.safe {
+		if !ctx.Autoescape && autoescapingFilters[call.name] && !ctx.template.set.isFilterReplaced(call.name) && !in.safe {
 			in = &Value{val: in.val, safe: true}
 		}
 		value, err = ctx.applyFilter(call.name, func(in, param *Value) (*Value, error) {

@@ -13,8 +13,8 @@ This release adds Jinja2-style conveniences (the `range` function, named macro a
 ### Security
 
 - **Autoescape & XSS**:
-  - Stop marking in-template list literals `[...]` safe and stop propagating container safety in `last`, `random`, and non-string `slice`, preventing raw XSS such as `{{ [user_input]|random }}`. Mark trusted items safe instead: `[html|safe]`.
-  - Escape output of `{% filter %}` through the standard autoescaping writer (`writeValue`), guard nil filter returns, preserve safety on `upper`, and skip autoescaping filters when `{% autoescape off %}` is active.
+  - Stop marking in-template list literals `[...]` safe and stop propagating container safety in `last` (including its fast path), `random`, `safeseq`, `escapeseq`, and non-string `slice`, preventing raw XSS such as `{{ [user_input]|random }}` or `{{ safe_slice|last }}`. Mark trusted items safe instead: `[html|safe]`.
+  - Escape output of `{% filter %}` through the standard autoescaping writer (`writeValue`), guard nil filter returns, preserve safety on `upper`, and skip autoescaping built-in filters (but not replaced custom filters) when `{% autoescape off %}` is active.
   - Restrict `safeseq` to string values and reset `isSafe` on field, map-key, and index traversal so marking a container safe never bypasses escaping of its fields or elements.
   - Pass the call-site `ExecutionContext` into macros and `block.Super`, propagate active `{% autoescape %}` state into `{% include %}` and `{% ssi ... parsed %}`, and only mark macro / `block.Super` results safe when autoescaping was enabled.
   - Apply `BanFilter("escape")` and `ReplaceFilter("escape", ...)` consistently to the `|e` alias (and vice versa), look up replaced filters dynamically after compilation, and clear built-in autoescaping status on replaced filters.

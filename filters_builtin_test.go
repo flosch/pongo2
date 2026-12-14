@@ -5070,6 +5070,18 @@ func TestFilterSecurityAndSafetyFixes(t *testing.T) {
 			tpl:      `{{ "a &amp; b"|safe|cut:"; " }}`,
 			expected: `a &amp;ampb`,
 		},
+		{
+			name:     "last fast path does not inherit container safety",
+			tpl:      `{{ items|last }}`,
+			ctx:      Context{"items": AsSafeValue([]string{xss})},
+			expected: escapedXSS,
+		},
+		{
+			name:     "safeseq and escapeseq do not mark container safe",
+			tpl:      `{{ items|safeseq|last }}|{{ items|escapeseq|last }}`,
+			ctx:      Context{"items": AsSafeValue([]map[string]string{{"bio": xss}})},
+			expected: `&lt;map[string]string Value&gt;|&lt;map[string]string Value&gt;`,
+		},
 	}
 
 	for _, tc := range cases {
