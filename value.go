@@ -599,7 +599,7 @@ func (v *Value) GetItem(key *Value) *Value {
 //	value    *Value (only for maps, the respective value for a specific key)
 //
 // If the underlying value has no items or is not one of the types above,
-// the empty function (function's second argument) will be called.
+// the empty function (function's second argument) will be called; it may be nil.
 func (v *Value) Iterate(fn func(idx, count int, key, value *Value) bool, empty func()) {
 	v.IterateOrder(fn, empty, false, false)
 }
@@ -608,6 +608,9 @@ func (v *Value) Iterate(fn func(idx, count int, key, value *Value) bool, empty f
 // not affect the iteration through a map because maps don't have any particular order.
 // However, you can force an order using the `sorted` keyword (and even use `reversed sorted`).
 func (v *Value) IterateOrder(fn func(idx, count int, key, value *Value) bool, empty func(), reverse bool, sorted bool) {
+	if empty == nil {
+		empty = func() {}
+	}
 	rv := v.getResolvedValue()
 	switch rv.Kind() {
 	case reflect.Map:

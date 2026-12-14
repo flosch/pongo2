@@ -3763,3 +3763,29 @@ func TestBugDynamicIncludeResolvesAgainstIncludingTemplate(t *testing.T) {
 		})
 	}
 }
+
+func TestIssue146IterateWithoutEmptyCallback(t *testing.T) {
+	tests := []struct {
+		name string
+		in   any
+	}{
+		{"nil", nil},
+		{"empty slice", []int{}},
+		{"nil slice", []string(nil)},
+		{"empty map", map[string]int{}},
+		{"empty string", ""},
+		{"not iterable", 42},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := 0
+			pongo2.AsValue(tt.in).IterateOrder(func(int, int, *pongo2.Value, *pongo2.Value) bool {
+				calls++
+				return true
+			}, nil, false, true)
+			if calls != 0 {
+				t.Errorf("fn called %d times, want 0", calls)
+			}
+		})
+	}
+}

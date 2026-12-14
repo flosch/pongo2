@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Bug Fixes
+
+- **`Value.Iterate`/`IterateOrder`**: Accept a nil `empty` callback instead of panicking for empty or non-iterable values (#146).
+
 ## v7.0.0
 
 pongo2 v7 is the first stable release since v6.1.0. It brings pongo2 significantly closer to Django template behavior, closes XSS and denial-of-service holes for untrusted templates, and renders considerably faster. This section lists the changes since v7.0.0-alpha.1; the changes of v7.0.0-alpha.1 further below are part of this release as well.
