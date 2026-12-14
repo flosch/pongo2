@@ -527,19 +527,20 @@ func (vr *variableResolver) convertArgToParam(pv *Value, fnArg reflect.Type, idx
 		return reflect.ValueOf(pv), nil
 	}
 
-	// Check type compatibility
-	if fnArg != reflect.TypeOf(pv.Interface()) && fnArg.Kind() != reflect.Interface {
+	// A nil argument becomes the zero value of an interface parameter.
+	if pv.IsNil() && fnArg.Kind() == reflect.Interface {
+		return reflect.Zero(fnArg), nil
+	}
+
+	// Check type compatibility; interface parameters need a type implementing them.
+	argType := reflect.TypeOf(pv.Interface())
+	if fnArg != argType && (fnArg.Kind() != reflect.Interface || argType == nil || !argType.Implements(fnArg)) {
 		if isVariadic {
 			return reflect.Value{}, fmt.Errorf("function variadic input argument of '%s' must be of type %s or *pongo2.Value (not %T)",
 				vr.String(), fnArg.String(), pv.Interface())
 		}
 		return reflect.Value{}, fmt.Errorf("function input argument %d of '%s' must be of type %s or *pongo2.Value (not %T)",
 			idx, vr.String(), fnArg.String(), pv.Interface())
-	}
-
-	if pv.IsNil() {
-		var empty any
-		return reflect.ValueOf(&empty).Elem(), nil
 	}
 	return reflect.ValueOf(pv.Interface()), nil
 }
@@ -569,8 +570,7 @@ func (vr *variableResolver) executeCall(
 	result := &callResult{}
 	if rv.Type() != typeOfValuePtr {
 		result.value = reflect.ValueOf(rv.Interface())
-	} else {
-		val := rv.Interface().(*Value)
+	} else if val := rv.Interface().(*Value); val != nil {
 		result.value = val.val
 		result.isSafe = val.safe
 	}

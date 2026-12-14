@@ -1,6 +1,7 @@
 package pongo2
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -759,5 +760,50 @@ func TestStringformatHidesUnexportedFields(t *testing.T) {
 				t.Errorf("stringformat:%q on %T leaks the unexported field: %q", verb, d, out.String())
 			}
 		}
+	}
+}
+
+// TestFunctionCallArgumentsDoNotPanic ensures data that does not fit a
+// function's parameter types yields a result or an error instead of a panic.
+func TestFunctionCallArgumentsDoNotPanic(t *testing.T) {
+	ctx := Context{
+		"stringer": func(s fmt.Stringer) string {
+			if s == nil {
+				return "nil"
+			}
+			return s.String()
+		},
+		"stringers": func(s ...fmt.Stringer) int { return len(s) },
+		"anything":  func(a any) string { return fmt.Sprint(a == nil) },
+		"nilValue":  func() *Value { return nil },
+	}
+	cases := []struct {
+		tpl, expected string
+		wantErr       bool
+	}{
+		{tpl: "{{ stringer(missing) }}", expected: "nil"},
+		{tpl: "{{ stringers(missing) }}", expected: "1"},
+		{tpl: "{{ anything(missing) }}", expected: "true"},
+		{tpl: "{{ nilValue() }}", expected: ""},
+		{tpl: "{{ stringer(42) }}", wantErr: true},
+		{tpl: "{{ stringers(1, 2) }}", wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.tpl, func(t *testing.T) {
+			tpl, err := NewSet("fn-args", &DummyLoader{}).FromString(tc.tpl)
+			if err != nil {
+				t.Fatalf("parse error: %v", err)
+			}
+			out, err := tpl.Execute(ctx)
+			if tc.wantErr {
+				if err == nil {
+					t.Errorf("got %q, want an error", out)
+				}
+				return
+			}
+			if err != nil || out != tc.expected {
+				t.Errorf("got %q, %v; want %q", out, err, tc.expected)
+			}
+		})
 	}
 }
