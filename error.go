@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"fmt"
 	"io"
-	"os"
 )
 
 // The Error type is being used to address an error during lexing, parsing or
@@ -78,47 +77,25 @@ func (e *Error) Error() string {
 	return s
 }
 
-// RawLine returns the affected line from the original template, if available.
+// RawLine returns the affected line from the original template, read through the template's loader.
 func (e *Error) RawLine() (line string, available bool, outErr error) {
-	if e.Line <= 0 || e.Filename == "<string>" {
+	// Without a template there is no loader to read through, and the file
+	// system is never accessed directly so the loader cannot be bypassed.
+	if e.Line <= 0 || e.Filename == "<string>" || e.Template == nil || e.Template.set == nil {
 		return "", false, nil
 	}
 
-	filename := e.Filename
-	if e.Template != nil {
-		filename = e.Template.set.resolveFilename(e.Template, e.Filename)
+	_, _, reader, err := e.Template.set.resolveTemplate(e.Template, e.Filename)
+	if err != nil {
+		return "", false, err
 	}
-
-	// Try to get the file through the template's loader first (supports fs.FS),
-	// falling back to os.Open for backwards compatibility
-	var reader io.Reader
-	if e.Template != nil && e.Template.set != nil {
-		_, _, fd, err := e.Template.set.resolveTemplate(e.Template, e.Filename)
-		if err == nil {
-			reader = fd
-			// If reader implements io.Closer, ensure we close it
-			if closer, ok := reader.(io.Closer); ok {
-				defer func() {
-					err := closer.Close()
-					if err != nil && outErr == nil {
-						outErr = err
-					}
-				}()
-			}
-		}
-	}
-	if reader == nil {
-		file, err := os.Open(filename) //nolint:gosec // G304: reads the template file named by the error; backwards-compatible fallback
-		if err != nil {
-			return "", false, err
-		}
+	if closer, ok := reader.(io.Closer); ok {
 		defer func() {
-			err := file.Close()
+			err := closer.Close()
 			if err != nil && outErr == nil {
 				outErr = err
 			}
 		}()
-		reader = file
 	}
 
 	scanner := bufio.NewScanner(reader)

@@ -3,6 +3,8 @@ package pongo2
 import (
 	"errors"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
 )
@@ -42,60 +44,53 @@ func TestErrorRawLine(t *testing.T) {
 	})
 
 	t.Run("non-existent file", func(t *testing.T) {
-		e := &Error{Line: 1, Filename: "/nonexistent/file.tpl"}
-		_, _, err := e.RawLine()
-		if err == nil {
-			t.Error("RawLine should return error for non-existent file")
+		e := &Error{Template: rawLineTemplate(t), Line: 1, Filename: "missing.tpl"}
+		_, available, err := e.RawLine()
+		if err == nil || available {
+			t.Error("RawLine should return an error for a file the loader cannot find")
 		}
 	})
 
-	t.Run("valid file", func(t *testing.T) {
-		tmpFile, err := os.CreateTemp(t.TempDir(), "test*.tpl")
-		if err != nil {
-			t.Fatalf("Failed to create temp file: %v", err)
-		}
-
-		content := "line 1\nline 2\nline 3"
-		if _, err := tmpFile.WriteString(content); err != nil {
-			t.Fatalf("Failed to write to temp file: %v", err)
-		}
-		if err := tmpFile.Close(); err != nil {
-			t.Fatalf("Failed to close temp file: %v", err)
-		}
-
-		e := &Error{Line: 2, Filename: tmpFile.Name()}
+	t.Run("no template does not read the file system", func(t *testing.T) {
+		path := writeRawLineSecret(t)
+		e := &Error{Line: 1, Filename: path}
 		line, available, err := e.RawLine()
-		if err != nil {
-			t.Fatalf("RawLine returned error: %v", err)
+		if available || line != "" || err != nil {
+			t.Errorf("RawLine = %q, %v, %v; want no line without a template", line, available, err)
 		}
-		if !available {
-			t.Error("RawLine should return available=true for valid file")
-		}
-		if line != "line 2" {
-			t.Errorf("RawLine = %q, want %q", line, "line 2")
+	})
+
+	t.Run("loader is not bypassed", func(t *testing.T) {
+		// error.go exists in the working directory but not in the loader's file system.
+		e := &Error{Template: rawLineTemplate(t), Line: 1, Filename: "error.go"}
+		line, available, _ := e.RawLine()
+		if available || line != "" {
+			t.Errorf("RawLine = %q, %v; want no line from outside the loader", line, available)
 		}
 	})
 
 	t.Run("line exceeds file length", func(t *testing.T) {
-		tmpFile, err := os.CreateTemp(t.TempDir(), "test*.tpl")
-		if err != nil {
-			t.Fatalf("Failed to create temp file: %v", err)
-		}
-
-		if _, err := tmpFile.WriteString("line 1\nline 2"); err != nil {
-			t.Fatalf("Failed to write to temp file: %v", err)
-		}
-		if err := tmpFile.Close(); err != nil {
-			t.Fatalf("Failed to close temp file: %v", err)
-		}
-
-		e := &Error{Line: 100, Filename: tmpFile.Name()}
+		e := &Error{Template: rawLineTemplate(t), Line: 100, Filename: "test.tpl"}
 		_, available, err := e.RawLine()
 		if err != nil {
 			t.Fatalf("RawLine returned error: %v", err)
 		}
 		if available {
 			t.Error("RawLine should return available=false when line exceeds file length")
+		}
+	})
+
+	t.Run("lexer error", func(t *testing.T) {
+		src := "line 1\n{{ \"unterminated }}\nline 3"
+		set := NewSet("test", NewFSLoader(fstest.MapFS{"bad.tpl": &fstest.MapFile{Data: []byte(src)}}))
+		_, err := set.FromFile("bad.tpl")
+		var e *Error
+		if !errors.As(err, &e) {
+			t.Fatalf("expected *Error, got %v", err)
+		}
+		line, available, rawErr := e.RawLine()
+		if rawErr != nil || !available || line != strings.Split(src, "\n")[e.Line-1] {
+			t.Errorf("RawLine = %q, %v, %v for line %d", line, available, rawErr, e.Line)
 		}
 	})
 
@@ -135,4 +130,25 @@ func TestErrorRawLine(t *testing.T) {
 			t.Errorf("RawLine = %q, want %q", line, "virtual line 2")
 		}
 	})
+}
+
+// rawLineTemplate returns a template loaded through an in-memory FSLoader.
+func rawLineTemplate(t *testing.T) *Template {
+	t.Helper()
+	set := NewSet("test", NewFSLoader(fstest.MapFS{"test.tpl": &fstest.MapFile{Data: []byte("line 1\nline 2")}}))
+	tpl, err := set.FromFile("test.tpl")
+	if err != nil {
+		t.Fatalf("Failed to load template: %v", err)
+	}
+	return tpl
+}
+
+// writeRawLineSecret writes a file outside any loader and returns its path.
+func writeRawLineSecret(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(path, []byte("secret line"), 0o600); err != nil {
+		t.Fatalf("Failed to write file: %v", err)
+	}
+	return path
 }

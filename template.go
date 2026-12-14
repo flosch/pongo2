@@ -164,6 +164,10 @@ func newTemplate(set *TemplateSet, name string, isTplString bool, tpl []byte) (*
 	// Tokenize it
 	tokens, err := lex(name, strTpl)
 	if err != nil {
+		// Attach the template so Error.RawLine can read the line through its loader.
+		if e, ok := err.(*Error); ok && e.Template == nil {
+			e.Template = t
+		}
 		return nil, err
 	}
 	t.tokens = tokens
