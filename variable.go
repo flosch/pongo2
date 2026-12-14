@@ -148,14 +148,17 @@ type nodeVariable struct {
 
 type executionCtxEval struct{}
 
-// executeEvaluator is a helper that evaluates and writes a value to the writer.
+// executeEvaluator is a helper that evaluates and writes a value to the writer,
+// honoring ctx.Autoescape via writeValue.
 func executeEvaluator(e IEvaluator, ctx *ExecutionContext, writer TemplateWriter) error {
 	value, err := e.Evaluate(ctx)
 	if err != nil {
 		return err
 	}
-	_, err = writer.WriteString(value.String())
-	return err
+	if value == nil {
+		return nil
+	}
+	return writeValue(ctx, writer, *value)
 }
 
 func (v *nodeFilteredVariable) Execute(ctx *ExecutionContext, writer TemplateWriter) error {

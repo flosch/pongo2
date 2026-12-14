@@ -94,14 +94,14 @@ func (node *tagForNode) Execute(ctx *ExecutionContext, writer TemplateWriter) (f
 	forCtx := acquireChildExecutionContext(ctx)
 	defer releaseChildExecutionContext(forCtx)
 
-	// Reuse loop struct on child context with a render-unique loopID so
-	// nested stateful tags like {% ifchanged %} reset on each inner loop.
+	// Allocate loop metadata independently of the pooled child context so a
+	// retained reference (e.g. via custom tags or {% cycle %}) cannot alias
+	// another render after releaseChildExecutionContext.
 	ctx.render.nextLoopID++
-	forCtx.forLoop = tagForLoopInformation{
+	loopInfo := &tagForLoopInformation{
 		First:  true,
 		loopID: ctx.render.nextLoopID,
 	}
-	loopInfo := &forCtx.forLoop
 
 	// Is it a loop in a loop? Guard against templates overwriting "forloop".
 	if parent, ok := ctx.Private["forloop"].(*tagForLoopInformation); ok {

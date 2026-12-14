@@ -116,9 +116,8 @@ type ExecutionContext struct {
 	// overwrite child overrides during Execute.
 	overriddenDefs map[string]bool
 
-	// Preallocated scratch storage for {% for %} loop metadata and number formatting.
-	forLoop tagForLoopInformation
-	numBuf  [32]byte
+	// Preallocated scratch storage for number formatting.
+	numBuf [32]byte
 }
 
 var pongo2MetaContext = Context{
@@ -211,7 +210,6 @@ func releaseRootExecutionContext(ctx *ExecutionContext) {
 	ctx.Public = nil
 	ctx.render = nil
 	ctx.renderVal = renderState{}
-	ctx.forLoop = tagForLoopInformation{}
 	rootExecCtxPool.Put(ctx)
 }
 
@@ -244,7 +242,6 @@ func releaseChildExecutionContext(ctx *ExecutionContext) {
 	ctx.Shared = nil // Never clear parent's Shared map.
 	ctx.tagState = nil
 	ctx.render = nil
-	ctx.forLoop = tagForLoopInformation{}
 	childExecCtxPool.Put(ctx)
 }
 

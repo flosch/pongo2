@@ -1,6 +1,7 @@
 package pongo2
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 )
@@ -84,5 +85,50 @@ func TestCheckForValidIdentifiersHidesValue(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "bad-key") {
 		t.Errorf("error does not name the key: %v", err)
+	}
+}
+
+func TestExecuteEvaluatorAutoescapes(t *testing.T) {
+	set := NewSet("eval-escape", &DummyLoader{})
+	tpl, err := set.FromString(`{{ x }}`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	nv, ok := tpl.root.Nodes[0].(*nodeVariable)
+	if !ok {
+		t.Fatalf("expected *nodeVariable, got %T", tpl.root.Nodes[0])
+	}
+	ctx := newExecutionContext(tpl, Context{"x": "<script>alert(1)</script>"})
+	var buf bytes.Buffer
+	if err := nv.expr.Execute(ctx, &buf); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	want := "&lt;script&gt;alert(1)&lt;/script&gt;"
+	if buf.String() != want {
+		t.Errorf("IEvaluator.Execute = %q, want %q", buf.String(), want)
+	}
+}
+
+func TestForLoopInfoNotAliasedAfterPoolRelease(t *testing.T) {
+	var captured *tagForLoopInformation
+	set := NewSet("forloop-pool", &DummyLoader{})
+	tpl, err := set.FromString(`{% for i in items %}{{ capture(forloop) }}{% endfor %}`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	_, err = tpl.Execute(Context{
+		"items": []int{1, 2},
+		"capture": func(v *Value) string {
+			if fl, ok := v.Interface().(*tagForLoopInformation); ok {
+				captured = fl
+			}
+			return ""
+		},
+	})
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if captured == nil || captured.Counter != 2 {
+		t.Fatalf("captured forloop = %+v, want Counter=2 (not zeroed by pool release)", captured)
 	}
 }
