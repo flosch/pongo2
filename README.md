@@ -13,7 +13,12 @@ go get -u github.com/flosch/pongo2/v8
 
 Please use the [issue tracker](https://github.com/flosch/pongo2/issues) if you're encountering any problems with pongo2 or if you need help with implementing tags or filters ([create a ticket!](https://github.com/flosch/pongo2/issues/new)).
 
-:question: [**Looking for a Go developer/consultant?** I'm available for hire. :man_technologist:](mailto:florian@schlachter.tech )
+## Commercial support
+
+pongo2 is maintained by Florian Schlachter, founder of Schlachter Informatik GmbH.
+The company offers consulting, upgrades to pongo2 v8, security reviews for
+user-generated templates, development of custom filters and tags, and training:
+[get in touch](https://schlachter.tech/en/services/software-engineering?utm_source=github&utm_medium=referral&utm_campaign=pongo2&utm_content=readme).
 
 ## First impression of a template
 
