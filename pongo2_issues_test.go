@@ -3421,8 +3421,10 @@ type testSharedCounterTag struct {
 func (t *testSharedCounterTag) Execute(ctx *pongo2.ExecutionContext, writer pongo2.TemplateWriter) error {
 	if t.emit {
 		n, _ := ctx.Shared["count"].(int)
-		_, err := fmt.Fprintf(writer, "%d", n)
-		return err
+		if _, err := fmt.Fprintf(writer, "%d", n); err != nil {
+			return fmt.Errorf("write count: %w", err)
+		}
+		return nil
 	}
 	n, _ := ctx.Shared["count"].(int)
 	ctx.Shared["count"] = n + 1
