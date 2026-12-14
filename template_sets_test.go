@@ -240,3 +240,21 @@ func TestOptions(t *testing.T) {
 		t.Errorf("TrimBlocks should remove leading newline, got %q", result)
 	}
 }
+
+// TestBanFilterAppliesToFilterTag ensures a banned filter cannot be used
+// through the {% filter %} tag either.
+func TestBanFilterAppliesToFilterTag(t *testing.T) {
+	set := NewSet("ban-filter-tag", &DummyLoader{})
+	if err := set.BanFilter("upper"); err != nil {
+		t.Fatalf("BanFilter failed: %v", err)
+	}
+	for _, src := range []string{
+		"{% filter upper %}bypassed{% endfilter %}",
+		"{% filter lower|upper %}bypassed{% endfilter %}",
+	} {
+		_, err := set.FromString(src)
+		if err == nil || !strings.Contains(err.Error(), "not allowed") {
+			t.Errorf("FromString(%q) error = %v, want sandbox restriction error", src, err)
+		}
+	}
+}

@@ -2,6 +2,7 @@ package pongo2
 
 import (
 	"bytes"
+	"fmt"
 )
 
 // nodeFilterCall represents a single filter call with its name and optional parameter.
@@ -114,6 +115,11 @@ func tagFilterParser(doc *Parser, start *Token, arguments *Parser) (INodeTag, er
 			return nil, arguments.Error("Expected a filter name (identifier).", nil)
 		}
 		filterCall.name = nameToken.Val
+
+		// Check sandbox filter restriction
+		if _, isBanned := doc.template.set.bannedFilters[nameToken.Val]; isBanned {
+			return nil, arguments.Error(fmt.Sprintf("Usage of filter '%s' is not allowed (sandbox restriction active).", nameToken.Val), nameToken)
+		}
 
 		if arguments.MatchOne(TokenSymbol, ":") != nil {
 			// Filter parameter
