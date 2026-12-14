@@ -8,18 +8,47 @@ linters:
     - dupword
     - errcheck
     - exhaustive
+    - gocyclo
     - gosec
     - govet
     - iface
+    - ireturn
+    - nolintlint
+    - revive
     - sloglint
     - staticcheck
     - testifylint
     - unused
     - usestdlibvars
     - usetesting
+    - wrapcheck
   settings:
     exhaustive:
       default-signifies-exhaustive: true
+    ireturn:
+      allow:
+        - anon
+        - empty
+        - error
+        - generic
+        - stdlib
+        # The parser builds a polymorphic AST from these interfaces.
+        - ^github\.com/flosch/pongo2/v7\.(INode|INodeTag|IEvaluator|TemplateLoader)$
+        # Render limits wrap the output writer and unwrap it again.
+        - ^github\.com/flosch/pongo2/v7\.TemplateWriter$
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    revive:
+      enable-default-rules: true
+      rules:
+        # Filter and tag functions must keep their signatures; unused names stay readable.
+        - name: unused-parameter
+          disabled: true
+    wrapcheck:
+      ignore-sig-regexps:
+        # Errors from pongo2's own types already carry the template position.
+        - ^func \(github\.com/flosch/pongo2/v7\.
 
 formatters:
   enable:
