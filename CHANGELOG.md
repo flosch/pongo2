@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+This release adds Jinja2-style conveniences (the `range` function, named macro arguments and filters on parenthesized expressions), further hardens autoescaping and resource limits for untrusted templates, and fixes many bugs. Some fixes are backwards-incompatible: string comparisons and the `add`, `floatformat` and `join` filters now behave like Django; see the entries marked **[Backwards-Incompatible]**.
+
 ### Features
 
 - **`range` function**: `range([start,] stop[, step])` returns a list of integers like in Jinja2, e.g. `{% for i in range(5) %}`. A range may have at most 100,000 numbers, and its numbers count towards `MaxValueBytes`. Context variables named `range` take precedence.
