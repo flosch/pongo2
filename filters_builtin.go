@@ -296,9 +296,47 @@ func countHTMLTextRunes(value string) int {
 	return count
 }
 
+// htmlTagStack tracks the open tags of the HTML truncate filters.
+type htmlTagStack struct {
+	tags    []htmlOpenTag
+	indexes map[string][]int // positions in tags of each name that is still open
+}
+
+// htmlOpenTag is an opened tag that a later close tag may have closed.
+type htmlOpenTag struct {
+	name   string
+	closed bool
+}
+
+// push records an opened tag.
+func (s *htmlTagStack) push(name string) {
+	s.indexes[name] = append(s.indexes[name], len(s.tags))
+	s.tags = append(s.tags, htmlOpenTag{name: name})
+}
+
+// close marks the most recently opened tag with this name as closed and keeps
+// the other tags open, even in malformed HTML.
+func (s *htmlTagStack) close(name string) {
+	idx := s.indexes[name]
+	if len(idx) == 0 {
+		return
+	}
+	s.tags[idx[len(idx)-1]].closed = true
+	s.indexes[name] = idx[:len(idx)-1]
+}
+
+// writeCloseTags writes close tags for all still open tags, innermost first.
+func (s *htmlTagStack) writeCloseTags(out *bytes.Buffer) {
+	for i := len(s.tags) - 1; i >= 0; i-- {
+		if !s.tags[i].closed {
+			fmt.Fprintf(out, "</%s>", s.tags[i].name)
+		}
+	}
+}
+
 func filterTruncateHTMLHelper(value string, newOutput *bytes.Buffer, cond func() bool, fn func(c rune, s int, idx int) int, finalize func()) {
 	vLen := len(value)
-	var tagStack []string
+	tags := htmlTagStack{indexes: make(map[string][]int)}
 	idx := 0
 
 	for idx < vLen && !cond() {
@@ -318,7 +356,7 @@ func filterTruncateHTMLHelper(value string, newOutput *bytes.Buffer, cond func()
 
 					newOutput.WriteString("/")
 
-					tag := ""
+					var tag strings.Builder
 					idx++ // consume "/"
 
 					for idx < vLen {
@@ -333,24 +371,13 @@ func filterTruncateHTMLHelper(value string, newOutput *bytes.Buffer, cond func()
 							idx++ // consume ">"
 							break
 						}
-						tag += string(c2)
+						tag.WriteRune(c2)
 						idx += size2
 					}
 
-					if len(tagStack) > 0 {
-						// Ideally, the close tag is TOP of tag stack
-						// In malformed HTML, it must not be, so iterate through the stack and remove the tag
-						for i := len(tagStack) - 1; i >= 0; i-- {
-							if tagStack[i] == tag {
-								// Found the tag
-								tagStack[i] = tagStack[len(tagStack)-1]
-								tagStack = tagStack[:len(tagStack)-1]
-								break
-							}
-						}
-					}
+					tags.close(tag.String())
 
-					newOutput.WriteString(tag)
+					newOutput.WriteString(tag.String())
 					newOutput.WriteString(">")
 				} else {
 					// Open tag
@@ -384,8 +411,7 @@ func filterTruncateHTMLHelper(value string, newOutput *bytes.Buffer, cond func()
 						idx += size2
 					}
 
-					// Add tag to stack
-					tagStack = append(tagStack, tag.String())
+					tags.push(tag.String())
 				}
 			}
 		} else {
@@ -395,11 +421,7 @@ func filterTruncateHTMLHelper(value string, newOutput *bytes.Buffer, cond func()
 
 	finalize()
 
-	for i := len(tagStack) - 1; i >= 0; i-- {
-		tag := tagStack[i]
-		// Close everything from the regular tag stack
-		fmt.Fprintf(newOutput, "</%s>", tag)
-	}
+	tags.writeCloseTags(newOutput)
 }
 
 // filterTruncatechars truncates a string if it is longer than the specified number

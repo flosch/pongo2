@@ -4803,3 +4803,38 @@ func TestFilterSafeNilStringerPointer(t *testing.T) {
 		{"via set", "{% set x = d|safe %}{{ x }}", p, ""},
 	})
 }
+
+// TestFilterTruncateHTMLClosesTagsInNestingOrder ensures a close tag that
+// skips open tags in malformed HTML leaves the others closed innermost first.
+func TestFilterTruncateHTMLClosesTagsInNestingOrder(t *testing.T) {
+	in := AsSafeValue("<a><p><i>This </a>is a long text that gets truncated.")
+	out, err := filterTruncatecharsHTML(in, AsValue(10))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if want := "<a><p><i>This </a>is a…</i></p>"; out.String() != want {
+		t.Errorf("got %q, want %q", out.String(), want)
+	}
+}
+
+// BenchmarkFilterTruncateHTMLManyTags measures the HTML truncate filters on
+// input with many open tags and close tags that skip them.
+func BenchmarkFilterTruncateHTMLManyTags(b *testing.B) {
+	in := AsSafeValue("<b>" + strings.Repeat("<a>", 5000) + strings.Repeat("</b>", 5000) + strings.Repeat(" y", 20))
+	param := AsValue(10)
+	for b.Loop() {
+		_, _ = filterTruncatecharsHTML(in, param)
+		_, _ = filterTruncatewordsHTML(in, param)
+	}
+}
+
+// BenchmarkFilterTruncateHTMLLongCloseTag measures the HTML truncate filters
+// on a close tag with a very long name.
+func BenchmarkFilterTruncateHTMLLongCloseTag(b *testing.B) {
+	in := AsSafeValue("<b>x</" + strings.Repeat("b", 20000) + ">" + strings.Repeat(" y", 20))
+	param := AsValue(10)
+	for b.Loop() {
+		_, _ = filterTruncatecharsHTML(in, param)
+		_, _ = filterTruncatewordsHTML(in, param)
+	}
+}
