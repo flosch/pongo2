@@ -6,6 +6,10 @@
 
 - **[Backwards-Incompatible]** **`urlize`/`urlizetrunc`**: Link URLs without a scheme, such as `www.example.com`, to `https://` instead of `http://`, so that following them does not send a first request in plaintext. Django makes the same change in 7.0.
 
+### Documentation
+
+- Point to pongo2-addons v1, which supports pongo2 v8, show how to install and register it, and drop the built-in `filesizeformat` and `slugify` from its filter list.
+
 ## v8.0.0
 
 pongo2 v8 adds a `pongo2` command-line tool and Jinja2-style conveniences (the `range` function, named macro arguments and filters on parenthesized expressions), further hardens autoescaping and resource limits for untrusted templates, and fixes many bugs. It is a new major version because some fixes are backwards-incompatible: string comparisons and the `add`, `floatformat` and `join` filters now behave like Django; see the entries marked **[Backwards-Incompatible]**.

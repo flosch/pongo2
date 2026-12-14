@@ -67,6 +67,8 @@ user-generated templates, development of custom filters and tags, and training:
 </html>
 ```
 
+The `naturaltime` and `markdown` filters in this example come from [pongo2-addons](https://github.com/flosch/pongo2-addons).
+
 ## Command-line tool
 
 The `pongo2` command renders templates from the shell: a quick way to play with
@@ -163,7 +165,7 @@ for details.
 
 ### Official
 
-- [pongo2-addons](https://github.com/flosch/pongo2-addons) - Official additional filters/tags for pongo2 (for example a **markdown**-filter). They are in their own repository because they're relying on 3rd-party-libraries.
+- [pongo2-addons](https://github.com/flosch/pongo2-addons) - Official additional filters for pongo2 (for example **markdown**, **naturaltime** and **intcomma**). They are in their own module because they rely on third-party libraries. Version 1 supports pongo2 v8: `go get github.com/flosch/pongo2-addons@v1`.
 
 ### 3rd-party
 

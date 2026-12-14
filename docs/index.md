@@ -103,7 +103,7 @@ err := tpl.ExecuteWriter(pongo2.Context{
 
 ### Official
 
-- [pongo2-addons](https://github.com/flosch/pongo2-addons) - Additional filters:
+- [pongo2-addons](https://github.com/flosch/pongo2-addons) - Additional filters; v1 supports pongo2 v8 (`go get github.com/flosch/pongo2-addons@v1`, see [usage](filters.md#additional-filters-pongo2-addons)):
   - `markdown`
   - `naturaltime`, `naturalday`
   - `intcomma`, `ordinal`

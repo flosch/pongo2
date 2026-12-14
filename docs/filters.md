@@ -538,14 +538,30 @@ Returns plural suffix based on value.
 
 ## Additional Filters (pongo2-addons)
 
-The following filters are available via [pongo2-addons](https://github.com/flosch/pongo2-addons):
+[pongo2-addons](https://github.com/flosch/pongo2-addons) provides more filters in a separate module, because they rely on third-party libraries. Version 1 supports pongo2 v8:
 
-- **filesizeformat** - Formats file sizes (e.g., "13 KB")
-- **slugify** - Converts to URL-friendly slug
-- **naturaltime** - Human-readable time difference
+```bash
+go get github.com/flosch/pongo2-addons@v1
+```
+
+Importing the package registers its filters with `pongo2.DefaultSet`:
+
+```go
+import (
+    "github.com/flosch/pongo2/v8"
+
+    _ "github.com/flosch/pongo2-addons"
+)
+```
+
+Template sets created with `pongo2.NewSet` only have the built-in filters; add the add-ons to them with `pongo2addons.Register(set)`.
+
+- **markdown** - Renders Markdown to HTML; raw HTML and unsafe URLs are dropped
+- **truncatesentences** - Truncates to N sentences
+- **truncatesentences_html** - Same, but preserves HTML
+- **naturaltime** - Human-readable time difference (e.g., "3 hours ago")
 - **naturalday** - "yesterday", "today", "tomorrow"
 - **intcomma** - Adds commas to numbers
 - **ordinal** - Adds ordinal suffix (1st, 2nd, 3rd)
-- **markdown** - Renders Markdown to HTML
-- **truncatesentences** - Truncates to N sentences
-- **truncatesentences_html** - Same, but preserves HTML
+
+`filesizeformat`, `slugify`, `timesince` and `timeuntil` were part of earlier versions of pongo2-addons and are built into pongo2 since v7.
