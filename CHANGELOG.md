@@ -1,8 +1,14 @@
 # Changelog
 
-## Unreleased
+## v8.0.0
 
-This release adds Jinja2-style conveniences (the `range` function, named macro arguments and filters on parenthesized expressions), further hardens autoescaping and resource limits for untrusted templates, and fixes many bugs. Some fixes are backwards-incompatible: string comparisons and the `add`, `floatformat` and `join` filters now behave like Django; see the entries marked **[Backwards-Incompatible]**.
+pongo2 v8 adds Jinja2-style conveniences (the `range` function, named macro arguments and filters on parenthesized expressions), further hardens autoescaping and resource limits for untrusted templates, and fixes many bugs. It is a new major version because some fixes are backwards-incompatible: string comparisons and the `add`, `floatformat` and `join` filters now behave like Django; see the entries marked **[Backwards-Incompatible]**.
+
+### Upgrading from v7
+
+- Import the module as `github.com/flosch/pongo2/v8`. Go 1.27 remains the minimum required Go version.
+- Read the entries marked **[Backwards-Incompatible]** below. To compare numeric strings as numbers, convert them with `|integer` first.
+- In-template list literals `[...]` are no longer marked safe; mark trusted items safe instead: `[html|safe]`.
 
 ### Features
 
