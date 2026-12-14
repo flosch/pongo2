@@ -102,6 +102,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"math/rand"
 	"net/url"
 	"reflect"
@@ -830,9 +831,10 @@ func filterEscapejs(in *Value, param *Value) (*Value, error) {
 	return AsSafeValue(b.String()), nil
 }
 
-// filterAdd adds the argument to the value. Works with numbers (integers and floats)
-// and strings (concatenation). Like Django, strings holding integers are added
-// as integers.
+// filterAdd adds the argument to the value like Django: both are converted to
+// integers like Python's int() first (floats are truncated, strings holding
+// integers are parsed). Otherwise they are added like Python's + operator:
+// strings are concatenated, lists joined, and anything else yields "".
 //
 // Usage with numbers:
 //
@@ -840,13 +842,13 @@ func filterEscapejs(in *Value, param *Value) (*Value, error) {
 //
 // Output: 8
 //
-//	{{ 3.5|add:2.1 }}
-//
-// Output: 5.600000
-//
 //	{{ "10"|add:5 }}
 //
 // Output: 15
+//
+//	{{ 3.5|add:2.1 }}
+//
+// Output: 5
 //
 // Usage with strings:
 //
@@ -854,32 +856,77 @@ func filterEscapejs(in *Value, param *Value) (*Value, error) {
 //
 // Output: "Hello World"
 func filterAdd(in *Value, param *Value) (*Value, error) {
-	if in.IsNumber() && param.IsNumber() {
-		if in.IsFloat() || param.IsFloat() {
-			return AsValue(in.Float() + param.Float()), nil
-		}
-		return AsValue(in.Integer() + param.Integer()), nil
-	}
-	if a, ok := addIntOperand(in); ok {
-		if b, ok := addIntOperand(param); ok {
+	if a, ok := pyInt(in); ok {
+		if b, ok := pyInt(param); ok {
 			return AsValue(a + b), nil
 		}
 	}
-	// If in/param is not a number, we're relying on the
-	// Value's String() conversion and just add them both together
-	return AsValue(in.String() + param.String()), nil
+	return pyAdd(in, param), nil
 }
 
-// addIntOperand returns v as an integer if it is one or, like Python's int(), a string holding one.
-func addIntOperand(v *Value) (int, bool) {
-	if v.IsInteger() {
+// pyInt converts v to an integer like Python's int(): integers, booleans,
+// finite floats (truncated) and strings holding an integer convert.
+func pyInt(v *Value) (int, bool) {
+	switch {
+	case v.IsInteger():
 		return v.Integer(), true
-	}
-	if !v.IsString() {
+	case v.IsBool():
+		if v.Bool() {
+			return 1, true
+		}
+		return 0, true
+	case v.IsFloat():
+		f := math.Trunc(v.Float())
+		if math.IsNaN(f) || f < math.MinInt64 || f >= math.MaxInt64 {
+			return 0, false
+		}
+		return int(f), true
+	case v.IsString():
+		return parsePyInt(v.String())
+	default:
 		return 0, false
 	}
-	i, err := strconv.Atoi(strings.TrimSpace(v.String()))
+}
+
+// parsePyInt parses s like Python's int(s): surrounding whitespace, a sign and
+// single underscores between digits are allowed.
+func parsePyInt(s string) (int, bool) {
+	s = strings.TrimSpace(s)
+	sign := ""
+	if s != "" && (s[0] == '+' || s[0] == '-') {
+		sign, s = s[:1], s[1:]
+	}
+	if s == "" || s[0] == '_' || s[len(s)-1] == '_' || strings.Contains(s, "__") {
+		return 0, false
+	}
+	i, err := strconv.Atoi(sign + strings.ReplaceAll(s, "_", ""))
 	return i, err == nil
+}
+
+// pyAdd adds in and param like Python's + operator, the fallback of Django's
+// add filter: strings concatenate (safe only if both are), numbers that
+// pyInt rejected add as floats, lists join, and anything else yields "".
+func pyAdd(in, param *Value) *Value {
+	switch {
+	case in.IsString() && param.IsString():
+		s := in.String() + param.String()
+		if in.isMarkedSafe() && param.isMarkedSafe() {
+			return AsSafeValue(s)
+		}
+		return AsValue(s)
+	case in.IsNumber() && param.IsNumber():
+		return AsValue(in.Float() + param.Float())
+	case in.IsSliceOrArray() && param.IsSliceOrArray():
+		items := make([]any, 0, in.Len()+param.Len())
+		for _, list := range [...]*Value{in, param} {
+			for i := range list.Len() {
+				items = append(items, list.Index(i).Interface())
+			}
+		}
+		return AsValue(items)
+	default:
+		return valueEmpty
+	}
 }
 
 // filterAddslashes adds backslashes before quotes and backslashes.

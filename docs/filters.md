@@ -289,13 +289,17 @@ URL-encodes a string using Go's `url.QueryEscape`.
 
 ### add
 
-Adds numbers (or concatenates strings). Like Django, strings holding integers are added as integers.
+Adds the argument to the value, like Django: both are first converted to integers like Python's `int()` (floats are truncated, strings holding integers are parsed). If that fails, strings are concatenated and lists joined; anything else renders an empty string.
 
 ```django
 {{ 4|add:2 }}        {# 6 #}
 {{ "10"|add:5 }}     {# 15 #}
+{{ 3.5|add:2.1 }}    {# 5 (both truncated, like Django) #}
 {{ "hello"|add:" world" }}  {# hello world #}
+{{ 5|add:"text" }}   {# (empty) #}
 ```
+
+Use the `+` operator to add floats without truncation (`{{ 3.5 + 2.1 }}`).
 
 ### divisibleby
 

@@ -81,8 +81,10 @@ func TestIssue289(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if str != "3.500000" {
-		t.Fatalf("Expected '3.500000', but got '%s'.", str)
+	// Like Django, add truncates both floats to integers: 5 + -1 (a
+	// positive 1.5 would yield 6).
+	if str != "4" {
+		t.Fatalf("Expected '4', but got '%s'.", str)
 	}
 }
 
@@ -3922,4 +3924,48 @@ func TestIssue143MacrosOutsideBlocksOfChildTemplates(t *testing.T) {
 			t.Errorf("got %q", got)
 		}
 	})
+}
+
+// TestIssue342AddLikeDjango checks the add filter against outputs of Django 4.2.
+func TestIssue342AddLikeDjango(t *testing.T) {
+	tests := []struct {
+		tpl  string
+		ctx  pongo2.Context
+		want string
+	}{
+		{`{{ 5|add:2 }}`, nil, "7"},
+		{`{{ 5|add:"test" }}`, nil, ""},
+		{`{{ "hello "|add:"john doe" }}`, nil, "hello john doe"},
+		{`{{ "10"|add:5 }}`, nil, "15"},
+		{`{{ "10"|add:" 5 " }}`, nil, "15"},
+		{`{{ 5|add:"-3" }}`, nil, "2"},
+		{`{{ "1.5"|add:1 }}`, nil, ""},
+		{`{{ "10"|add:"x" }}`, nil, "10x"},
+		{`{{ "1"|add:"2" }}`, nil, "3"},
+		{`{{ 3.5|add:2.1 }}`, nil, "5"},
+		{`{{ f|add:2.1 }}`, pongo2.Context{"f": -3.5}, "-1"},
+		{`{{ b|add:1 }}`, pongo2.Context{"b": true}, "2"},
+		{`{{ l1|add:l2|join:"," }}`, pongo2.Context{"l1": []int{1, 2}, "l2": []string{"a"}}, "1,2,a"},
+		{`{{ "+7"|add:"1_000" }}`, nil, "1007"},
+		{`{{ "1__0"|add:"1" }}`, nil, "1__01"},
+		{`{{ d|add:1 }}`, pongo2.Context{"d": map[string]int{"a": 1}}, ""},
+		{`{{ nothing|add:nothing }}`, nil, ""},
+		{`{{ s|add:u }}`, pongo2.Context{"s": pongo2.AsSafeValue("<b>"), "u": "<b>"}, "&lt;b&gt;&lt;b&gt;"},
+		{`{{ s|add:s }}`, pongo2.Context{"s": pongo2.AsSafeValue("<b>")}, "<b><b>"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.tpl, func(t *testing.T) {
+			tpl, err := pongo2.FromString(tt.tpl)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := tpl.Execute(tt.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tt.want {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
 }
