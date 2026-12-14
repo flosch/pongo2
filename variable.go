@@ -732,6 +732,8 @@ func (p *Parser) parseVariableOrLiteral() (IEvaluator, error) {
 			p.Consume() // consume the number
 			return p.parseNumberLiteral(-1, t2, t)
 		}
+	default:
+		// Identifiers are resolved below; other tokens are rejected there.
 	}
 
 	resolver := &variableResolver{

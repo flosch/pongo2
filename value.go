@@ -160,10 +160,10 @@ func (v *Value) String() string {
 			return "True"
 		}
 		return "False"
+	default:
+		logf("Value.String() not implemented for type: %s\n", rv.Kind().String())
+		return rv.String()
 	}
-
-	logf("Value.String() not implemented for type: %s\n", rv.Kind().String())
-	return rv.String()
 }
 
 // Integer returns the underlying value as an integer (converts the underlying
@@ -430,8 +430,9 @@ func (v *Value) CanSlice() bool {
 	switch v.getResolvedValue().Kind() {
 	case reflect.Array, reflect.Slice, reflect.String:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // IsSliceOrArray returns true if the value is a slice or array (not a string)
@@ -439,8 +440,9 @@ func (v *Value) IsSliceOrArray() bool {
 	switch v.getResolvedValue().Kind() {
 	case reflect.Array, reflect.Slice:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // IsMap checks whether the underlying value is a map

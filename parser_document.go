@@ -30,6 +30,8 @@ func (p *Parser) parseDocElement() (INode, error) {
 			}
 			return tag, nil
 		}
+	default:
+		// Any other token is invalid at document level and reported below.
 	}
 	return nil, p.Error("Unexpected token (only HTML/tags/filters in templates allowed)", t)
 }
