@@ -61,11 +61,8 @@ func tagExtendsParser(doc *Parser, start *Token, arguments *Parser) (INodeTag, e
 	if filenameToken := arguments.MatchType(TokenString); filenameToken != nil {
 		// prepared, static template
 
-		// Get parent's filename
-		parentFilename := doc.template.set.resolveFilename(doc.template, filenameToken.Val)
-
-		// Parse the parent
-		parentTemplate, err := doc.template.set.FromFile(parentFilename)
+		// Parse the parent, resolved by the first loader that finds it
+		parentTemplate, err := doc.template.set.fromFileRelative(doc.template, filenameToken.Val)
 		if err != nil {
 			return nil, err
 		}
@@ -73,7 +70,7 @@ func tagExtendsParser(doc *Parser, start *Token, arguments *Parser) (INodeTag, e
 		// Keep track of things
 		parentTemplate.child = doc.template
 		doc.template.parent = parentTemplate
-		extendsNode.filename = parentFilename
+		extendsNode.filename = parentTemplate.name
 	} else {
 		return nil, arguments.Error("Tag 'extends' requires a template filename as string.", nil)
 	}

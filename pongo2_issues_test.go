@@ -3194,3 +3194,52 @@ func TestIssue313(t *testing.T) {
 		t.Error("CleanCache by alias did not evict the cached template")
 	}
 }
+
+// TestIssue313Tags checks that include, extends, import and ssi let every
+// loader resolve the referenced template, not only the first one.
+// See: https://github.com/flosch/pongo2/issues/313
+func TestIssue313Tags(t *testing.T) {
+	memFS := fstest.MapFS{
+		"part.tpl":         &fstest.MapFile{Data: []byte("part")},
+		"include.tpl":      &fstest.MapFile{Data: []byte(`[{% include "part.tpl" %}]`)},
+		"include_lazy.tpl": &fstest.MapFile{Data: []byte(`[{% include name %}]`)},
+		"base.tpl":         &fstest.MapFile{Data: []byte(`<{% block body %}base{% endblock %}>`)},
+		"extends.tpl":      &fstest.MapFile{Data: []byte(`{% extends "base.tpl" %}{% block body %}child{% endblock %}`)},
+		"macros.tpl":       &fstest.MapFile{Data: []byte(`{% macro greet(n) export %}hi {{ n }}{% endmacro %}`)},
+		"import.tpl":       &fstest.MapFile{Data: []byte(`{% import "macros.tpl" greet %}{{ greet("x") }}`)},
+		"ssi.tpl":          &fstest.MapFile{Data: []byte(`[{% ssi "part.tpl" parsed %}]`)},
+		"self.tpl":         &fstest.MapFile{Data: []byte(`{% if stop %}done{% else %}{% include "self.tpl" with stop=1 %}{% endif %}`)},
+		"sub/inner.tpl":    &fstest.MapFile{Data: []byte("inner")},
+		"sub/include.tpl":  &fstest.MapFile{Data: []byte(`[{% include "inner.tpl" %}]`)},
+	}
+	set := pongo2.NewSet("issue313-tags", &baseDirLoader{baseDir: "/templates"}, pongo2.NewFSLoader(memFS))
+
+	tests := []struct {
+		name string
+		file string
+		want string
+	}{
+		{"include", "include.tpl", "[part]"},
+		{"lazy include", "include_lazy.tpl", "[part]"},
+		{"extends", "extends.tpl", "<child>"},
+		{"import", "import.tpl", "hi x"},
+		{"ssi parsed", "ssi.tpl", "[part]"},
+		{"recursive include", "self.tpl", "done"},
+		{"include relative to subdirectory", "sub/include.tpl", "[inner]"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tpl, err := set.FromFile(tt.file)
+			if err != nil {
+				t.Fatalf("FromFile: %v", err)
+			}
+			got, err := tpl.Execute(pongo2.Context{"name": "part.tpl"})
+			if err != nil {
+				t.Fatalf("Execute: %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

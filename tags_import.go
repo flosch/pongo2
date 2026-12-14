@@ -67,17 +67,16 @@ func tagImportParser(doc *Parser, start *Token, arguments *Parser) (INodeTag, er
 		return nil, arguments.Error("Import-tag needs a filename as string.", nil)
 	}
 
-	importNode.filename = doc.template.set.resolveFilename(doc.template, filenameToken.Val)
-
 	if arguments.Remaining() == 0 {
 		return nil, arguments.Error("You must at least specify one macro to import.", nil)
 	}
 
-	// Compile the given template
-	tpl, err := doc.template.set.FromFile(importNode.filename)
+	// Compile the given template, resolved by the first loader that finds it
+	tpl, err := doc.template.set.fromFileRelative(doc.template, filenameToken.Val)
 	if err != nil {
 		return nil, updateErrorToken(err, doc.template, start)
 	}
+	importNode.filename = tpl.name
 
 	// The imported template is never executed itself, so apply its
 	// TrimBlocks/LStripBlocks options to the imported macro bodies now. Its

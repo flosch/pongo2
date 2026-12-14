@@ -376,19 +376,52 @@ func (set *TemplateSet) FromBytes(tpl []byte) (*Template, error) {
 
 // FromFile loads a template from a filename and returns a Template instance.
 func (set *TemplateSet) FromFile(filename string) (*Template, error) {
-	resolvedName, _, fd, err := set.resolveTemplate(nil, filename)
+	return set.fromFileRelative(nil, filename)
+}
+
+// fromFileRelative loads the template filename, which every loader resolves
+// relative to the template base (nil for none).
+func (set *TemplateSet) fromFileRelative(base *Template, filename string) (*Template, error) {
+	resolvedName, fd, err := set.openTemplateFile(base, filename)
 	if err != nil {
-		return nil, &Error{
-			Filename:  filename,
+		return nil, err
+	}
+	return set.parseTemplateFile(set.errorFilename(base, filename), resolvedName, fd)
+}
+
+// openTemplateFile opens the template filename through the first loader that
+// resolves it relative to the template base (nil for none).
+func (set *TemplateSet) openTemplateFile(base *Template, filename string) (string, io.Reader, error) {
+	if base != nil && base.isTplString {
+		// A template from a string has no path to resolve filename against.
+		base = nil
+	}
+	resolvedName, _, fd, err := set.resolveTemplate(base, filename)
+	if err != nil {
+		return "", nil, &Error{
+			Filename:  set.errorFilename(base, filename),
 			Sender:    "fromfile",
 			OrigError: err,
 		}
 	}
+	return resolvedName, fd, nil
+}
+
+// errorFilename returns the name errors report for filename: its path as the
+// first loader resolves it relative to base, or filename itself without base.
+func (set *TemplateSet) errorFilename(base *Template, filename string) string {
+	if base == nil {
+		return filename
+	}
+	return set.resolveFilename(base, filename)
+}
+
+// parseTemplateFile reads and closes fd and parses it as the template
+// resolvedName, reporting errors for filename.
+func (set *TemplateSet) parseTemplateFile(filename, resolvedName string, fd io.Reader) (*Template, error) {
 	buf, err := io.ReadAll(fd)
-	if closer, ok := fd.(io.Closer); ok {
-		if closeErr := closer.Close(); closeErr != nil && err == nil {
-			err = closeErr
-		}
+	if closeErr := closeTemplateFile(fd); closeErr != nil && err == nil {
+		err = closeErr
 	}
 	if err != nil {
 		return nil, &Error{
@@ -403,6 +436,14 @@ func (set *TemplateSet) FromFile(filename string) (*Template, error) {
 	defer set.unmarkTemplateParsing(resolvedName)
 
 	return newTemplate(set, resolvedName, false, buf)
+}
+
+// closeTemplateFile closes fd if the loader returned an io.Closer.
+func closeTemplateFile(fd io.Reader) error {
+	if closer, ok := fd.(io.Closer); ok {
+		return closer.Close()
+	}
+	return nil
 }
 
 // RenderTemplateString is a shortcut and renders a template string directly.

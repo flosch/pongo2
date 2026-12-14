@@ -78,10 +78,7 @@ func (node *tagIncludeNode) Execute(ctx *ExecutionContext, writer TemplateWriter
 			return ctx.Error("Filename for 'include'-tag evaluated to an empty string.", nil)
 		}
 
-		// Get include-filename
-		includedFilename := ctx.template.set.resolveFilename(ctx.template, filename.String())
-
-		includedTpl, err2 := ctx.template.set.FromFile(includedFilename)
+		includedTpl, err2 := ctx.template.set.fromFileRelative(ctx.template, filename.String())
 		if err2 != nil {
 			// if this is ReadFile error, and "if_exists" flag is enabled
 			if e, ok := err2.(*Error); ok && node.ifExists && e.Sender == "fromfile" {
@@ -112,6 +109,52 @@ func (node *tagIncludeEmptyNode) Execute(ctx *ExecutionContext, writer TemplateW
 	return nil
 }
 
+// parseStatic loads the template a static include names, or defers it to
+// execution if it is still being parsed (a recursive include). It reports
+// false for a template that is missing while "if_exists" is set.
+func (node *tagIncludeNode) parseStatic(doc *Parser, filenameToken *Token) (bool, error) {
+	set := doc.template.set
+
+	// Open the included template through the first loader resolving it
+	includedFilename, fd, err := set.openTemplateFile(doc.template, filenameToken.Val)
+	if err != nil {
+		if node.ifExists {
+			return false, nil
+		}
+		return false, updateErrorToken(err, doc.template, filenameToken)
+	}
+	node.filename = includedFilename
+
+	// Check if this template is currently being parsed (recursive include)
+	// If so, we must use lazy evaluation to avoid infinite recursion at parse time
+	if set.isTemplateParsing(includedFilename) {
+		node.lazy = true
+		// Create a simple evaluator that returns the static filename
+		node.filenameEvaluator = &stringResolver{locationToken: filenameToken, val: filenameToken.Val}
+		if err := closeTemplateFile(fd); err != nil {
+			return false, updateErrorToken(&Error{
+				Filename:  includedFilename,
+				Sender:    "fromfile",
+				OrigError: err,
+			}, doc.template, filenameToken)
+		}
+		return true, nil
+	}
+
+	// Parse the included template
+	errorFilename := set.errorFilename(doc.template, filenameToken.Val)
+	includedTpl, err := set.parseTemplateFile(errorFilename, includedFilename, fd)
+	if err != nil {
+		// if this is ReadFile error, and "if_exists" token presents we should create and empty node
+		if e, ok := err.(*Error); ok && e.Sender == "fromfile" && node.ifExists {
+			return false, nil
+		}
+		return false, updateErrorToken(err, doc.template, filenameToken)
+	}
+	node.tpl = includedTpl
+	return true, nil
+}
+
 // tagIncludeParser parses the {% include %} tag. It supports static or dynamic
 // filenames, "if_exists" flag, "with" context pairs, and "only" isolation.
 func tagIncludeParser(doc *Parser, start *Token, arguments *Parser) (INodeTag, error) {
@@ -121,34 +164,13 @@ func tagIncludeParser(doc *Parser, start *Token, arguments *Parser) (INodeTag, e
 
 	if filenameToken := arguments.MatchType(TokenString); filenameToken != nil {
 		// prepared, static template
-
-		// "if_exists" flag
-		ifExists := arguments.Match(TokenIdentifier, "if_exists") != nil
-
-		// Get include-filename
-		includedFilename := doc.template.set.resolveFilename(doc.template, filenameToken.Val)
-
-		// Check if this template is currently being parsed (recursive include)
-		// If so, we must use lazy evaluation to avoid infinite recursion at parse time
-		if doc.template.set.isTemplateParsing(includedFilename) {
-			// Recursive include detected - use lazy evaluation
-			includeNode.filename = includedFilename
-			includeNode.lazy = true
-			includeNode.ifExists = ifExists
-			// Create a simple evaluator that returns the static filename
-			includeNode.filenameEvaluator = &stringResolver{locationToken: filenameToken, val: filenameToken.Val}
-		} else {
-			// Parse the included template
-			includeNode.filename = includedFilename
-			includedTpl, err := doc.template.set.FromFile(includedFilename)
-			if err != nil {
-				// if this is ReadFile error, and "if_exists" token presents we should create and empty node
-				if e, ok := err.(*Error); ok && e.Sender == "fromfile" && ifExists {
-					return &tagIncludeEmptyNode{}, nil
-				}
-				return nil, updateErrorToken(err, doc.template, filenameToken)
-			}
-			includeNode.tpl = includedTpl
+		includeNode.ifExists = arguments.Match(TokenIdentifier, "if_exists") != nil // "if_exists" flag
+		found, err := includeNode.parseStatic(doc, filenameToken)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			return &tagIncludeEmptyNode{}, nil
 		}
 	} else {
 		// No String, then the user wants to use lazy-evaluation (slower, but possible)
