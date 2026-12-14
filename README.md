@@ -105,8 +105,8 @@ custom implementations may not).
 
 **Treat template filenames as trusted input.** If your application cannot
 guarantee that, validate the filename before handing it to pongo2, or use a
-loader that confines access in `Get` (not in `Abs`, which pongo2 does not
-call for every lookup), e.g. `pongo2.NewFSLoader(root.FS())` with an
+loader that confines access in `Get`, where the file is actually opened,
+e.g. `pongo2.NewFSLoader(root.FS())` with an
 [`os.Root`](https://pkg.go.dev/os#Root). See
 [Security and Sandboxing](docs/security-sandboxing.md#custom-loaders-for-real-security)
 for details.

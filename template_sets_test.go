@@ -1,6 +1,8 @@
 package pongo2
 
 import (
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -255,6 +257,44 @@ func TestBanFilterAppliesToFilterTag(t *testing.T) {
 		_, err := set.FromString(src)
 		if err == nil || !strings.Contains(err.Error(), "not allowed") {
 			t.Errorf("FromString(%q) error = %v, want sandbox restriction error", src, err)
+		}
+	}
+}
+
+// absMarkingLoader serves only names that were resolved through its Abs.
+type absMarkingLoader struct{}
+
+// Abs marks name as resolved.
+func (absMarkingLoader) Abs(base, name string) string {
+	return "resolved/" + name
+}
+
+// Get serves names resolved through Abs and rejects all others.
+func (absMarkingLoader) Get(path string) (io.Reader, error) {
+	if !strings.HasPrefix(path, "resolved/") {
+		return nil, fmt.Errorf("loader received %q without Abs", path)
+	}
+	return strings.NewReader("content"), nil
+}
+
+// TestStringTemplateLookupsGoThroughAbs checks that file lookups from a
+// template created from a string reach the loader's Get only via its Abs,
+// so loaders can rely on Abs to restrict names.
+func TestStringTemplateLookupsGoThroughAbs(t *testing.T) {
+	for _, src := range []string{
+		`{% include "x.html" %}`,
+		`{% ssi "x.html" parsed %}`,
+		`{% ssi "x.html" %}`,
+	} {
+		set := NewSet("abs-only", absMarkingLoader{})
+		tpl, err := set.FromString(src)
+		if err != nil {
+			t.Errorf("FromString(%q) error = %v", src, err)
+			continue
+		}
+		out, err := tpl.Execute(nil)
+		if err != nil || out != "content" {
+			t.Errorf("Execute(%q) = %q, %v; want %q", src, out, err, "content")
 		}
 	}
 }

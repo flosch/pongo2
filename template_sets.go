@@ -266,7 +266,14 @@ func (set *TemplateSet) MustApplyFilter(name string, value *Value, param *Value)
 	return val
 }
 
+// resolveTemplate opens path through the first loader that resolves it relative to tpl.
 func (set *TemplateSet) resolveTemplate(tpl *Template, path string) (name string, loader TemplateLoader, fd io.Reader, err error) {
+	if tpl != nil && tpl.isTplString {
+		// A template from a string has no path to resolve against, but path
+		// must still pass through each loader's Abs before reaching its Get.
+		tpl = nil
+	}
+
 	// iterate over loaders until we appear to have a valid template
 	for _, loader = range set.loaders {
 		name = set.resolveFilenameForLoader(loader, tpl, path)
@@ -385,10 +392,6 @@ func (set *TemplateSet) fromFileLoadedBy(tpl *Template, filename string) (*Templ
 // openTemplateFile opens the template filename through the first loader that
 // resolves it relative to the template base (nil for none).
 func (set *TemplateSet) openTemplateFile(base *Template, filename string) (string, io.Reader, error) {
-	if base != nil && base.isTplString {
-		// A template from a string has no path to resolve filename against.
-		base = nil
-	}
 	resolvedName, _, fd, err := set.resolveTemplate(base, filename)
 	if err != nil {
 		return "", nil, &Error{

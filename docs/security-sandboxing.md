@@ -263,7 +263,7 @@ set.BanTag("extends")   // Prevent {% extends %}
 
 ### Custom Loaders for Real Security
 
-Enforce restrictions in `Get`, not in `Abs`: pongo2 does not call `Abs` for every lookup (for example, `{% ssi %}` in a template created with `FromString` passes its filename straight to `Get`).
+Enforce restrictions in `Get`, where the file is actually opened, not in `Abs`, which only computes a name: a name that looks harmless can still lead outside the directory through a symlink.
 
 [`os.Root`](https://pkg.go.dev/os#Root) confines file access to a directory: it rejects absolute paths, `..` escapes and symlinks that point outside of it. The simplest confined loader wraps its `fs.FS`:
 
