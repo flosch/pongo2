@@ -906,10 +906,11 @@ func parsePyInt(s string) (int, bool) {
 	if s != "" && (s[0] == '+' || s[0] == '-') {
 		sign, s = s[:1], s[1:]
 	}
-	if s == "" || s[0] == '_' || s[len(s)-1] == '_' || strings.Contains(s, "__") {
+	digits, ok := pyDigits(s)
+	if !ok || digits == "" {
 		return 0, false
 	}
-	i, err := strconv.Atoi(sign + strings.ReplaceAll(s, "_", ""))
+	i, err := strconv.Atoi(sign + digits)
 	return i, err == nil
 }
 
@@ -1128,65 +1129,6 @@ func filterFirstVal(in Value, _ Value) (Value, error) {
 		return *in.Index(0), nil
 	}
 	return *valueEmpty, nil
-}
-
-const maxFloatFormatDecimals = 1000
-
-// filterFloatformat formats a floating-point number with a specified number of
-// decimal places. If the argument is negative or omitted, trailing zeros are removed.
-//
-// Usage:
-//
-//	{{ 3.14159|floatformat:2 }}
-//
-// Output: "3.14"
-//
-//	{{ 3.0|floatformat:2 }}
-//
-// Output: "3.00"
-//
-//	{{ 3.0|floatformat:-2 }}
-//
-// Output: "3" (trailing zeros removed)
-//
-//	{{ 3.14159|floatformat }}
-//
-// Output: "3.1" (default: -1 decimal, trailing zeros removed)
-func filterFloatformat(in *Value, param *Value) (*Value, error) {
-	val := in.Float()
-
-	decimals := -1
-	if !param.IsNil() {
-		// Any argument provided?
-		decimals = param.Integer()
-	}
-
-	// if the argument is not a number (e. g. empty), the default
-	// behaviour is trim the result
-	trim := !param.IsNumber()
-
-	if decimals <= 0 {
-		// argument is negative or zero, so we
-		// want the output being trimmed
-		decimals = -decimals
-		trim = true
-	}
-
-	if trim {
-		// Remove zeroes
-		if float64(int(val)) == val {
-			return AsValue(in.Integer()), nil
-		}
-	}
-
-	if decimals > maxFloatFormatDecimals {
-		return nil, &Error{
-			Sender:    "filter:floatformat",
-			OrigError: fmt.Errorf("filter floatformat doesn't support more than %v decimals", maxFloatFormatDecimals),
-		}
-	}
-
-	return AsValue(strconv.FormatFloat(val, 'f', decimals, 64)), nil
 }
 
 // filterGetdigit returns the digit at position N from the right (1-indexed).

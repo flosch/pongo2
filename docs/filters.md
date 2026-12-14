@@ -309,13 +309,18 @@ Returns true if the value is divisible by the argument.
 
 ### floatformat
 
-Formats a floating-point number.
+Formats a number with the given number of decimal places, like Django. It rounds half up on the number as written in decimal, so `{{ 2.675|floatformat:2 }}` is `2.68` (rounding the binary float would give `2.67`). Without an argument or with a negative one, integral numbers have no decimal places.
 
 ```django
-{{ 34.23234|floatformat:2 }}   {# 34.23 #}
-{{ 34.00|floatformat:"-2" }}   {# 34 (trims zeros) #}
-{{ 34.26|floatformat }}        {# 34.3 (default: -1) #}
+{{ 34.23234|floatformat:2 }}      {# 34.23 #}
+{{ 34.00|floatformat:"-2" }}      {# 34 (integral, so no decimal places) #}
+{{ 34.26|floatformat }}           {# 34.3 (default: -1) #}
+{{ 4.25|floatformat:1 }}          {# 4.3 (rounded half up) #}
+{{ 6666.6666|floatformat:"2g" }}  {# 6,666.67 (g separates thousands) #}
+{{ "abc"|floatformat }}           {# (empty, not a number) #}
 ```
+
+The `u` suffix is accepted and has no effect, as pongo2 does not localize numbers. Like in Django, the value is rendered unchanged for an argument that is not an integer, for infinities and NaN, and for numbers with more than 200 digits. More than 1000 decimal places are an error.
 
 ### get_digit
 

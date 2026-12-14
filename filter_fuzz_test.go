@@ -2,6 +2,7 @@ package pongo2
 
 import (
 	"fmt"
+	"math/big"
 	"regexp"
 	"strings"
 	"testing"
@@ -471,6 +472,40 @@ func FuzzFilterFloatformat(f *testing.F) {
 			return
 		}
 		_ = result.String()
+	})
+}
+
+// FuzzFloatformatRounding checks the decimal rounding of floatformat against
+// big.Rat, which also rounds halves away from zero.
+func FuzzFloatformatRounding(f *testing.F) {
+	f.Add("2.675", 2)
+	f.Add("-0.001", 2)
+	f.Add("999.995", 2)
+	f.Add("0.5", 0)
+	f.Add("-9.5", 0)
+	f.Add("1e-7", 5)
+	f.Add("1_0.0_5", 1)
+	f.Add("12345678901234567890.125", 2)
+	f.Fuzz(func(t *testing.T, s string, places int) {
+		d, ok := parsePyDecimal(s)
+		if !ok || d.special || len(d.digits)+absInt(d.exp) > maxFloatFormatDigits || places < 0 || places > 60 {
+			return
+		}
+		sign := ""
+		if d.neg {
+			sign = "-"
+		}
+		r, ok := new(big.Rat).SetString(fmt.Sprintf("%s%se%d", sign, d.digits, d.exp))
+		if !ok {
+			t.Fatalf("big.Rat cannot parse the decimal of %q", s)
+		}
+		want := r.FloatString(places)
+		if strings.Trim(want, "-0.") == "" {
+			want = strings.TrimPrefix(want, "-")
+		}
+		if got := d.round(places); got != want {
+			t.Errorf("round(%q, %d) = %q, want %q", s, places, got, want)
+		}
 	})
 }
 

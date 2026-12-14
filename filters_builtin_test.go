@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -1713,15 +1714,43 @@ func TestFilterFloatformatEdgeCases(t *testing.T) {
 		expected string
 	}{
 		{"whole number with negative param", 34.0, -3, "34"},
-		{"decimal with zero param trims", 34.5, 0, "34"}, // zero param means trim, whole part only
+		{"decimal with zero param rounds half up", 34.5, 0, "35"}, // like Django, no decimal places
 		{"nil param on whole number", 42.0, nil, "42"},
 		{"nil param on decimal", 42.5, nil, "42.5"},
-		{"non-number param trims whole", 42.0, "abc", "42"}, // non-number param with whole number
+		{"non-number param returns the value", 42.0, "abc", "42.0"}, // like Django, as Python's str()
 		{"negative value", -3.14159, 2, "-3.14"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			result, err := filterFloatformat(AsValue(tt.input), AsValue(tt.param))
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if result.String() != tt.expected {
+				t.Errorf("got %q, want %q", result.String(), tt.expected)
+			}
+		})
+	}
+}
+
+// TestFilterFloatformatGoTypes checks inputs Python has no equivalent for:
+// float32 uses its own shortest representation and integers stay exact.
+func TestFilterFloatformatGoTypes(t *testing.T) {
+	tests := []struct {
+		input    any
+		param    any
+		expected string
+	}{
+		{float32(2.675), 2, "2.68"},
+		{float32(0.1), 20, "0.10000000000000000000"},
+		{uint64(math.MaxUint64), nil, "18446744073709551615"},
+		{int8(-5), 1, "-5.0"},
+		{true, 1, "1.0"},
+		{[]int{1}, nil, ""},
+	}
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("%T %v", tt.input, tt.input), func(t *testing.T) {
 			result, err := filterFloatformat(AsValue(tt.input), AsValue(tt.param))
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)

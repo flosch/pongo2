@@ -178,6 +178,20 @@ floatformat
 {{ 34.23234|floatformat:"-3" }}
 {{ 34.00000|floatformat:"-3" }}
 {{ 34.26000|floatformat:"-3" }}
+{{ 4.25|floatformat:1 }}
+{{ 2.675|floatformat:2 }}
+{{ 34.5|floatformat:0 }}
+{{ "-0.001"|floatformat:2 }}
+{{ 6666.6666|floatformat:"2g" }}
+{{ 10000|floatformat:"g" }}
+{{ "-1234567.891"|floatformat:"-2g" }}
+{{ 66666.6666|floatformat:"2u" }}
+{{ 34.23234|floatformat:"abc" }}
+{{ "abc"|floatformat }}
+{{ "1__0"|floatformat:2 }}
+{{ "1e300"|floatformat:2 }}
+{{ "nan"|floatformat:2 }}
+{{ "12345678901234567890.125"|floatformat:2 }}
 
 join
 {{ simple.misc_list|join:", " }}
