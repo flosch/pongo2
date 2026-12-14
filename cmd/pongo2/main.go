@@ -22,6 +22,12 @@ in order, and -D values are applied last.
 Flags:
 `
 
+// sandboxTags are the tags -sandbox bans because they read files.
+var sandboxTags = []string{"include", "import", "ssi", "extends"}
+
+// sandboxLimits are the render limits -sandbox sets for the limit flags not given explicitly.
+var sandboxLimits = pongo2.Limits{MaxSteps: 1_000_000, MaxOutputBytes: 16 << 20, MaxValueBytes: 1 << 20}
+
 // errUsage reports invalid arguments after the flag set has printed the usage.
 var errUsage = errors.New("invalid usage")
 
@@ -37,6 +43,7 @@ type config struct {
 	banFilters     stringList
 	banMethodCalls bool
 	limits         pongo2.Limits
+	sandbox        bool
 }
 
 // stringList collects the values of a repeatable flag.
@@ -93,6 +100,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	fs.IntVar(&cfg.limits.MaxSteps, "max-steps", 0, "stop after `n` nodes and loop iterations; 0: no limit")
 	fs.IntVar(&cfg.limits.MaxOutputBytes, "max-output-bytes", 0, "stop after `n` bytes of output; 0: no limit")
 	fs.IntVar(&cfg.limits.MaxValueBytes, "max-value-bytes", 0, "stop when a template creates a string or list over `n` bytes; 0: no limit")
+	fs.BoolVar(&cfg.sandbox, "sandbox", false, fmt.Sprintf("restrict untrusted templates: ban the %s tags and method calls,\n"+
+		"and limit renders to %d steps, %d MiB of output and %d MiB per value; with -autoescape,\n"+
+		"also ban the autoescape tag and the safe and safeseq filters; flags given explicitly win",
+		strings.Join(sandboxTags, ", "), sandboxLimits.MaxSteps, sandboxLimits.MaxOutputBytes>>20, sandboxLimits.MaxValueBytes>>20))
 
 	positional, err := parseArgs(fs, args)
 	if errors.Is(err, flag.ErrHelp) {
@@ -104,6 +115,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if len(positional) == 0 {
 		fs.Usage()
 		return errUsage
+	}
+	if cfg.sandbox {
+		applySandbox(fs, &cfg)
 	}
 	if err := checkArgs(cfg.format, positional); err != nil {
 		return err
@@ -144,6 +158,30 @@ func parseArgs(fs *flag.FlagSet, args []string) ([]string, error) {
 		}
 		positional = append(positional, rest[0])
 		args = rest[1:]
+	}
+}
+
+// applySandbox turns on the -sandbox restrictions in cfg: its bans add to the
+// banned tags and filters, and flags given explicitly keep their values.
+func applySandbox(fs *flag.FlagSet, cfg *config) {
+	given := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	cfg.banTags = append(cfg.banTags, sandboxTags...)
+	if cfg.autoescape {
+		cfg.banTags = append(cfg.banTags, "autoescape")
+		cfg.banFilters = append(cfg.banFilters, "safe", "safeseq")
+	}
+	if !given["ban-method-calls"] {
+		cfg.banMethodCalls = true
+	}
+	if !given["max-steps"] {
+		cfg.limits.MaxSteps = sandboxLimits.MaxSteps
+	}
+	if !given["max-output-bytes"] {
+		cfg.limits.MaxOutputBytes = sandboxLimits.MaxOutputBytes
+	}
+	if !given["max-value-bytes"] {
+		cfg.limits.MaxValueBytes = sandboxLimits.MaxValueBytes
 	}
 }
 

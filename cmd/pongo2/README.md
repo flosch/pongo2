@@ -39,15 +39,17 @@ stdin can be read only once. The result goes to stdout unless `-o` is given.
 | `-max-steps` *n* | Stop rendering after *n* nodes and loop iterations |
 | `-max-output-bytes` *n* | Stop rendering after *n* bytes of output |
 | `-max-value-bytes` *n* | Stop rendering when the template creates a string or list larger than *n* bytes |
+| `-sandbox` | Turn on safe defaults for untrusted templates; see [Sandbox](#sandbox) |
 | `-h` | Show the help |
 
 Flags may also follow the file arguments, as in
 `pongo2 page.tpl data.yaml -D title=Home`. After `--`, all arguments are
 files, even those starting with `-`.
 
-The bans and limits are off by default; a limit of 0 means no limit. Switch a
-boolean flag off again with `=false`, as in `-autoescape=false`, for example to
-override a flag that a shell alias sets. [Sandbox](#sandbox) shows them in use.
+The bans and limits are off by default; a limit of 0 means no limit, and
+`-sandbox` turns them all on. Switch a boolean flag off again with `=false`,
+as in `-autoescape=false`, for example to override a flag that a shell alias
+sets.
 
 ## Examples
 
@@ -165,8 +167,8 @@ is usually not HTML; see [Security](#security) for rendering untrusted data.
 
 Like shell scripts, templates are trusted input unless you restrict them:
 `{% include %}`, `{% extends %}`, `{% import %}` and `{% ssi %}` can read any
-file you can read. Never build their file names from untrusted data, or ban
-these tags as shown in [Sandbox](#sandbox).
+file you can read. Never build their file names from untrusted data, and
+render templates from others with [`-sandbox`](#sandbox).
 
 Data may come from untrusted sources, such as an API response piped from
 `curl`:
@@ -191,26 +193,34 @@ contains secrets.
 
 ### Sandbox
 
-Restrict templates you do not fully trust with pongo2's sandbox features:
+`-sandbox` turns on safe defaults for templates you do not trust:
 
 ```sh
-pongo2 -autoescape \
-  -ban-tag include,import,ssi,extends,autoescape -ban-filter safe,safeseq \
-  -ban-method-calls \
-  -max-steps 100000 -max-output-bytes 1048576 -max-value-bytes 65536 \
-  user.tpl data.json
+pongo2 -sandbox user.tpl data.json
 ```
 
-- Banning `include`, `import`, `ssi` and `extends` keeps the template from
-  reading other files.
-- Banning the `autoescape` tag and the `safe` and `safeseq` filters keeps the
-  template from switching off `-autoescape`.
-- Templates that use a banned tag or filter, or call a method with
-  `-ban-method-calls`, fail with exit status 1 before anything is written.
-- The limits stop a render that runs too long or builds too much output, for
-  example with nested loops. Output is written only after the render succeeds.
-- Macro calls and includes may nest at most 1,000 levels deep, and so may
-  tags and expressions; these limits are always on.
+| `-sandbox` sets | Effect |
+| --- | --- |
+| `-ban-tag include,import,ssi,extends` | The template cannot read other files |
+| `-ban-method-calls` | The template cannot call methods of values, such as those of TOML dates |
+| `-max-steps 1000000` | Stops endless or nested loops |
+| `-max-output-bytes 16777216` | Stops after 16 MiB of output |
+| `-max-value-bytes 1048576` | Stops when the template builds a string or list over 1 MiB |
+| with `-autoescape`: `-ban-tag autoescape -ban-filter safe,safeseq` | The template cannot switch escaping off |
+
+Flags you give explicitly win, wherever they stand: `-sandbox -max-steps 0`
+lifts the step limit, and `-sandbox -ban-method-calls=false` allows method
+calls. `-ban-tag` and `-ban-filter` add to the bans of `-sandbox`; to allow
+one of its tags, leave out `-sandbox` and set the flags one by one.
+
+`-sandbox` does not turn on `-autoescape`: most output is not HTML, and a
+template author can write any HTML into the template anyway. Add `-autoescape`
+when the output is HTML and the data comes from others.
+
+A template that uses a banned tag or filter, calls a method or exceeds a limit
+fails with exit status 1, and nothing is written. Macro calls and includes may
+nest at most 1,000 levels deep, and so may tags and expressions; these limits
+are always on.
 
 This is not a real sandbox: the template runs in the `pongo2` process with
 your permissions, and the bans only refuse tag, filter and method names. Run

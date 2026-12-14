@@ -161,6 +161,24 @@ func TestRender(t *testing.T) {
 			want:  "<b>",
 		},
 		{
+			name:  "-sandbox leaves autoescape and safe alone",
+			files: map[string]string{"t": "{{ q }}{{ q|safe }}"},
+			args:  []string{"-sandbox", "t", "-D", "q=<b>"},
+			want:  "<b><b>",
+		},
+		{
+			name:  "explicit flags before -sandbox win",
+			files: map[string]string{"t": fourLoops},
+			args:  []string{"-max-steps", "0", "-sandbox", "t", "-D", letters32},
+			want:  strings.Repeat(".", 32*32*32*32),
+		},
+		{
+			name:  "-sandbox -ban-method-calls=false",
+			files: map[string]string{"t": "{{ d.Year }}", "d.toml": "d = 1979-05-27T07:32:00Z"},
+			args:  []string{"-sandbox", "-ban-method-calls=false", "t", "d.toml"},
+			want:  "1979",
+		},
+		{
 			name:  "-trim-blocks",
 			files: map[string]string{"t": "{% if true %}\nx{% endif %}"},
 			args:  []string{"-trim-blocks", "t"},
@@ -215,7 +233,14 @@ func TestOutputFile(t *testing.T) {
 
 // TestExitStatus checks the exit status of runs that do not render, the usage
 // text for -h and invalid usage, and the error message for failures.
+// fourLoops renders one dot for each of the len(l)^4 iterations of four nested loops.
+const fourLoops = "{% for a in l %}{% for b in l %}{% for c in l %}{% for d in l %}.{% endfor %}{% endfor %}{% endfor %}{% endfor %}"
+
+// letters32 makes fourLoops run 1,048,576 iterations, more than the -sandbox step limit.
+const letters32 = "l=abcdefghijklmnopqrstuvwxyzABCDEF"
+
 func TestExitStatus(t *testing.T) {
+	bigData := `{"big": "` + strings.Repeat("x", 1<<20) + `"}`
 	tests := []struct {
 		name     string
 		files    map[string]string
@@ -413,6 +438,83 @@ func TestExitStatus(t *testing.T) {
 			args:     []string{"-max-steps", "-1", "t"},
 			wantCode: 1,
 			wantErr:  "limits must not be negative",
+		},
+		{
+			name:     "-sandbox bans include",
+			files:    map[string]string{"t": `{% include "p" %}`, "p": ""},
+			args:     []string{"-sandbox", "t"},
+			wantCode: 1,
+			wantErr:  "Usage of tag 'include' is not allowed",
+		},
+		{
+			name:     "-sandbox bans import",
+			files:    map[string]string{"t": `{% import "p" m %}`, "p": ""},
+			args:     []string{"-sandbox", "t"},
+			wantCode: 1,
+			wantErr:  "Usage of tag 'import' is not allowed",
+		},
+		{
+			name:     "-sandbox bans ssi",
+			files:    map[string]string{"t": `{% ssi "p" %}`, "p": ""},
+			args:     []string{"-sandbox", "t"},
+			wantCode: 1,
+			wantErr:  "Usage of tag 'ssi' is not allowed",
+		},
+		{
+			name:     "-sandbox bans extends",
+			files:    map[string]string{"t": `{% extends "p" %}`, "p": ""},
+			args:     []string{"-sandbox", "t"},
+			wantCode: 1,
+			wantErr:  "Usage of tag 'extends' is not allowed",
+		},
+		{
+			name:     "-ban-tag adds to the -sandbox bans",
+			files:    map[string]string{"t": `{% include "p" %}`, "p": ""},
+			args:     []string{"-sandbox", "-ban-tag", "ssi,now", "t"},
+			wantCode: 1,
+			wantErr:  "Usage of tag 'include' is not allowed",
+		},
+		{
+			name:     "-sandbox bans method calls",
+			files:    map[string]string{"t": "{{ d.Year }}", "d.toml": "d = 1979-05-27T07:32:00Z"},
+			args:     []string{"-sandbox", "t", "d.toml"},
+			wantCode: 1,
+			wantErr:  "calling method 'Year' is not allowed",
+		},
+		{
+			name:     "-sandbox -autoescape bans safe",
+			files:    map[string]string{"t": "{{ q|safe }}"},
+			args:     []string{"-sandbox", "-autoescape", "t", "-D", "q=<b>"},
+			wantCode: 1,
+			wantErr:  "Usage of filter 'safe' is not allowed",
+		},
+		{
+			name:     "-sandbox -autoescape bans the autoescape tag",
+			files:    map[string]string{"t": "{% autoescape off %}{{ q }}{% endautoescape %}"},
+			args:     []string{"-sandbox", "-autoescape", "t", "-D", "q=<b>"},
+			wantCode: 1,
+			wantErr:  "Usage of tag 'autoescape' is not allowed",
+		},
+		{
+			name:     "-sandbox limits steps",
+			files:    map[string]string{"t": fourLoops},
+			args:     []string{"-sandbox", "t", "-D", letters32},
+			wantCode: 1,
+			wantErr:  "render limit exceeded: more than 1000000 steps",
+		},
+		{
+			name:     "-sandbox limits output",
+			files:    map[string]string{"t": "{% for i in l %}{{ big }}{% endfor %}", "d.json": bigData},
+			args:     []string{"-sandbox", "t", "d.json", "-D", "l=abcdefghijklmnopq"},
+			wantCode: 1,
+			wantErr:  "render limit exceeded: more than 16777216 bytes of output",
+		},
+		{
+			name:     "-sandbox limits values",
+			files:    map[string]string{"t": `{% set s = big + "x" %}`, "d.json": bigData},
+			args:     []string{"-sandbox", "t", "d.json"},
+			wantCode: 1,
+			wantErr:  "render limit exceeded: value larger than 1048576 bytes",
 		},
 		{
 			name:     "output file cannot be created",
