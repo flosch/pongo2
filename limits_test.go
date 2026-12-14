@@ -1,0 +1,148 @@
+package pongo2_test
+
+import (
+	"strings"
+	"sync"
+	"testing"
+	"testing/fstest"
+
+	"github.com/flosch/pongo2/v7"
+)
+
+// limitedSet returns a template set over fsys with limits applied.
+func limitedSet(t *testing.T, fsys fstest.MapFS, limits pongo2.Limits) *pongo2.TemplateSet {
+	t.Helper()
+	set := pongo2.NewSet("limits", pongo2.NewFSLoader(fsys))
+	if err := set.SetLimits(limits); err != nil {
+		t.Fatalf("SetLimits: %v", err)
+	}
+	return set
+}
+
+// TestLimitsStopResourceExhaustion ensures short templates that would need
+// gigabytes of memory or hours of CPU fail with a limit error instead.
+func TestLimitsStopResourceExhaustion(t *testing.T) {
+	loop := strings.Repeat("x", 60)
+	a := strings.Repeat("a", 100)
+	cases := map[string]string{
+		"string doubling with +":    `{% set s = "aaaaaaaa" %}{% for i in "` + loop + `" %}{% set s = s + s %}{% endfor %}`,
+		"string doubling with add":  `{% set s = "aaaaaaaa" %}{% for i in "` + loop + `" %}{% set s = s|add:s %}{% endfor %}`,
+		"chained join":              `{{ "` + a + `"|join:"` + a + `"|join:"` + a + `"|join:"` + a + `"|length }}`,
+		"join in filter tag":        `{% filter join:"` + a + `"|join:"` + a + `"|join:"` + a + `"|length %}` + a + `{% endfilter %}`,
+		"list literal doubling":     `{% set l = ["x"] %}{% for i in "` + loop + `" %}{% set l = [l, "x", l] %}{% endfor %}{{ l|unordered_list }}`,
+		"nested empty loops":        `{% for a in s %}{% for b in s %}{% for c in s %}{% endfor %}{% endfor %}{% endfor %}`,
+		"output in a loop":          `{% for a in s %}{% for b in s %}{{ s }}{% endfor %}{% endfor %}`,
+		"output of unprinted macro": `{% macro m() %}{% for a in s %}{% for b in s %}{{ s }}{% endfor %}{% endfor %}{% endmacro %}{% set x = m() %}`,
+	}
+	limits := pongo2.Limits{MaxSteps: 100000, MaxOutputBytes: 1 << 20, MaxValueBytes: 1 << 16}
+	ctx := pongo2.Context{"s": strings.Repeat("s", 1000)}
+	for name, src := range cases {
+		t.Run(name, func(t *testing.T) {
+			set := limitedSet(t, fstest.MapFS{}, limits)
+			tpl, err := set.FromString(src)
+			if err != nil {
+				t.Fatalf("parse error: %v", err)
+			}
+			_, err = tpl.Execute(ctx)
+			if err == nil || !strings.Contains(err.Error(), "render limit exceeded") {
+				t.Errorf("Execute error = %v, want a render limit error", err)
+			}
+		})
+	}
+}
+
+// TestLimitsAreExact ensures each limit allows exactly its amount, counting
+// included, parsed ssi and buffered output once, and shares it across them.
+func TestLimitsAreExact(t *testing.T) {
+	fsys := fstest.MapFS{
+		"ten.html":       {Data: []byte(`0123456789`)},
+		"include.html":   {Data: []byte(`{% include "ten.html" %}`)},
+		"twice.html":     {Data: []byte(`{% include "ten.html" %}{% include "ten.html" %}`)},
+		"ssi.html":       {Data: []byte(`{% ssi "ten.html" parsed %}`)},
+		"spaceless.html": {Data: []byte(`{% spaceless %}{% include "ten.html" %}{% endspaceless %}`)},
+		"ifchanged.html": {Data: []byte(`{% for i in "ab" %}{% ifchanged %}{{ i }}{% include "ten.html" %}{% endifchanged %}{% endfor %}`)},
+		"steps.html":     {Data: []byte(`{% for i in "abc" %}{{ i }}{% endfor %}`)},
+		"value.html":     {Data: []byte(`{{ "ab" + "cd" }}{{ "abcd"|join:"-"|length }}{{ ["ab", ["c"]]|length }}`)},
+	}
+	cases := []struct {
+		file   string
+		limits pongo2.Limits
+		want   string
+	}{
+		{"include.html", pongo2.Limits{MaxOutputBytes: 10}, "0123456789"},
+		{"twice.html", pongo2.Limits{MaxOutputBytes: 20}, strings.Repeat("0123456789", 2)},
+		{"ssi.html", pongo2.Limits{MaxOutputBytes: 10}, "0123456789"},
+		{"spaceless.html", pongo2.Limits{MaxOutputBytes: 10}, "0123456789"},
+		{"ifchanged.html", pongo2.Limits{MaxOutputBytes: 22}, "a0123456789b0123456789"},
+		// The loop, three iterations and their three nodes.
+		{"steps.html", pongo2.Limits{MaxSteps: 7}, "abc"},
+		// "abcd" is 4 bytes, "a-b-c-d" 7 and ["ab", ["c"]] 1+2 + 1+(1+1) = 6.
+		{"value.html", pongo2.Limits{MaxValueBytes: 7}, "abcd72"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.file, func(t *testing.T) {
+			tpl, err := limitedSet(t, fsys, tc.limits).FromFile(tc.file)
+			if err != nil {
+				t.Fatalf("parse error: %v", err)
+			}
+			if out, err := tpl.Execute(nil); err != nil || out != tc.want {
+				t.Errorf("at the limit: got %q, %v; want %q", out, err, tc.want)
+			}
+
+			tight := tc.limits
+			tight.MaxSteps -= min(tight.MaxSteps, 1)
+			tight.MaxOutputBytes -= min(tight.MaxOutputBytes, 1)
+			tight.MaxValueBytes -= min(tight.MaxValueBytes, 1)
+			if tight.MaxSteps+tight.MaxOutputBytes+tight.MaxValueBytes == 0 {
+				t.Fatal("test case sets no limit")
+			}
+			tpl, err = limitedSet(t, fsys, tight).FromFile(tc.file)
+			if err != nil {
+				t.Fatalf("parse error: %v", err)
+			}
+			if _, err := tpl.Execute(nil); err == nil || !strings.Contains(err.Error(), "render limit exceeded") {
+				t.Errorf("one below the limit: error = %v, want a render limit error", err)
+			}
+		})
+	}
+}
+
+// TestLimitsArePerRender ensures that concurrent and repeated renders, which
+// reuse pooled contexts, each get a budget of their own.
+func TestLimitsArePerRender(t *testing.T) {
+	fsys := fstest.MapFS{
+		"ten.html":   {Data: []byte(`0123456789`)},
+		"twice.html": {Data: []byte(`{% include "ten.html" %}{% include "ten.html" %}`)},
+	}
+	tpl, err := limitedSet(t, fsys, pongo2.Limits{MaxOutputBytes: 20}).FromFile("twice.html")
+	if err != nil {
+		t.Fatalf("parse error: %v", err)
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 100 {
+				if _, err := tpl.Execute(nil); err != nil {
+					t.Errorf("Execute: %v", err)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// TestSetLimitsValidates ensures limits cannot be negative or changed once
+// templates exist, as they are read during concurrent renders.
+func TestSetLimitsValidates(t *testing.T) {
+	set := pongo2.NewSet("limits", pongo2.NewFSLoader(fstest.MapFS{}))
+	if err := set.SetLimits(pongo2.Limits{MaxSteps: -1}); err == nil {
+		t.Error("negative limit accepted")
+	}
+	if _, err := set.FromString("x"); err != nil {
+		t.Fatalf("parse error: %v", err)
+	}
+	if err := set.SetLimits(pongo2.Limits{MaxSteps: 1}); err == nil {
+		t.Error("limits changed after the first template")
+	}
+}

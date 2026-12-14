@@ -248,12 +248,11 @@ func (tpl *Template) applyWhitespaceOptions() {
 //  3. Validates context keys are valid identifiers
 //  4. Checks for naming conflicts between context keys and macros
 //
+// The context belongs to the render whose state is render, or to a new
+// render if render is nil.
+//
 // Returns the root parent template to execute, the execution context, and any error.
-func (tpl *Template) newContextForExecution(context Context) (*Template, *ExecutionContext, error) {
-	return tpl.newContextForExecutionWithDepth(context, nil)
-}
-
-func (tpl *Template) newContextForExecutionWithDepth(context Context, depth *int) (*Template, *ExecutionContext, error) {
+func (tpl *Template) newContextForExecution(context Context, render *renderState) (*Template, *ExecutionContext, error) {
 	// Apply TrimBlocks/LStripBlocks exactly once to every template in the
 	// inheritance chain, so the output never depends on which template of the
 	// chain was executed first (e.g. via ExecuteBlocks). sync.Once keeps this
@@ -296,7 +295,7 @@ func (tpl *Template) newContextForExecutionWithDepth(context Context, depth *int
 		}
 	}
 
-	ctx := acquireRootExecutionContext(parent, public, depth)
+	ctx := acquireRootExecutionContext(parent, public, render)
 	return parent, ctx, nil
 }
 
@@ -304,13 +303,13 @@ func (tpl *Template) newContextForExecutionWithDepth(context Context, depth *int
 // It prepares the execution context and runs the root document node's Execute method.
 // This is the core execution path used by all public Execute* methods.
 func (tpl *Template) execute(context Context, writer TemplateWriter) error {
-	return tpl.executeWithDepth(context, writer, nil)
+	return tpl.executeInRender(context, writer, nil)
 }
 
-// executeWithDepth renders the template, counting nested macro calls and
-// includes in depth.
-func (tpl *Template) executeWithDepth(context Context, writer TemplateWriter, depth *int) error {
-	parent, ctx, err := tpl.newContextForExecutionWithDepth(context, depth)
+// executeInRender renders the template as part of the render whose state is
+// render, or as a new render if render is nil.
+func (tpl *Template) executeInRender(context Context, writer TemplateWriter, render *renderState) error {
+	parent, ctx, err := tpl.newContextForExecution(context, render)
 	if err != nil {
 		return err
 	}
@@ -331,16 +330,16 @@ var execBufferPool = sync.Pool{
 }
 
 // executeNested renders the template like ExecuteWriter (nothing is written
-// on error) as part of the render of ctx, sharing its nesting depth.
+// on error) as part of the render of ctx, sharing its depth and limits.
 func (tpl *Template) executeNested(ctx *ExecutionContext, context Context, writer TemplateWriter) error {
 	buf := execBufferPool.Get().(*bytes.Buffer)
 	buf.Reset()
 	if est := tpl.estimatedSize(); buf.Cap() < est {
 		buf.Grow(est)
 	}
-	err := tpl.executeWithDepth(context, buf, ctx.depth)
+	err := tpl.executeInRender(context, buf, ctx.render)
 	if err == nil {
-		_, err = buf.WriteTo(writer)
+		_, err = buf.WriteTo(uncountedWriter(writer))
 	}
 	if buf.Cap() <= 64*1024 {
 		buf.Reset()
@@ -451,6 +450,11 @@ func (tpl *Template) ExecuteBlocks(context Context, blocks []string) (map[string
 	}
 
 	var sb strings.Builder
+	// With limits, the blocks of all parents share one budget.
+	var render *renderState
+	if tpl.set.limits != (Limits{}) {
+		render = &renderState{limits: tpl.set.limits}
+	}
 	for _, t := range parents {
 		var ctx *ExecutionContext
 		var err error
@@ -461,7 +465,7 @@ func (tpl *Template) ExecuteBlocks(context Context, blocks []string) (map[string
 			if blockWrapper, ok := t.blocks[blockName]; ok {
 				// assign the context if we haven't done so
 				if ctx == nil {
-					_, ctx, err = t.newContextForExecution(context)
+					_, ctx, err = t.newContextForExecution(context, render)
 					if err != nil {
 						return nil, err
 					}

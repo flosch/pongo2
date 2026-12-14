@@ -379,7 +379,11 @@ func (vr *variableResolver) resolveArrayDefinition(ctx *ExecutionContext) (*Valu
 		}
 		items = append(items, item)
 	}
-	return &Value{val: reflect.ValueOf(items), safe: true}, nil
+	list := reflect.ValueOf(items)
+	if err := ctx.checkListBytes(list, vr.locationToken); err != nil {
+		return nil, err
+	}
+	return &Value{val: list, safe: true}, nil
 }
 
 // lookupInitialValue looks up the first part of the variable in the context.
@@ -947,7 +951,8 @@ func (v *nodeFilteredVariable) writeTo(ctx *ExecutionContext, writer TemplateWri
 		}
 		return writeEscapedHTML(writer, s)
 	}
-	if last.strFilter != nil && !ctx.template.set.isFilterReplaced(last.name) {
+	// The value size limit is only checked by executeVal's general path.
+	if last.strFilter != nil && !ctx.template.set.isFilterReplaced(last.name) && ctx.render.limits.MaxValueBytes == 0 {
 		if !ctx.Autoescape && last.isAutoescaping {
 			val.safe = true
 		}

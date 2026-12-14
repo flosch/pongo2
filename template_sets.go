@@ -63,6 +63,7 @@ type TemplateSet struct {
 	firstTemplateCreated atomic.Bool
 	bannedTags           map[string]bool
 	bannedFilters        map[string]bool
+	limits               Limits
 
 	// Template cache (for FromCache()), keyed by cacheKey()
 	templateCache      map[string]*Template

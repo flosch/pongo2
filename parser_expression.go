@@ -316,7 +316,11 @@ func (expr *simpleExpression) evaluateVal(ctx *ExecutionContext) (Value, error) 
 			if result.IsString() || t2.IsString() {
 				// Result will be a string; like Django's SafeString it stays
 				// safe only if both parts are safe
-				s := result.String() + t2.String()
+				s1, s2 := result.String(), t2.String()
+				if err := ctx.checkValueBytes(len(s1)+len(s2), expr.opToken); err != nil {
+					return Value{}, err
+				}
+				s := s1 + s2
 				return Value{val: reflect.ValueOf(s), safe: result.isMarkedSafe() && t2.isMarkedSafe()}, nil
 			}
 			if result.IsFloat() || t2.IsFloat() {

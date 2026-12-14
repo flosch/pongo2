@@ -1224,7 +1224,8 @@ func filterJoinCore(in Value, param Value) (string, bool) {
 	var b strings.Builder
 	if in.IsString() {
 		s := in.String()
-		b.Grow(len(s) + len(s)*len(sep))
+		// Exactly the output size, which the value size limit checked.
+		b.Grow(len(s) + max(utf8.RuneCountInString(s)-1, 0)*len(sep))
 		first := true
 		for _, r := range s {
 			if !first {

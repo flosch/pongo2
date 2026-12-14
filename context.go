@@ -79,10 +79,11 @@ type ExecutionContext struct {
 	// root points to the top-level ExecutionContext of this render.
 	root *ExecutionContext
 
-	// Nesting depth of macro calls and includes, shared by all contexts of
-	// one render; errors if exceeding maxRenderDepth.
-	depth    *int
-	depthVal int
+	// State shared by all contexts of one render: nesting depth and the
+	// resources used against the template set's Limits. A root context
+	// keeps its own in renderVal.
+	render    *renderState
+	renderVal renderState
 
 	// When true, {{ variable }} output is HTML-escaped. Toggle with {% autoescape %}.
 	// The |safe filter bypasses escaping.
@@ -149,22 +150,25 @@ func newExecutionContext(tpl *Template, ctx Context) *ExecutionContext {
 		tagState:   make(map[any]any),
 	}
 	ec.root = ec
-	ec.depth = &ec.depthVal
+	ec.renderVal = renderState{limits: tpl.set.limits}
+	ec.render = &ec.renderVal
 	return ec
 }
 
-func acquireRootExecutionContext(tpl *Template, public Context, depth *int) *ExecutionContext {
+// acquireRootExecutionContext takes a root context from the pool for a render
+// of tpl, or for part of the render whose state is render (if not nil).
+func acquireRootExecutionContext(tpl *Template, public Context, render *renderState) *ExecutionContext {
 	ctx := rootExecCtxPool.Get().(*ExecutionContext)
 	ctx.template = tpl
 	ctx.root = ctx
 	ctx.Autoescape = tpl.set.autoescape
 	ctx.Public = public
 	ctx.Private["pongo2"] = pongo2MetaContext
-	if depth != nil {
-		ctx.depth = depth
+	if render != nil {
+		ctx.render = render
 	} else {
-		ctx.depthVal = 0
-		ctx.depth = &ctx.depthVal
+		ctx.renderVal = renderState{limits: tpl.set.limits}
+		ctx.render = &ctx.renderVal
 	}
 	return ctx
 }
@@ -190,8 +194,8 @@ func releaseRootExecutionContext(ctx *ExecutionContext) {
 	ctx.template = nil
 	ctx.root = nil
 	ctx.Public = nil
-	ctx.depth = nil
-	ctx.depthVal = 0
+	ctx.render = nil
+	ctx.renderVal = renderState{}
 	ctx.forLoop = tagForLoopInformation{}
 	rootExecCtxPool.Put(ctx)
 }
@@ -204,7 +208,7 @@ func acquireChildExecutionContext(parent *ExecutionContext) *ExecutionContext {
 	} else {
 		ctx.root = parent
 	}
-	ctx.depth = parent.depth
+	ctx.render = parent.render
 	ctx.Autoescape = parent.Autoescape
 	ctx.Public = parent.Public
 	ctx.Shared = parent.Shared
@@ -224,7 +228,7 @@ func releaseChildExecutionContext(ctx *ExecutionContext) {
 	ctx.Public = nil
 	ctx.Shared = nil // Never clear parent's Shared map.
 	ctx.tagState = nil
-	ctx.depth = nil
+	ctx.render = nil
 	ctx.forLoop = tagForLoopInformation{}
 	childExecCtxPool.Put(ctx)
 }
@@ -246,7 +250,7 @@ func NewChildExecutionContext(parent *ExecutionContext) *ExecutionContext {
 		Private:    make(Context, len(parent.Private)+2),
 		Autoescape: parent.Autoescape,
 		tagState:   parent.tagState,
-		depth:      parent.depth,
+		render:     parent.render,
 	}
 	newctx.Shared = parent.Shared
 
@@ -270,13 +274,13 @@ func (ctx *ExecutionContext) stateMap() map[any]any {
 // enterNested counts a macro call or include into the render's nesting depth
 // and reports whether the depth is still within maxRenderDepth.
 func (ctx *ExecutionContext) enterNested() bool {
-	*ctx.depth++
-	return *ctx.depth <= maxRenderDepth
+	ctx.render.depth++
+	return ctx.render.depth <= maxRenderDepth
 }
 
 // leaveNested undoes enterNested once the macro call or include returns.
 func (ctx *ExecutionContext) leaveNested() {
-	*ctx.depth--
+	ctx.render.depth--
 }
 
 func (ctx *ExecutionContext) Error(msg string, token *Token) error {

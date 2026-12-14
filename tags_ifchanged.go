@@ -93,7 +93,8 @@ func (node *tagIfchangedNode) Execute(ctx *ExecutionContext, writer TemplateWrit
 
 		if changed {
 			// Rendered content changed, output it
-			if _, err := writer.Write(bufBytes); err != nil {
+			// Its bytes were counted when they were rendered into buf.
+			if _, err := uncountedWriter(writer).Write(bufBytes); err != nil {
 				return err
 			}
 		} else if node.elseWrapper != nil {

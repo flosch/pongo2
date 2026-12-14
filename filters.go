@@ -123,14 +123,20 @@ func (fc *filterCall) Execute(v *Value, ctx *ExecutionContext) (*Value, error) {
 		param = valueNil
 	}
 
-	filteredValue, err := fc.filterFunc(v, param)
+	filteredValue, err := ctx.applyFilter(fc.name, fc.filterFunc, v, param, fc.token)
 	if err != nil {
 		return nil, updateErrorToken(err, ctx.template, fc.token)
 	}
 	return filteredValue, nil
 }
 
+// executeVal applies the filter to val, through a builtin fast path if there
+// is one and no value size limit has to be checked.
 func (fc *filterCall) executeVal(val Value, ctx *ExecutionContext) (Value, error) {
+	if ctx.render.limits.MaxValueBytes > 0 {
+		// Only Execute checks the size of the value a filter creates.
+		return fc.executeSlow(val, ctx)
+	}
 	if fc.valFilter != nil && !ctx.template.set.isFilterReplaced(fc.name) {
 		if !ctx.Autoescape && fc.isAutoescaping {
 			val.safe = true

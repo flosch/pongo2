@@ -179,6 +179,13 @@ func createSandboxedSet(loader pongo2.TemplateLoader) *pongo2.TemplateSet {
     // Prevent autoescape bypass
     set.BanFilter("safe")
 
+    // Bound the memory and CPU time of each render
+    set.SetLimits(pongo2.Limits{
+        MaxSteps:       100_000,
+        MaxOutputBytes: 1 << 20,
+        MaxValueBytes:  64 << 10,
+    })
+
     // Limit to basic control flow only
     // (all other tags remain available: if, for, with, set, etc.)
 
@@ -331,6 +338,27 @@ This protects against:
 - Accidental infinite recursion in user templates
 - Denial of service via deeply nested macro calls or recursive includes
 
+## Resource Limits
+
+A few bytes of template can ask for gigabytes of memory or hours of CPU time, for example by doubling a string in a loop (`{% set s = s + s %}`), chaining `join` filters or nesting loops. For untrusted templates, bound each render with `SetLimits`. Like bans, limits must be set before the first template is added to the set:
+
+```go
+set := pongo2.NewSet("user-content", loader)
+err := set.SetLimits(pongo2.Limits{
+    MaxSteps:       100_000,  // nodes and loop iterations executed
+    MaxOutputBytes: 1 << 20,  // bytes written
+    MaxValueBytes:  64 << 10, // size of each string or list a template creates
+})
+```
+
+A zero field means no limit; by default nothing is limited. A render that exceeds a limit stops with an error like `render limit exceeded: more than 100000 steps`. The limits apply to the whole render, including included templates, parsed `ssi` files and macro calls:
+
+- **MaxSteps** counts every node executed (text, variables, tags) and every loop iteration.
+- **MaxOutputBytes** counts every byte written once, including what `include`, `spaceless` or `ifchanged` render into a buffer before passing it on. What a macro, `block.Super` or the `{% filter %}` tag renders counts again when its result is printed.
+- **MaxValueBytes** caps every string a filter or the `+` operator creates (`join` is checked before it builds its result) and every list a list literal (`[a, b]`) creates, counting one byte per item plus the bytes of its strings, nested lists included.
+
+Values your application passes in the context are not limited; keep them reasonably small. Custom filters and functions you put into the context should bound their own output, as only strings returned by filters are checked.
+
 ## Context Security
 
 ### Public vs Private Context
@@ -424,7 +452,7 @@ devSet.Debug = true  // Enable debug logging, disable caching
 - [ ] Ban `include`, `import`, `ssi`, `extends` tags
 - [ ] Ban `safe` filter
 - [ ] Use a restricted template loader
-- [ ] Set resource limits (template size, execution time) at the application level
+- [ ] Set render limits with `SetLimits` and limit the template size at the application level
 - [ ] Consider banning complex expressions if not needed
 
 ### For Production Deployment
@@ -495,6 +523,6 @@ tpl.Execute(pongo2.Context{"name": userInput})
 
 **Mitigation**:
 1. Nested macro calls and includes are automatically limited to 1000 levels
-2. Implement application-level timeouts for template execution
+2. Bound steps, output and value sizes of each render with `SetLimits` (see "Resource Limits" above)
 3. Limit context data size
 4. Use template caching (`FromCache`)

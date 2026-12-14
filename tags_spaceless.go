@@ -73,7 +73,8 @@ func (node *tagSpacelessNode) Execute(ctx *ExecutionContext, writer TemplateWrit
 		s = s2
 	}
 
-	_, err = writer.WriteString(s)
+	// Its bytes were counted when the body was rendered into b.
+	_, err = uncountedWriter(writer).WriteString(s)
 	return err
 }
 

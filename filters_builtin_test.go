@@ -2526,6 +2526,25 @@ func TestFilterJoinNonSliceable(t *testing.T) {
 	}
 }
 
+// TestFilterJoinString checks that join separates the runes of a string.
+func TestFilterJoinString(t *testing.T) {
+	tests := []struct{ in, sep, want string }{
+		{"", "-", ""},
+		{"a", "-", "a"},
+		{"abc", "-", "a-b-c"},
+		{"€ä𝄞", "--", "€--ä--𝄞"},
+	}
+	for _, tt := range tests {
+		result, err := filterJoin(AsValue(tt.in), AsValue(tt.sep))
+		if err != nil {
+			t.Fatalf("join(%q, %q): %v", tt.in, tt.sep, err)
+		}
+		if got := result.String(); got != tt.want {
+			t.Errorf("join(%q, %q) = %q, want %q", tt.in, tt.sep, got, tt.want)
+		}
+	}
+}
+
 // TestFilterJoinEmptySeparator tests join with empty separator
 func TestFilterJoinEmptySeparator(t *testing.T) {
 	result, err := filterJoin(AsValue([]string{"a", "b", "c"}), AsValue(""))
