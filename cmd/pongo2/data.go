@@ -18,6 +18,10 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
+// maxXMLDepth bounds the nesting of XML elements, like encoding/json and the
+// YAML parser bound theirs, so that hostile data cannot exhaust the stack.
+const maxXMLDepth = 10000
+
 // decoders parses a data file of each supported format into a map.
 var decoders = map[string]func([]byte) (map[string]any, error){
 	"env":  decodeEnv,
@@ -263,7 +267,7 @@ func decodeXML(src []byte) (map[string]any, error) {
 			return nil, fmt.Errorf("xml: %w", err)
 		}
 		if start, ok := tok.(xml.StartElement); ok {
-			v, err := decodeXMLElement(dec, start)
+			v, err := decodeXMLElement(dec, start, 1)
 			if err != nil {
 				return nil, fmt.Errorf("xml: %w", err)
 			}
@@ -272,9 +276,12 @@ func decodeXML(src []byte) (map[string]any, error) {
 	}
 }
 
-// decodeXMLElement reads up to the end of start and returns nil for an empty
-// element, a string for text only, and a map otherwise.
-func decodeXMLElement(dec *xml.Decoder, start xml.StartElement) (any, error) {
+// decodeXMLElement reads up to the end of start, which is nested depth levels
+// deep, and returns nil for an empty element, a string for text only, and a map otherwise.
+func decodeXMLElement(dec *xml.Decoder, start xml.StartElement, depth int) (any, error) {
+	if depth > maxXMLDepth {
+		return nil, fmt.Errorf("elements nested deeper than %d levels", maxXMLDepth)
+	}
 	m := map[string]any{}
 	for _, a := range start.Attr {
 		m["@"+a.Name.Local] = a.Value
@@ -287,7 +294,7 @@ func decodeXMLElement(dec *xml.Decoder, start xml.StartElement) (any, error) {
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
-			child, err := decodeXMLElement(dec, t)
+			child, err := decodeXMLElement(dec, t, depth+1)
 			if err != nil {
 				return nil, err
 			}

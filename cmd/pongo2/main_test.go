@@ -281,6 +281,13 @@ func TestExitStatus(t *testing.T) {
 			wantErr:  "d.xml: xml: no root element",
 		},
 		{
+			name:     "xml nested too deeply",
+			files:    map[string]string{"t": "", "d.xml": strings.Repeat("<a>", 10001) + strings.Repeat("</a>", 10001)},
+			args:     []string{"t", "d.xml"},
+			wantCode: 1,
+			wantErr:  "d.xml: xml: elements nested deeper than 10000 levels",
+		},
+		{
 			name:     "data after the json value",
 			files:    map[string]string{"t": "", "d.json": `{"a": 1} {"b": 2}`},
 			args:     []string{"t", "d.json"},
