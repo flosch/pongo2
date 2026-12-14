@@ -1112,12 +1112,78 @@ func filterLengthVal(in Value, _ Value) (Value, error) {
 //	{{ "Hello"|length_is:5 }}
 //
 // Output: True
+func parseStrictInt(v Value) (int, bool) {
+	rv := v.getResolvedValue()
+	if !rv.IsValid() {
+		return 0, false
+	}
+	switch rv.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return int(rv.Int()), true
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		u := rv.Uint()
+		if u > math.MaxInt {
+			return 0, false
+		}
+		return int(u), true
+	case reflect.Float32, reflect.Float64:
+		f := rv.Float()
+		if math.IsNaN(f) || math.IsInf(f, 0) || math.Trunc(f) != f {
+			return 0, false
+		}
+		if f < float64(math.MinInt) || f >= float64(math.MaxInt) {
+			return 0, false
+		}
+		return int(f), true
+	case reflect.String:
+		s := strings.TrimSpace(rv.String())
+		if s == "" {
+			return 0, false
+		}
+		if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+			return int(n), true
+		}
+		if f, err := strconv.ParseFloat(s, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && math.Trunc(f) == f {
+			if f >= float64(math.MinInt) && f < float64(math.MaxInt) {
+				return int(f), true
+			}
+		}
+		return 0, false
+	default:
+		return 0, false
+	}
+}
+
+func valueHasLen(v Value) bool {
+	rv := v.getResolvedValue()
+	if !rv.IsValid() {
+		return false
+	}
+	switch rv.Kind() {
+	case reflect.String, reflect.Slice, reflect.Array, reflect.Map, reflect.Chan:
+		return true
+	default:
+		return false
+	}
+}
+
+func filterLengthisCore(in Value, param Value) bool {
+	if !valueHasLen(in) {
+		return false
+	}
+	n, ok := parseStrictInt(param)
+	if !ok {
+		return false
+	}
+	return in.Len() == n
+}
+
 func filterLengthis(in *Value, param *Value) (*Value, error) {
-	return asBoolValue(in.Len() == param.Integer()), nil
+	return asBoolValue(filterLengthisCore(*in, *param)), nil
 }
 
 func filterLengthisVal(in Value, param Value) (Value, error) {
-	return *asBoolValue(in.Len() == param.Integer()), nil
+	return *asBoolValue(filterLengthisCore(in, param)), nil
 }
 
 // filterDefault returns the argument if the value is falsy (empty string, 0,
@@ -1182,20 +1248,24 @@ func filterDefaultIfNoneVal(in Value, param Value) (Value, error) {
 // Output: True
 //
 //	{% if forloop.Counter|divisibleby:2 %}even{% else %}odd{% endif %}
-func filterDivisibleby(in *Value, param *Value) (*Value, error) {
-	d := param.Integer()
-	if d == 0 {
-		return valueFalse, nil
+func filterDivisiblebyCore(in Value, param Value) bool {
+	d, ok := parseStrictInt(param)
+	if !ok || d == 0 {
+		return false
 	}
-	return asBoolValue(in.Integer()%d == 0), nil
+	n, ok := parseStrictInt(in)
+	if !ok {
+		return false
+	}
+	return n%d == 0
+}
+
+func filterDivisibleby(in *Value, param *Value) (*Value, error) {
+	return asBoolValue(filterDivisiblebyCore(*in, *param)), nil
 }
 
 func filterDivisiblebyVal(in Value, param Value) (Value, error) {
-	d := param.Integer()
-	if d == 0 {
-		return *valueFalse, nil
-	}
-	return *asBoolValue(in.Integer()%d == 0), nil
+	return *asBoolValue(filterDivisiblebyCore(in, param)), nil
 }
 
 // filterFirst returns the first element of a slice/array or the first character
@@ -1508,10 +1578,10 @@ func filterMakelist(in *Value, param *Value) (*Value, error) {
 //
 // Output: "HELLO"
 func filterCapfirstCore(in Value) string {
-	if in.Len() <= 0 {
+	t := in.String()
+	if t == "" {
 		return ""
 	}
-	t := in.String()
 	r, size := utf8.DecodeRuneInString(t)
 	return strings.ToUpper(string(r)) + t[size:]
 }
@@ -1539,10 +1609,11 @@ const maxCharPadding = 10000
 //
 // Output: "   test   "
 func filterCenter(in *Value, param *Value) (*Value, error) {
+	s := in.String()
 	width := param.Integer()
-	slen := in.Len()
+	slen := utf8.RuneCountInString(s)
 	if width <= slen {
-		return in, nil
+		return AsValue(s), nil
 	}
 
 	spaces := width - slen
@@ -1560,7 +1631,7 @@ func filterCenter(in *Value, param *Value) (*Value, error) {
 	right := spaces - left
 
 	return AsValue(fmt.Sprintf("%s%s%s", strings.Repeat(" ", left),
-		in.String(), strings.Repeat(" ", right))), nil
+		s, strings.Repeat(" ", right))), nil
 }
 
 // filterDate formats a time.Time value according to the given Go time format string.
@@ -1584,14 +1655,13 @@ func filterCenter(in *Value, param *Value) (*Value, error) {
 //
 // Output: "14:30:00" (example)
 func filterDateCore(in Value, param Value) (string, error) {
-	t, isTime := in.Interface().(time.Time)
-	if !isTime {
+	if !in.IsTime() {
 		return "", &Error{
 			Sender:    "filter:date",
 			OrigError: errors.New("filter input argument must be of type 'time.Time'"),
 		}
 	}
-	return t.Format(param.String()), nil
+	return in.Time().Format(param.String()), nil
 }
 
 func filterDate(in *Value, param *Value) (*Value, error) {
@@ -1745,14 +1815,20 @@ func filterLinenumbers(in *Value, param *Value) (*Value, error) {
 //
 // Output: "[hello     ]"
 func filterLjust(in *Value, param *Value) (*Value, error) {
-	times := max(param.Integer()-in.Len(), 0)
+	s := in.String()
+	width := param.Integer()
+	slen := utf8.RuneCountInString(s)
+	if width <= slen {
+		return AsValue(s), nil
+	}
+	times := width - slen
 	if times > maxCharPadding {
 		return nil, &Error{
 			Sender:    "filter:ljust",
 			OrigError: fmt.Errorf("ljust doesn't support more padding than %d chars", maxCharPadding),
 		}
 	}
-	return AsValue(fmt.Sprintf("%s%s", in.String(), strings.Repeat(" ", times))), nil
+	return AsValue(s + strings.Repeat(" ", times)), nil
 }
 
 // filterUrlencode encodes a string for safe use in a URL query string
@@ -2415,7 +2491,9 @@ func filterSlice(in *Value, param *Value) (*Value, error) {
 	}
 
 	// start with [x:len]
-	from := AsValue(comp[0]).Integer()
+	fromStr := strings.TrimSpace(comp[0])
+	toStr := strings.TrimSpace(comp[1])
+	from := AsValue(fromStr).Integer()
 	to := in.Len()
 
 	// handle negative x
@@ -2428,9 +2506,9 @@ func filterSlice(in *Value, param *Value) (*Value, error) {
 		from = to
 	}
 
-	vto := AsValue(comp[1]).Integer()
+	vto := AsValue(toStr).Integer()
 	// handle missing y
-	if strings.TrimSpace(comp[1]) == "" {
+	if toStr == "" {
 		vto = in.Len()
 	}
 
@@ -2457,12 +2535,12 @@ func filterSlice(in *Value, param *Value) (*Value, error) {
 }
 
 // reTitleApostrophe matches a lowercase letter followed by an apostrophe and an uppercase letter.
-// Used to fix Python's str.title() behavior with apostrophes, e.g., "It'S" -> "It's".
-var reTitleApostrophe = regexp.MustCompile(`([a-z])'([A-Z])`)
+// Used to fix Python's str.title() behavior with apostrophes, e.g., "It'S" -> "It's", "Café'S" -> "Café's".
+var reTitleApostrophe = regexp.MustCompile(`(\p{Ll})'(\p{Lu})`)
 
 // reTitleDigit matches a digit followed by an uppercase letter.
 // Used to fix titlecase after digits, e.g., "1St" -> "1st".
-var reTitleDigit = regexp.MustCompile(`(\d)([A-Z])`)
+var reTitleDigit = regexp.MustCompile(`(\d)(\p{Lu})`)
 
 // filterTitle converts a string to title case, where the first character of
 // each word is capitalized and the rest are lowercase. Matches Django's behavior:
@@ -2724,16 +2802,14 @@ func filterYesnoVal(in Value, param Value) (Value, error) {
 // When reverse is false, computes timesince (elapsed time from d to now).
 // When reverse is true, computes timeuntil (remaining time from now to d).
 func timeFilterHelper(in *Value, param *Value, reverse bool) (*Value, error) {
-	t, isTime := in.Interface().(time.Time)
-	if !isTime {
+	if !in.IsTime() {
 		return AsValue(""), nil
 	}
+	t := in.Time()
 
 	comparisonTime := time.Now()
-	if !param.IsNil() {
-		if paramTime, ok := param.Interface().(time.Time); ok {
-			comparisonTime = paramTime
-		}
+	if !param.IsNil() && param.IsTime() {
+		comparisonTime = param.Time()
 	}
 
 	var from, to time.Time
@@ -2787,6 +2863,9 @@ func timeDiff(from, to time.Time) string {
 		return "0 minutes"
 	}
 
+	// Normalize both times to the same location so calendar fields are compared consistently.
+	to = to.In(from.Location())
+
 	// Calculate years and months using calendar arithmetic (like Django).
 	totalMonths := (to.Year()-from.Year())*12 + int(to.Month()) - int(from.Month())
 	if from.Day() > to.Day() || (from.Day() == to.Day() && timeOfDay(from) > timeOfDay(to)) {
@@ -2817,7 +2896,7 @@ func timeDiff(from, to time.Time) string {
 			pivotDay = maxDay
 		}
 		pivot := time.Date(pivotYear, time.Month(pivotMonth), pivotDay,
-			from.Hour(), from.Minute(), from.Second(), 0, from.Location())
+			from.Hour(), from.Minute(), from.Second(), from.Nanosecond(), from.Location())
 		remaining = to.Sub(pivot)
 		if remaining < 0 {
 			remaining = 0
@@ -2885,7 +2964,8 @@ func timeDiff(from, to time.Time) string {
 func timeOfDay(t time.Time) time.Duration {
 	return time.Duration(t.Hour())*time.Hour +
 		time.Duration(t.Minute())*time.Minute +
-		time.Duration(t.Second())*time.Second
+		time.Duration(t.Second())*time.Second +
+		time.Duration(t.Nanosecond())
 }
 
 // isLeapYear returns true if the given year is a leap year.
@@ -2929,13 +3009,13 @@ func (d dictsortItems) Len() int      { return len(d.entries) }
 func (d dictsortItems) Swap(i, j int) { d.entries[i], d.entries[j] = d.entries[j], d.entries[i] }
 func (d dictsortItems) Less(i, j int) bool {
 	if d.allNumeric {
-		return d.entries[i].sortBy.Float() < d.entries[j].sortBy.Float()
+		return compareValuesLess(d.entries[i].sortBy, d.entries[j].sortBy)
 	}
 	return d.entries[i].sortBy.String() < d.entries[j].sortBy.String()
 }
 
 func dictsortHelper(in *Value, param *Value, reverse bool) (*Value, error) {
-	if !in.CanSlice() {
+	if !in.IsSliceOrArray() {
 		return in, nil
 	}
 
@@ -2973,15 +3053,15 @@ func dictsortHelper(in *Value, param *Value, reverse bool) (*Value, error) {
 		return true
 	}, func() {})
 
-	// Sort by the key
+	// Sort stably by the key so equal keys preserve relative input order.
 	if reverse {
-		sort.Sort(sort.Reverse(items))
+		sort.Stable(sort.Reverse(items))
 	} else {
-		sort.Sort(items)
+		sort.Stable(items)
 	}
 
 	// Build result
-	var result []any
+	result := make([]any, 0, len(items.entries))
 	for _, entry := range items.entries {
 		result = append(result, entry.item.Interface())
 	}
@@ -3089,27 +3169,27 @@ func filterSlugify(in *Value, param *Value) (*Value, error) {
 
 	s = strings.ToLower(s)
 
-	// Replace spaces with hyphens
-	s = strings.ReplaceAll(s, " ", "-")
-
-	// Remove non-alphanumeric characters (except hyphens).
+	// Replace whitespace with hyphens and strip non-alphanumeric characters
+	// (except hyphens and underscores), collapsing consecutive hyphens.
 	// After NFKD normalization, combining marks (like accents) are separate
-	// Unicode code points in the Mark category and will be stripped here.
+	// Unicode code points in the Mark category and are stripped here.
 	var result strings.Builder
+	prevHyphen := false
 	for _, r := range s {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_':
 			result.WriteRune(r)
+			prevHyphen = false
+		case r == '-' || unicode.IsSpace(r):
+			if !prevHyphen {
+				result.WriteByte('-')
+				prevHyphen = true
+			}
 		}
-	}
-	s = result.String()
-
-	// Remove consecutive hyphens
-	for strings.Contains(s, "--") {
-		s = strings.ReplaceAll(s, "--", "-")
 	}
 
 	// Trim leading and trailing hyphens and underscores
-	s = strings.Trim(s, "-_")
+	s = strings.Trim(result.String(), "-_")
 
 	return AsValue(s), nil
 }
@@ -3124,13 +3204,22 @@ func filterSlugify(in *Value, param *Value) (*Value, error) {
 //
 // Output: "117.7\u00A0MB"
 func filterFilesizeformat(in *Value, param *Value) (*Value, error) {
-	bytes := in.Integer()
-	negative := bytes < 0
-	if negative {
-		bytes = -bytes
+	var size float64
+	if in.IsFloat() {
+		size = in.Float()
+		if math.IsNaN(size) || math.IsInf(size, 0) {
+			return AsValue("0\u00a0bytes"), nil
+		}
+	} else if rv := in.getResolvedValue(); rv.IsValid() && rv.CanUint() {
+		size = float64(rv.Uint())
+	} else {
+		size = float64(in.Integer())
 	}
 
-	size := float64(bytes)
+	negative := size < 0
+	if negative {
+		size = -size
+	}
 
 	units := []string{"bytes", "KB", "MB", "GB", "TB", "PB"}
 	unitIdx := 0
@@ -3144,12 +3233,16 @@ func filterFilesizeformat(in *Value, param *Value) (*Value, error) {
 	const nbsp = "\u00a0"
 	var result string
 	if unitIdx == 0 {
-		// Use singular "byte" for 1 (matching Django's ngettext behavior)
+		// Use singular "byte" for ±1 (matching Django's ngettext behavior)
+		n := int64(size)
+		if n == 0 {
+			negative = false
+		}
 		unit := "bytes"
-		if bytes == 1 {
+		if n == 1 {
 			unit = "byte"
 		}
-		result = fmt.Sprintf("%d%s%s", bytes, nbsp, unit)
+		result = fmt.Sprintf("%d%s%s", n, nbsp, unit)
 	} else {
 		result = fmt.Sprintf("%.1f%s%s", size, nbsp, units[unitIdx])
 	}

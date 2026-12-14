@@ -5178,3 +5178,176 @@ func TestFilterHTMLTruncateUrlizeUnorderedListJSONScript(t *testing.T) {
 		}
 	})
 }
+
+type filterTestStringer string
+
+func (s filterTestStringer) String() string { return string(s) }
+
+func TestFilterStringAndDateEdgeCases(t *testing.T) {
+	t.Run("capfirst, center, and ljust handle non-strings and MinInt", func(t *testing.T) {
+		if got, _ := filterCapfirst(AsValue(42), nil); got.String() != "42" {
+			t.Errorf("capfirst(42) = %q, want %q", got.String(), "42")
+		}
+		if got, _ := filterCapfirst(AsValue(false), nil); got.String() != "False" {
+			t.Errorf("capfirst(false) = %q, want %q", got.String(), "False")
+		}
+		if got, _ := filterCapfirst(AsValue(filterTestStringer("hello")), nil); got.String() != "Hello" {
+			t.Errorf("capfirst(Stringer) = %q, want %q", got.String(), "Hello")
+		}
+		if got, err := filterCenter(AsValue(12345), AsValue(7)); err != nil || got.String() != " 12345 " {
+			t.Errorf("center(12345, 7) = %q, %v; want %q", got.String(), err, " 12345 ")
+		}
+		if got, err := filterLjust(AsValue(42), AsValue(5)); err != nil || got.String() != "42   " {
+			t.Errorf("ljust(42, 5) = %q, %v; want %q", got.String(), err, "42   ")
+		}
+		if got, err := filterLjust(AsValue("hi"), AsValue(math.MinInt)); err != nil || got == nil || got.String() != "hi" {
+			t.Errorf("ljust(hi, MinInt) = %v, %v; want %q", got, err, "hi")
+		}
+	})
+
+	t.Run("date and timesince/timeuntil handle *time.Time, timezones, and nanoseconds", func(t *testing.T) {
+		base := time.Date(2024, 1, 15, 10, 0, 0, 500_000_000, time.UTC)
+		basePtr := &base
+		if got, err := filterDate(AsValue(basePtr), AsValue("2006-01-02")); err != nil || got == nil || got.String() != "2024-01-15" {
+			t.Errorf("date(*time.Time) = %v, %v; want %q", got, err, "2024-01-15")
+		}
+
+		// *time.Time for both input and param in timesince
+		later := base.Add(2 * time.Hour)
+		if got, err := filterTimesince(AsValue(basePtr), AsValue(&later)); err != nil || got.String() != "2 hours" {
+			t.Errorf("timesince(*time.Time) = %q, %v; want %q", got.String(), err, "2 hours")
+		}
+
+		// Nanosecond precision: 0.5s short of 1 full month should not round up to 1 month
+		almostMonth := time.Date(2024, 2, 15, 10, 0, 0, 0, time.UTC)
+		if got, err := filterTimesince(AsValue(base), AsValue(almostMonth)); err != nil || got.String() == "1 month" {
+			t.Errorf("timesince(nanosecond short of 1 month) = %q, %v; should not be 1 month", got.String(), err)
+		}
+
+		// Cross-timezone comparison: same calendar diff in different locations
+		utcFrom := time.Date(2024, 1, 31, 23, 0, 0, 0, time.UTC)
+		est := time.FixedZone("EST", -5*3600)
+		estTo := time.Date(2024, 3, 1, 1, 0, 0, 0, time.UTC).In(est) // 2024-02-29 20:00 EST = 29d 2h later
+		gotTZ, err := filterTimesince(AsValue(utcFrom), AsValue(estTo))
+		gotUTC, errUTC := filterTimesince(AsValue(utcFrom), AsValue(estTo.UTC()))
+		if err != nil || errUTC != nil || gotTZ.String() != gotUTC.String() {
+			t.Errorf("timesince cross-timezone = %q vs UTC %q (%v, %v)", gotTZ.String(), gotUTC.String(), err, errUTC)
+		}
+	})
+
+	t.Run("slice trims whitespace, slugify converts all whitespace, title handles Unicode apostrophes", func(t *testing.T) {
+		if got, err := filterSlice(AsValue("Hello"), AsValue("1 : 4")); err != nil || got.String() != "ell" {
+			t.Errorf("slice('1 : 4') = %q, %v; want %q", got.String(), err, "ell")
+		}
+		if got, err := filterSlugify(AsValue("hello\tworld\nfoo\rbar"), nil); err != nil || got.String() != "hello-world-foo-bar" {
+			t.Errorf("slugify whitespace = %q, %v; want %q", got.String(), err, "hello-world-foo-bar")
+		}
+		if got, err := filterTitle(AsValue("café's"), nil); err != nil || got.String() != "Café's" {
+			t.Errorf("title(\"café's\") = %q, %v; want %q", got.String(), err, "Café's")
+		}
+	})
+}
+
+func TestFilterNumericAndSortEdgeCases(t *testing.T) {
+	t.Run("filesizeformat handles math.MinInt without overflow", func(t *testing.T) {
+		got, err := filterFilesizeformat(AsValue(math.MinInt), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasPrefix(got.String(), "--") || got.String() != "-8192.0\u00a0PB" {
+			t.Errorf("filesizeformat(MinInt) = %q, want %q", got.String(), "-8192.0\u00a0PB")
+		}
+	})
+
+	t.Run("dictsort rejects strings, is stable, and compares int64 and NaN safely", func(t *testing.T) {
+		if got, err := filterDictsort(AsValue("hello"), AsValue("k")); err != nil || got.String() != "hello" || !got.IsString() {
+			t.Errorf("dictsort(string) = %#v, %v; want unchanged string", got.Interface(), err)
+		}
+
+		// Large int64 values that collide as float64 (1<<53 + 1 vs 1<<53)
+		const bigA int64 = (1 << 53) + 2
+		const bigB int64 = (1 << 53) + 1
+		items := []map[string]any{
+			{"id": bigA, "tag": "A"},
+			{"id": bigB, "tag": "B"},
+		}
+		got, err := filterDictsort(AsValue(items), AsValue("id"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, ok := got.Interface().([]any)
+		if !ok || len(res) != 2 || res[0].(map[string]any)["tag"] != "B" {
+			t.Errorf("dictsort(int64) = %#v, want B before A", got.Interface())
+		}
+
+		// Stability across many tied items (quicksort/pdqsort can break ties if not sort.Stable)
+		tied := make([]map[string]any, 20)
+		for i := range tied {
+			tied[i] = map[string]any{"k": i % 2, "order": i}
+		}
+		gotStable, err := filterDictsort(AsValue(tied), AsValue("k"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		stableRes := gotStable.Interface().([]any)
+		lastEven, lastOdd := -1, -1
+		for _, elem := range stableRes {
+			m := elem.(map[string]any)
+			ord := m["order"].(int)
+			if m["k"].(int) == 0 {
+				if ord <= lastEven {
+					t.Fatalf("dictsort not stable for key 0: %#v", stableRes)
+				}
+				lastEven = ord
+			} else {
+				if ord <= lastOdd {
+					t.Fatalf("dictsort not stable for key 1: %#v", stableRes)
+				}
+				lastOdd = ord
+			}
+		}
+
+		// NaN keys must not corrupt sort order of normal floats
+		withNaN := []map[string]any{
+			{"v": 3.0},
+			{"v": math.NaN()},
+			{"v": 1.0},
+			{"v": 2.0},
+		}
+		gotNaN, err := filterDictsort(AsValue(withNaN), AsValue("v"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		nanRes := gotNaN.Interface().([]any)
+		if !math.IsNaN(nanRes[0].(map[string]any)["v"].(float64)) ||
+			nanRes[1].(map[string]any)["v"].(float64) != 1.0 ||
+			nanRes[2].(map[string]any)["v"].(float64) != 2.0 ||
+			nanRes[3].(map[string]any)["v"].(float64) != 3.0 {
+			t.Errorf("dictsort(NaN) = %#v, want [NaN, 1, 2, 3]", nanRes)
+		}
+	})
+
+	t.Run("divisibleby and length_is reject non-numeric / non-length inputs", func(t *testing.T) {
+		if got, _ := filterDivisibleby(AsValue("hello"), AsValue(7)); got.Bool() {
+			t.Errorf("divisibleby('hello', 7) = true, want false")
+		}
+		if got, _ := filterDivisibleby(AsValue(nil), AsValue(3)); got.Bool() {
+			t.Errorf("divisibleby(nil, 3) = true, want false")
+		}
+		if got, _ := filterDivisibleby(AsValue(10.5), AsValue(2)); got.Bool() {
+			t.Errorf("divisibleby(10.5, 2) = true, want false")
+		}
+		if got, _ := filterDivisibleby(AsValue(9), AsValue(3.9)); got.Bool() {
+			t.Errorf("divisibleby(9, 3.9) = true, want false")
+		}
+		if got, _ := filterLengthis(AsValue(""), AsValue("abc")); got.Bool() {
+			t.Errorf("length_is('', 'abc') = true, want false")
+		}
+		if got, _ := filterLengthis(AsValue(""), AsValue(nil)); got.Bool() {
+			t.Errorf("length_is('', nil) = true, want false")
+		}
+		if got, _ := filterLengthis(AsValue(42), AsValue(0)); got.Bool() {
+			t.Errorf("length_is(42, 0) = true, want false")
+		}
+	})
+}
