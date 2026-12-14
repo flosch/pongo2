@@ -5,6 +5,11 @@ add
 {{ 5|add:"test" }}
 {{ "hello "|add:"john doe" }}
 {{ "hello "|add:simple.name }}
+{{ "10"|add:5 }}
+{{ "10"|add:" 5 " }}
+{{ 5|add:"-3" }}
+{{ "1.5"|add:1 }}
+{{ "10"|add:"x" }}
 
 addslashes
 {{ "plain text"|addslashes|safe }}

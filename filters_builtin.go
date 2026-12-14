@@ -831,7 +831,8 @@ func filterEscapejs(in *Value, param *Value) (*Value, error) {
 }
 
 // filterAdd adds the argument to the value. Works with numbers (integers and floats)
-// and strings (concatenation).
+// and strings (concatenation). Like Django, strings holding integers are added
+// as integers.
 //
 // Usage with numbers:
 //
@@ -842,6 +843,10 @@ func filterEscapejs(in *Value, param *Value) (*Value, error) {
 //	{{ 3.5|add:2.1 }}
 //
 // Output: 5.600000
+//
+//	{{ "10"|add:5 }}
+//
+// Output: 15
 //
 // Usage with strings:
 //
@@ -855,9 +860,26 @@ func filterAdd(in *Value, param *Value) (*Value, error) {
 		}
 		return AsValue(in.Integer() + param.Integer()), nil
 	}
+	if a, ok := addIntOperand(in); ok {
+		if b, ok := addIntOperand(param); ok {
+			return AsValue(a + b), nil
+		}
+	}
 	// If in/param is not a number, we're relying on the
 	// Value's String() conversion and just add them both together
 	return AsValue(in.String() + param.String()), nil
+}
+
+// addIntOperand returns v as an integer if it is one or, like Python's int(), a string holding one.
+func addIntOperand(v *Value) (int, bool) {
+	if v.IsInteger() {
+		return v.Integer(), true
+	}
+	if !v.IsString() {
+		return 0, false
+	}
+	i, err := strconv.Atoi(strings.TrimSpace(v.String()))
+	return i, err == nil
 }
 
 // filterAddslashes adds backslashes before quotes and backslashes.

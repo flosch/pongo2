@@ -289,10 +289,11 @@ URL-encodes a string using Go's `url.QueryEscape`.
 
 ### add
 
-Adds numbers (or concatenates strings).
+Adds numbers (or concatenates strings). Like Django, strings holding integers are added as integers.
 
 ```django
 {{ 4|add:2 }}        {# 6 #}
+{{ "10"|add:5 }}     {# 15 #}
 {{ "hello"|add:" world" }}  {# hello world #}
 ```
 
