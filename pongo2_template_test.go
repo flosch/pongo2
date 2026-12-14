@@ -96,7 +96,7 @@ func mustSucceed(err error) {
 func readTestFile(name string) ([]byte, error) {
 	root, err := os.OpenRoot(".")
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("open test root: %w", err)
 	}
 	data, err := root.ReadFile(name)
 	return data, errors.Join(err, root.Close())

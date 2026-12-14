@@ -1,8 +1,8 @@
 package pongo2
 
 import (
-	"fmt"
 	"math"
+	"strconv"
 )
 
 // tagWidthratioNode represents the {% widthratio %} tag.
@@ -76,7 +76,7 @@ func (node *tagWidthratioNode) Execute(ctx *ExecutionContext, writer TemplateWri
 	}
 
 	if node.ctxName == "" {
-		if _, err := fmt.Fprintf(writer, "%d", value); err != nil {
+		if _, err := writer.WriteString(strconv.Itoa(value)); err != nil {
 			return err
 		}
 	} else {

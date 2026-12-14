@@ -9,10 +9,10 @@ import (
 )
 
 // TemplateWriter is the interface used for writing template output.
-// It extends io.Writer with a WriteString method for efficient string writing.
+// It has io.Writer's Write method plus WriteString for efficient string writing.
 // bytes.Buffer satisfies this interface natively.
 type TemplateWriter interface {
-	io.Writer
+	Write([]byte) (int, error)
 	WriteString(string) (int, error)
 }
 
@@ -24,12 +24,16 @@ type templateWriter struct {
 
 // WriteString writes a string to the underlying writer by converting it to bytes.
 func (tw *templateWriter) WriteString(s string) (int, error) {
-	return tw.w.Write([]byte(s))
+	return tw.Write([]byte(s))
 }
 
-// Write writes bytes to the underlying writer.
+// Write writes bytes to the underlying writer and adds context to its errors.
 func (tw *templateWriter) Write(b []byte) (int, error) {
-	return tw.w.Write(b)
+	n, err := tw.w.Write(b)
+	if err != nil {
+		return n, fmt.Errorf("write template output: %w", err)
+	}
+	return n, nil
 }
 
 // Template represents a parsed pongo2 template ready for execution.
@@ -339,7 +343,8 @@ func (tpl *Template) executeNested(ctx *ExecutionContext, context Context, write
 	}
 	err := tpl.executeInRender(context, buf, ctx.render)
 	if err == nil {
-		_, err = buf.WriteTo(uncountedWriter(writer))
+		// The engine writer already wraps its errors.
+		_, err = uncountedWriter(writer).Write(buf.Bytes())
 	}
 	if buf.Cap() <= 64*1024 {
 		buf.Reset()
@@ -372,7 +377,9 @@ func (tpl *Template) ExecuteWriter(context Context, writer io.Writer) error {
 	}
 	err := tpl.execute(context, buf)
 	if err == nil {
-		_, err = buf.WriteTo(writer)
+		if _, werr := buf.WriteTo(writer); werr != nil {
+			err = fmt.Errorf("write template output: %w", werr)
+		}
 	}
 	if buf.Cap() <= 64*1024 {
 		buf.Reset()

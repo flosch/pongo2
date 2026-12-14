@@ -468,7 +468,9 @@ func (set *TemplateSet) parseTemplateFile(filename, resolvedName string, fd io.R
 // closeTemplateFile closes fd if the loader returned an io.Closer.
 func closeTemplateFile(fd io.Reader) error {
 	if closer, ok := fd.(io.Closer); ok {
-		return closer.Close()
+		if err := closer.Close(); err != nil {
+			return fmt.Errorf("close template: %w", err)
+		}
 	}
 	return nil
 }

@@ -33,7 +33,11 @@ func (l *FSLoader) Abs(base, name string) string {
 
 // Get opens the named template from the underlying fs.FS.
 func (l *FSLoader) Get(name string) (io.Reader, error) {
-	return l.fs.Open(name)
+	f, err := l.fs.Open(name)
+	if err != nil {
+		return nil, fmt.Errorf("load template: %w", err)
+	}
+	return f, nil
 }
 
 // LocalFilesystemLoader represents a local filesystem loader with basic
@@ -76,7 +80,7 @@ func (fs *LocalFilesystemLoader) SetBaseDir(path string) error {
 	if !filepath.IsAbs(path) {
 		abs, err := filepath.Abs(path)
 		if err != nil {
-			return err
+			return fmt.Errorf("resolve base directory: %w", err)
 		}
 		path = abs
 	}
@@ -84,7 +88,7 @@ func (fs *LocalFilesystemLoader) SetBaseDir(path string) error {
 	// Check for existence
 	fi, err := os.Stat(path)
 	if err != nil {
-		return err
+		return fmt.Errorf("check base directory: %w", err)
 	}
 	if !fi.IsDir() {
 		return fmt.Errorf("the given path '%s' is not a directory", path)
@@ -98,7 +102,7 @@ func (fs *LocalFilesystemLoader) SetBaseDir(path string) error {
 func (fs *LocalFilesystemLoader) Get(path string) (io.Reader, error) {
 	buf, err := os.ReadFile(path) //nolint:gosec // G304: this loader reads arbitrary local paths by design (see type doc)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("load template: %w", err)
 	}
 	return bytes.NewReader(buf), nil
 }
