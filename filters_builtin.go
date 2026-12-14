@@ -451,8 +451,8 @@ type htmlTagStack []string
 func (s *htmlTagStack) write(out *bytes.Buffer, text string) {
 	name, end, selfClosing := parseHTMLTag(text)
 	switch {
-	case name == "" || name[0] < 'a' || name[0] > 'z':
-		// Not an element (e.g. a comment or declaration): keep it as it is.
+	case !isValidHTMLTagName(name):
+		// Not an element (e.g. a comment, declaration, or malformed tag): keep it as it is.
 		out.WriteString("<" + text)
 	case end:
 		if !htmlVoidElements[name] {
@@ -506,25 +506,47 @@ func parseHTMLTag(text string) (name string, end, selfClosing bool) {
 	return strings.ToLower(body), end, selfClosing
 }
 
+// isValidHTMLTagName reports whether name is a safe ASCII HTML element name
+// (starts with a lowercase ASCII letter followed by ASCII letters, digits,
+// hyphens, or colons), preventing malformed tags from injecting characters into
+// synthesized closing tags.
+func isValidHTMLTagName(name string) bool {
+	if name == "" || name[0] < 'a' || name[0] > 'z' {
+		return false
+	}
+	for i := 1; i < len(name); i++ {
+		c := name[i]
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == ':' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 // readHTMLTag returns the text of the tag starting at idx (just after "<") up
 // to and including ">", handling HTML comments and quoted attributes, without
 // invalid UTF-8, and the index after it.
 func readHTMLTag(value string, idx int) (string, int) {
 	var text strings.Builder
 	// HTML comment: scan up to "-->" so '>' inside comments does not end early.
+	// An unclosed comment consumes the remainder of the input, matching HTML5.
 	if strings.HasPrefix(value[idx:], "!--") {
+		raw := value[idx:]
+		nextIdx := len(value)
 		if end := strings.Index(value[idx+3:], "-->"); end >= 0 {
-			raw := value[idx : idx+3+end+3]
-			for i := 0; i < len(raw); {
-				c, size := utf8.DecodeRuneInString(raw[i:])
-				i += size
-				if c == utf8.RuneError && size == 1 {
-					continue
-				}
-				text.WriteRune(c)
-			}
-			return text.String(), idx + 3 + end + 3
+			nextIdx = idx + 3 + end + 3
+			raw = value[idx:nextIdx]
 		}
+		for i := 0; i < len(raw); {
+			c, size := utf8.DecodeRuneInString(raw[i:])
+			i += size
+			if c == utf8.RuneError && size == 1 {
+				continue
+			}
+			text.WriteRune(c)
+		}
+		return text.String(), nextIdx
 	}
 
 	var quote rune
@@ -896,6 +918,8 @@ func filterEscapejs(in *Value, param *Value) (*Value, error) {
 			b.WriteString(`\u0060`)
 		case c == '$':
 			b.WriteString(`\u0024`)
+		case c == '{':
+			b.WriteString(`\u007B`)
 		case c == '<':
 			b.WriteString(`\u003C`)
 		case c == '>':

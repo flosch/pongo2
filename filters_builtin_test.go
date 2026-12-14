@@ -5033,10 +5033,16 @@ func TestFilterSecurityAndSafetyFixes(t *testing.T) {
 			expected: escapedXSS + "|" + escapedXSS,
 		},
 		{
-			name:     "escapejs escapes dollar for template literal safety",
+			name:     "escapejs escapes dollar and open brace for template literal safety",
 			tpl:      `{{ u|escapejs }}`,
 			ctx:      Context{"u": "${alert(1)}"},
-			expected: `\u0024{alert(1)}`,
+			expected: `\u0024\u007Balert(1)}`,
+		},
+		{
+			name:     "escapejs prevents template literal injection after literal dollar",
+			tpl:      "`${{ u|escapejs }}`",
+			ctx:      Context{"u": "{alert(1)}"},
+			expected: "`$\\u007Balert(1)}`",
 		},
 		{
 			name:     "escapejs escapes double backslash before n",
@@ -5160,6 +5166,12 @@ func TestFilterHTMLTruncateUrlizeUnorderedListJSONScript(t *testing.T) {
 		}
 		if got, _ := filterTruncatecharsHTML(AsSafeValue(`<!-- a > b -->hello world`), AsValue(4)); got.String() != `<!-- a > b -->hel…` {
 			t.Errorf("comment gt = %q", got.String())
+		}
+		if got, _ := filterTruncatecharsHTML(AsSafeValue(`<!-- unclosed > text`), AsValue(4)); got.String() != `<!-- unclosed > text` {
+			t.Errorf("unclosed comment = %q", got.String())
+		}
+		if got, _ := filterTruncatecharsHTML(AsSafeValue(`<a<script>hello world`), AsValue(4)); strings.Contains(got.String(), "</a<script>") {
+			t.Errorf("malformed tag name echoed in closing tag: %q", got.String())
 		}
 		if got, _ := filterTruncatecharsHTML(AsValue(`<p>hello world</p>`), AsValue(math.MinInt)); got.String() != "…" {
 			t.Errorf("MinInt = %q, want …", got.String())

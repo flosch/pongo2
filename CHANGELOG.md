@@ -18,7 +18,7 @@ This release adds Jinja2-style conveniences (the `range` function, named macro a
   - Restrict `safeseq` to string values and reset `isSafe` on field, map-key, and index traversal so marking a container safe never bypasses escaping of its fields or elements.
   - Pass the call-site `ExecutionContext` into macros and `block.Super`, propagate active `{% autoescape %}` state into `{% include %}` and `{% ssi ... parsed %}`, and only mark macro / `block.Super` results safe when autoescaping was enabled.
   - Apply `BanFilter("escape")` and `ReplaceFilter("escape", ...)` consistently to the `|e` alias (and vice versa), look up replaced filters dynamically after compilation, and clear built-in autoescaping status on replaced filters.
-  - Escape `$` (`\u0024`) and literal `\\` in `escapejs` so outputs are safe inside JavaScript template literals.
+  - Escape `$` (`\u0024`), `{` (`\u007B`), and literal `\\` in `escapejs` so outputs are safe inside JavaScript template literals even after a literal `$`.
   - Block `|urlize:false` (including dynamic false arguments and `{% filter urlize:false %}`) when `safe` or `autoescape` is banned on the `TemplateSet`, preventing autoescape-ban bypasses.
   - Rewrite `removetags` as a single-pass quote-aware HTML scanner that handles HTML5 `/` attribute separators, quoted `>`, and null bytes without per-call regex compilation.
 - **Resource limits & DoS**:
@@ -54,7 +54,7 @@ This release adds Jinja2-style conveniences (the `range` function, named macro a
   - **`{% ifchanged %}` / `{% cycle %}`**: Distinguish an empty first iteration from unchanged content and reset per-loop state in `{% ifchanged %}`; share `{% cycle %}` state across includes and restrict variable-reference advancing to single-arg cycles.
   - **`{% widthratio %}` / `{% lorem %}` / `{% spaceless %}` / `{% autoescape %}`**: Guard `NaN`/`Inf` in `widthratio`, support `{% lorem random %}` and `{% lorem N random %}`, handle multiline tags and quoted `>` in `spaceless`, and reject unexpected arguments on `endfilter`/`endspaceless`/`endautoescape`.
 - **Built-in filters**:
-  - **`truncatechars_html` / `truncatewords_html`**: Handle quoted attributes and HTML comments containing `>`, unquoted `href` ending in `/`, `math.MinInt` length, valid `U+FFFD` runes, words immediately followed by `<`, and exact word counts without spurious ellipses; return `""` for `""|truncatechars:-1`.
+  - **`truncatechars_html` / `truncatewords_html`**: Handle quoted attributes, closed and unclosed HTML comments containing `>`, unquoted `href` ending in `/`, strict ASCII tag-name validation for synthesized closing tags, `math.MinInt` length, valid `U+FFFD` runes, words immediately followed by `<`, and exact word counts without spurious ellipses; return `""` for `""|truncatechars:-1`.
   - **`urlize` / `urlizetrunc`**: Fix bare domains starting with `http` (e.g., `httpbin.org`), whitespace boundaries (`\n`/`\r`/`\t`), subdomain/dotted emails, `&` escaping in `href`, preserved multiple spaces, `urlizetrunc:1`, and `isMarkedSafe()` checks (also in `linebreaks`/`linebreaksbr`).
   - **`unordered_list` / `join` / `cut`**: Honor `{% autoescape off %}` and safe items and omit empty sublists in `unordered_list`; guard `strings.Builder.Grow` overflow in `join`; check `strings.Contains(arg, ";")` in `cut`.
   - **`capfirst` / `center` / `ljust`**: Measure `in.String()` runes instead of `in.Len()` so non-strings format properly, and guard `math.MinInt` underflow in `ljust`.
