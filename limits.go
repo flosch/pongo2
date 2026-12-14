@@ -26,6 +26,9 @@ type Limits struct {
 // SetLimits bounds the resources every render of this set's templates may
 // use. Like BanTag, it must be called before the first template is added.
 func (set *TemplateSet) SetLimits(limits Limits) error {
+	set.configMu.Lock()
+	defer set.configMu.Unlock()
+
 	if set.firstTemplateCreated.Load() {
 		return errors.New("you cannot set limits after you've added your first template to your template set")
 	}

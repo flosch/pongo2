@@ -59,6 +59,9 @@ func isValidIdentifier(s string) bool {
 
 // Update updates this context with the key/value-pairs from another context.
 func (c Context) Update(other Context) Context {
+	if c == nil || len(other) == 0 {
+		return c
+	}
 	maps.Copy(c, other)
 	return c
 }
@@ -146,11 +149,11 @@ func newExecutionContext(tpl *Template, ctx Context) *ExecutionContext {
 		Public:     ctx,
 		Private:    privateCtx,
 		Shared:     make(Context),
-		Autoescape: tpl.set.autoescape,
+		Autoescape: tpl.set.getAutoescape(),
 		tagState:   make(map[any]any),
 	}
 	ec.root = ec
-	ec.renderVal = renderState{limits: tpl.set.limits}
+	ec.renderVal = renderState{limits: tpl.set.getLimits()}
 	ec.render = &ec.renderVal
 	return ec
 }
@@ -161,13 +164,13 @@ func acquireRootExecutionContext(tpl *Template, public Context, render *renderSt
 	ctx := rootExecCtxPool.Get().(*ExecutionContext)
 	ctx.template = tpl
 	ctx.root = ctx
-	ctx.Autoescape = tpl.set.autoescape
+	ctx.Autoescape = tpl.set.getAutoescape()
 	ctx.Public = public
 	ctx.Private["pongo2"] = pongo2MetaContext
 	if render != nil {
 		ctx.render = render
 	} else {
-		ctx.renderVal = renderState{limits: tpl.set.limits}
+		ctx.renderVal = renderState{limits: tpl.set.getLimits()}
 		ctx.render = &ctx.renderVal
 	}
 	return ctx

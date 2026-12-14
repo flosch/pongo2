@@ -500,7 +500,7 @@ func (vr *variableResolver) resolveNextPart(
 		if origType.NumMethod() > 0 {
 			if m, ok := origType.MethodByName(part.s); ok {
 				// block.Super is the engine's own method and stays available.
-				if ctx.template.set.methodCallsBanned && origType != typeOfBlockInformation {
+				if ctx.template.set.methodCallsBanned.Load() && origType != typeOfBlockInformation {
 					return reflect.Value{}, false, false, fmt.Errorf("calling method '%s' is not allowed (sandbox restriction active)", part.s)
 				}
 				isValueMethod := false
@@ -1040,7 +1040,7 @@ func (v *nodeFilteredVariable) writeTo(ctx *ExecutionContext, writer TemplateWri
 	}
 
 	last := v.filterChain[lastIdx]
-	if last.isEscape && ctx.template.set.customEscape == nil && !ctx.template.set.isFilterReplaced(last.name) {
+	if last.isEscape && ctx.template.set.getCustomEscape() == nil && !ctx.template.set.isFilterReplaced(last.name) {
 		if last.parameter != nil {
 			if _, err := evalValue(last.parameter, ctx); err != nil {
 				return err
@@ -1383,7 +1383,7 @@ func (p *Parser) parseFilterChain(locToken *Token, expr IEvaluator) (IEvaluator,
 		}
 
 		// Check sandbox filter restriction
-		if _, isBanned := p.template.set.bannedFilters[filter.name]; isBanned {
+		if p.template.set.isFilterBanned(filter.name) {
 			return nil, p.Error(fmt.Sprintf("Usage of filter '%s' is not allowed (sandbox restriction active).", filter.name), nil)
 		}
 

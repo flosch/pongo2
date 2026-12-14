@@ -6,15 +6,15 @@ import (
 )
 
 func TestSetAutoescape(t *testing.T) {
-	original := DefaultSet.autoescape
+	original := DefaultSet.getAutoescape()
 
 	SetAutoescape(false)
-	if DefaultSet.autoescape != false {
+	if DefaultSet.getAutoescape() != false {
 		t.Error("SetAutoescape(false) did not set autoescape to false")
 	}
 
 	SetAutoescape(true)
-	if DefaultSet.autoescape != true {
+	if DefaultSet.getAutoescape() != true {
 		t.Error("SetAutoescape(true) did not set autoescape to true")
 	}
 

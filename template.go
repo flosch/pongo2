@@ -178,10 +178,11 @@ func newTemplate(set *TemplateSet, ts templateSource) (*Template, error) {
 	strTpl := string(ts.src)
 
 	// Mark that a template has been created (prevents further tag/filter banning)
+	// and ensure builtin tags/filters are initialized under configMu.
+	set.configMu.Lock()
 	set.firstTemplateCreated.Store(true)
-
-	// Ensure builtin tags and filters are copied to this template set
 	set.initOnce.Do(set.initBuiltins)
+	set.configMu.Unlock()
 
 	// Create the template
 	t := &Template{
@@ -288,18 +289,21 @@ func (tpl *Template) newContextForExecution(context Context, render *renderState
 		public.Update(context)
 	}
 
-	if context != nil && len(public) > 0 {
+	if len(public) > 0 {
 		// Check for context name syntax
 		if err := public.checkForValidIdentifiers(); err != nil {
 			return parent, nil, err
 		}
 
-		// Check for clashes with macro names
-		if len(tpl.exportedMacros) > 0 {
+		// Check for clashes with macro names across the inheritance chain.
+		for cur := tpl; cur != nil; cur = cur.parent {
+			if len(cur.exportedMacros) == 0 {
+				continue
+			}
 			for k := range public {
-				if _, has := tpl.exportedMacros[k]; has {
+				if _, has := cur.exportedMacros[k]; has {
 					return parent, nil, &Error{
-						Filename:  tpl.name,
+						Filename:  cur.name,
 						Sender:    "execution",
 						OrigError: fmt.Errorf("context key name '%s' clashes with macro '%s'", k, k),
 					}
@@ -322,7 +326,7 @@ func (tpl *Template) execute(context Context, writer TemplateWriter) error {
 // executeInRender renders the template as part of the render whose state is
 // render, or as a new render if render is nil.
 func (tpl *Template) executeInRender(context Context, writer TemplateWriter, render *renderState) error {
-	return tpl.executeInRenderWithAutoescape(context, writer, render, tpl.set.autoescape)
+	return tpl.executeInRenderWithAutoescape(context, writer, render, tpl.set.getAutoescape())
 }
 
 func (tpl *Template) executeInRenderWithAutoescape(context Context, writer TemplateWriter, render *renderState, autoescape bool) error {
@@ -530,8 +534,8 @@ func (tpl *Template) ExecuteBlocks(context Context, blocks []string) (map[string
 	var sb strings.Builder
 	// With limits, the blocks of all parents share one budget.
 	var render *renderState
-	if tpl.set.limits != (Limits{}) {
-		render = &renderState{limits: tpl.set.limits}
+	if lim := tpl.set.getLimits(); lim != (Limits{}) {
+		render = &renderState{limits: lim}
 	}
 	for _, t := range parents {
 		var ctx *ExecutionContext

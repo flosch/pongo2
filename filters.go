@@ -73,6 +73,9 @@ func ApplyFilter(name string, value *Value, param *Value) (*Value, error) {
 		}
 	}
 
+	if value == nil {
+		value = valueNil
+	}
 	// Make sure param is a *Value
 	if param == nil {
 		param = valueNil
@@ -109,8 +112,16 @@ func (fc *filterCall) Execute(v *Value, ctx *ExecutionContext) (*Value, error) {
 	var param *Value
 	var err error
 
-	// With autoescape off, escaping filters must treat their input as trusted.
-	if !ctx.Autoescape && fc.isAutoescaping {
+	fn := fc.filterFunc
+	replaced := ctx.template.set.isFilterReplaced(fc.name)
+	if replaced {
+		if latest, ok := ctx.template.set.getFilter(fc.name); ok {
+			fn = latest
+		}
+	}
+
+	// With autoescape off, built-in escaping filters must treat their input as trusted.
+	if !ctx.Autoescape && fc.isAutoescaping && !replaced {
 		v = &Value{val: v.val, safe: true}
 	}
 
@@ -123,7 +134,7 @@ func (fc *filterCall) Execute(v *Value, ctx *ExecutionContext) (*Value, error) {
 		param = valueNil
 	}
 
-	filteredValue, err := ctx.applyFilter(fc.name, fc.filterFunc, v, param, fc.token)
+	filteredValue, err := ctx.applyFilter(fc.name, fn, v, param, fc.token)
 	if err != nil {
 		return nil, updateErrorToken(err, ctx.template, fc.token)
 	}
@@ -213,12 +224,12 @@ func (p *Parser) parseFilter() (*filterCall, error) {
 	}
 
 	// Check sandbox filter restriction
-	if _, isBanned := p.template.set.bannedFilters[identToken.Val]; isBanned {
+	if p.template.set.isFilterBanned(identToken.Val) {
 		return nil, p.Error(fmt.Sprintf("Usage of filter '%s' is not allowed (sandbox restriction active).", identToken.Val), identToken)
 	}
 
 	// Get the appropriate filter function and bind it
-	filterFn, exists := p.template.set.filters[identToken.Val]
+	filterFn, exists := p.template.set.getFilter(identToken.Val)
 	if !exists {
 		return nil, p.Error(fmt.Sprintf("Filter '%s' does not exist.", identToken.Val), identToken)
 	}

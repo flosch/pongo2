@@ -41,18 +41,22 @@ type TemplateSet struct {
 
 	// autoescape controls whether template output is automatically HTML-escaped.
 	// When true (default), string output will be escaped for safety.
-	autoescape bool
+	autoescape atomic.Bool
 
 	// Options allow you to change the behavior of template-engine.
 	// You can change the options before calling the Execute method.
 	Options *Options
 
-	// Per-set tag and filter registries (lazily initialized via initOnce)
-	tags            map[string]*tag
-	filters         map[string]FilterFunction
-	customEscape    FilterFunction
-	replacedFilters map[string]bool
-	initOnce        sync.Once
+	// configMu synchronizes registries, loaders, sandbox bans, and limits.
+	configMu sync.RWMutex
+
+	// Per-set tag and filter registries (lazily initialized under configMu)
+	tags               map[string]*tag
+	filters            map[string]FilterFunction
+	customEscape       atomic.Pointer[FilterFunction]
+	replacedFilters    map[string]bool
+	hasReplacedFilters atomic.Bool
+	initOnce           sync.Once
 
 	// Sandbox features
 	// - Disallow access to specific tags and/or filters (using BanTag() and BanFilter())
@@ -63,7 +67,7 @@ type TemplateSet struct {
 	firstTemplateCreated atomic.Bool
 	bannedTags           map[string]bool
 	bannedFilters        map[string]bool
-	methodCallsBanned    bool
+	methodCallsBanned    atomic.Bool
 	limits               Limits
 
 	// Template cache (for FromCache()), keyed by cacheKey()
@@ -84,22 +88,91 @@ func NewSet(name string, loaders ...TemplateLoader) *TemplateSet {
 		}
 	}
 
-	return &TemplateSet{
-		name:       name,
-		loaders:    loaders,
-		Globals:    make(Context),
-		autoescape: true,
+	set := &TemplateSet{
+		name:    name,
+		loaders: loaders,
+		Globals: make(Context),
 		// tags and filters are lazily initialized via initOnce
 		bannedTags:    make(map[string]bool),
 		bannedFilters: make(map[string]bool),
 		templateCache: make(map[string]*Template),
 		Options:       newOptions(),
 	}
+	set.autoescape.Store(true)
+	return set
 }
 
 // AddLoader appends loaders that are tried after the set's existing loaders.
 func (set *TemplateSet) AddLoader(loaders ...TemplateLoader) {
-	set.loaders = append(set.loaders, loaders...)
+	for i, loader := range loaders {
+		if loader == nil {
+			panic(fmt.Errorf("loader at index %d is nil", i))
+		}
+	}
+	set.configMu.Lock()
+	next := make([]TemplateLoader, len(set.loaders)+len(loaders))
+	copy(next, set.loaders)
+	copy(next[len(set.loaders):], loaders)
+	set.loaders = next
+	set.configMu.Unlock()
+
+	// Loader list changes alter cache keys (1 vs N loaders) and resolution order.
+	set.CleanCache()
+}
+
+func (set *TemplateSet) getLoaders() []TemplateLoader {
+	set.configMu.RLock()
+	loaders := set.loaders
+	set.configMu.RUnlock()
+	return loaders
+}
+
+func (set *TemplateSet) getAutoescape() bool {
+	return set.autoescape.Load()
+}
+
+func (set *TemplateSet) getCustomEscape() FilterFunction {
+	if fn := set.customEscape.Load(); fn != nil {
+		return *fn
+	}
+	return nil
+}
+
+func (set *TemplateSet) getLimits() Limits {
+	set.configMu.RLock()
+	l := set.limits
+	set.configMu.RUnlock()
+	return l
+}
+
+func (set *TemplateSet) isTagBanned(name string) bool {
+	set.configMu.RLock()
+	banned := set.bannedTags[name]
+	set.configMu.RUnlock()
+	return banned
+}
+
+func (set *TemplateSet) getTag(name string) (*tag, bool) {
+	set.initOnce.Do(set.initBuiltins)
+	set.configMu.RLock()
+	t, ok := set.tags[name]
+	set.configMu.RUnlock()
+	return t, ok
+}
+
+func (set *TemplateSet) isFilterBanned(name string) bool {
+	set.configMu.RLock()
+	banned := set.bannedFilters[name]
+	set.configMu.RUnlock()
+	return banned
+}
+
+func (set *TemplateSet) getFilter(name string) (FilterFunction, bool) {
+	set.initOnce.Do(set.initBuiltins)
+	set.configMu.RLock()
+	fn, ok := set.filters[name]
+	set.configMu.RUnlock()
+	return fn, ok
 }
 
 // initBuiltins copies the builtin tags and filters into this template set.
@@ -111,7 +184,8 @@ func (set *TemplateSet) initBuiltins() {
 }
 
 func (set *TemplateSet) resolveFilename(tpl *Template, path string) string {
-	return set.resolveFilenameForLoader(set.loaders[0], tpl, path)
+	loaders := set.getLoaders()
+	return set.resolveFilenameForLoader(loaders[0], tpl, path)
 }
 
 func (set *TemplateSet) resolveFilenameForLoader(loader TemplateLoader, tpl *Template, path string) string {
@@ -129,15 +203,16 @@ func (set *TemplateSet) resolveFilenameForLoader(loader TemplateLoader, tpl *Tem
 // BanTag bans a specific tag for this template set. See more in the documentation for TemplateSet.
 func (set *TemplateSet) BanTag(name string) error {
 	set.initOnce.Do(set.initBuiltins)
-	_, has := set.tags[name]
-	if !has {
+	set.configMu.Lock()
+	defer set.configMu.Unlock()
+
+	if _, has := set.tags[name]; !has {
 		return fmt.Errorf("tag '%s' not found", name)
 	}
 	if set.firstTemplateCreated.Load() {
 		return errors.New("you cannot ban any tags after you've added your first template to your template set")
 	}
-	_, has = set.bannedTags[name]
-	if has {
+	if _, has := set.bannedTags[name]; has {
 		return fmt.Errorf("tag '%s' is already banned", name)
 	}
 	set.bannedTags[name] = true
@@ -148,18 +223,26 @@ func (set *TemplateSet) BanTag(name string) error {
 // BanFilter bans a specific filter for this template set. See more in the documentation for TemplateSet.
 func (set *TemplateSet) BanFilter(name string) error {
 	set.initOnce.Do(set.initBuiltins)
-	_, has := set.filters[name]
-	if !has {
+	set.configMu.Lock()
+	defer set.configMu.Unlock()
+
+	if _, has := set.filters[name]; !has {
 		return fmt.Errorf("filter '%s' not found", name)
 	}
 	if set.firstTemplateCreated.Load() {
 		return errors.New("you cannot ban any filters after you've added your first template to your template set")
 	}
-	_, has = set.bannedFilters[name]
-	if has {
+	if _, has := set.bannedFilters[name]; has {
 		return fmt.Errorf("filter '%s' is already banned", name)
 	}
 	set.bannedFilters[name] = true
+	// "e" is an alias of "escape"; banning either bans both.
+	switch name {
+	case "escape":
+		set.bannedFilters["e"] = true
+	case "e":
+		set.bannedFilters["escape"] = true
+	}
 
 	return nil
 }
@@ -169,19 +252,27 @@ func (set *TemplateSet) BanFilter(name string) error {
 // and conversions such as String() for output stay usable. Like BanTag, it
 // must be called before the first template.
 func (set *TemplateSet) BanMethodCalls() error {
+	set.configMu.Lock()
+	defer set.configMu.Unlock()
+
 	if set.firstTemplateCreated.Load() {
 		return errors.New("you cannot ban method calls after you've added your first template to your template set")
 	}
-	set.methodCallsBanned = true
+	set.methodCallsBanned.Store(true)
 	return nil
 }
 
 // RegisterFilter registers a new filter for this template set.
 func (set *TemplateSet) RegisterFilter(name string, fn FilterFunction) error {
 	set.initOnce.Do(set.initBuiltins)
-	_, existing := set.filters[name]
-	if existing {
+	set.configMu.Lock()
+	defer set.configMu.Unlock()
+
+	if _, existing := set.filters[name]; existing {
 		return fmt.Errorf("filter with name '%s' is already registered", name)
+	}
+	if fn == nil {
+		return errors.New("filter function must not be nil")
 	}
 	set.filters[name] = fn
 	return nil
@@ -189,16 +280,21 @@ func (set *TemplateSet) RegisterFilter(name string, fn FilterFunction) error {
 
 // SetAutoescape sets whether templates of this set escape output by default.
 func (set *TemplateSet) SetAutoescape(v bool) {
-	set.autoescape = v
+	set.autoescape.Store(v)
 }
 
 // ReplaceFilter replaces an already registered filter in this template set.
 // Use this function with caution since it allows you to change existing filter behaviour.
 func (set *TemplateSet) ReplaceFilter(name string, fn FilterFunction) error {
 	set.initOnce.Do(set.initBuiltins)
-	_, existing := set.filters[name]
-	if !existing {
+	set.configMu.Lock()
+	defer set.configMu.Unlock()
+
+	if _, existing := set.filters[name]; !existing {
 		return fmt.Errorf("filter with name '%s' does not exist (therefore cannot be overridden)", name)
+	}
+	if fn == nil {
+		return errors.New("filter function must not be nil")
 	}
 	set.filters[name] = fn
 	if set.replacedFilters == nil {
@@ -206,21 +302,37 @@ func (set *TemplateSet) ReplaceFilter(name string, fn FilterFunction) error {
 	}
 	set.replacedFilters[name] = true
 	if name == "escape" {
-		set.customEscape = fn
+		fnCopy := fn
+		set.customEscape.Store(&fnCopy)
+		// Keep the "e" alias in sync with "escape".
+		set.filters["e"] = fn
+		set.replacedFilters["e"] = true
 	}
+	set.hasReplacedFilters.Store(true)
 	return nil
 }
 
 func (set *TemplateSet) isFilterReplaced(name string) bool {
-	return set.replacedFilters != nil && set.replacedFilters[name]
+	if !set.hasReplacedFilters.Load() {
+		return false
+	}
+	set.configMu.RLock()
+	replaced := set.replacedFilters[name]
+	set.configMu.RUnlock()
+	return replaced
 }
 
 // RegisterTag registers a new tag for this template set.
 func (set *TemplateSet) RegisterTag(name string, parserFn TagParser) error {
 	set.initOnce.Do(set.initBuiltins)
-	_, existing := set.tags[name]
-	if existing {
+	set.configMu.Lock()
+	defer set.configMu.Unlock()
+
+	if _, existing := set.tags[name]; existing {
 		return fmt.Errorf("tag with name '%s' is already registered", name)
+	}
+	if parserFn == nil {
+		return errors.New("tag parser must not be nil")
 	}
 	set.tags[name] = &tag{
 		name:   name,
@@ -233,9 +345,14 @@ func (set *TemplateSet) RegisterTag(name string, parserFn TagParser) error {
 // Use this function with caution since it allows you to change existing tag behaviour.
 func (set *TemplateSet) ReplaceTag(name string, parserFn TagParser) error {
 	set.initOnce.Do(set.initBuiltins)
-	_, existing := set.tags[name]
-	if !existing {
+	set.configMu.Lock()
+	defer set.configMu.Unlock()
+
+	if _, existing := set.tags[name]; !existing {
 		return fmt.Errorf("tag with name '%s' does not exist (therefore cannot be overridden)", name)
+	}
+	if parserFn == nil {
+		return errors.New("tag parser must not be nil")
 	}
 	set.tags[name] = &tag{
 		name:   name,
@@ -248,8 +365,7 @@ func (set *TemplateSet) ReplaceTag(name string, parserFn TagParser) error {
 // This checks the set's filter registry, which initially contains copies of all builtin filters
 // plus any filters registered via RegisterFilter.
 func (set *TemplateSet) FilterExists(name string) bool {
-	set.initOnce.Do(set.initBuiltins)
-	_, existing := set.filters[name]
+	_, existing := set.getFilter(name)
 	return existing
 }
 
@@ -257,8 +373,7 @@ func (set *TemplateSet) FilterExists(name string) bool {
 // This checks the set's tag registry, which initially contains copies of all builtin tags
 // plus any tags registered via RegisterTag.
 func (set *TemplateSet) TagExists(name string) bool {
-	set.initOnce.Do(set.initBuiltins)
-	_, existing := set.tags[name]
+	_, existing := set.getTag(name)
 	return existing
 }
 
@@ -267,8 +382,7 @@ func (set *TemplateSet) TagExists(name string) bool {
 // This is useful for applying set-specific filters, including any custom filters
 // registered with RegisterFilter or replaced with ReplaceFilter.
 func (set *TemplateSet) ApplyFilter(name string, value *Value, param *Value) (*Value, error) {
-	set.initOnce.Do(set.initBuiltins)
-	fn, existing := set.filters[name]
+	fn, existing := set.getFilter(name)
 	if !existing {
 		return nil, &Error{
 			Sender:    "applyfilter",
@@ -276,7 +390,9 @@ func (set *TemplateSet) ApplyFilter(name string, value *Value, param *Value) (*V
 		}
 	}
 
-	// Make sure param is a *Value
+	if value == nil {
+		value = valueNil
+	}
 	if param == nil {
 		param = valueNil
 	}
@@ -303,7 +419,7 @@ func (set *TemplateSet) resolveTemplate(tpl *Template, path string) (name string
 	}
 
 	// iterate over loaders until we appear to have a valid template
-	for _, loader = range set.loaders {
+	for _, loader = range set.getLoaders() {
 		name = set.resolveFilenameForLoader(loader, tpl, path)
 		fd, err = loader.Get(name)
 		if err == nil {
@@ -317,11 +433,12 @@ func (set *TemplateSet) resolveTemplate(tpl *Template, path string) (name string
 // cacheKey returns the template cache key of filename: the paths all loaders
 // resolve it to, so names share a key exactly if they load the same template.
 func (set *TemplateSet) cacheKey(filename string) string {
-	if len(set.loaders) == 1 {
-		return set.resolveFilenameForLoader(set.loaders[0], nil, filename)
+	loaders := set.getLoaders()
+	if len(loaders) == 1 {
+		return set.resolveFilenameForLoader(loaders[0], nil, filename)
 	}
-	paths := make([]string, len(set.loaders))
-	for i, loader := range set.loaders {
+	paths := make([]string, len(loaders))
+	for i, loader := range loaders {
 		paths[i] = set.resolveFilenameForLoader(loader, nil, filename)
 	}
 	return strings.Join(paths, "\x00")
@@ -363,16 +480,17 @@ func (set *TemplateSet) FromCache(filename string) (*Template, error) {
 		return tpl, nil
 	}
 
-	set.templateCacheMutex.Lock()
-	defer set.templateCacheMutex.Unlock()
-
-	if tpl, has = set.templateCache[key]; has {
-		return tpl, nil
-	}
-
+	// Compile outside templateCacheMutex so re-entrant FromCache/CleanCache
+	// calls from loaders or custom tags cannot deadlock.
 	tpl, err := set.FromFile(filename)
 	if err != nil {
 		return nil, err
+	}
+
+	set.templateCacheMutex.Lock()
+	defer set.templateCacheMutex.Unlock()
+	if existing, ok := set.templateCache[key]; ok {
+		return existing, nil
 	}
 	set.templateCache[key] = tpl
 	return tpl, nil
@@ -477,37 +595,34 @@ func closeTemplateFile(fd io.Reader) error {
 
 // RenderTemplateString is a shortcut and renders a template string directly.
 func (set *TemplateSet) RenderTemplateString(s string, ctx Context) (string, error) {
-	tpl := Must(set.FromString(s))
-	result, err := tpl.Execute(ctx)
+	tpl, err := set.FromString(s)
 	if err != nil {
 		return "", err
 	}
-	return result, nil
+	return tpl.Execute(ctx)
 }
 
 // RenderTemplateBytes is a shortcut and renders template bytes directly.
 func (set *TemplateSet) RenderTemplateBytes(b []byte, ctx Context) (string, error) {
-	tpl := Must(set.FromBytes(b))
-	result, err := tpl.Execute(ctx)
+	tpl, err := set.FromBytes(b)
 	if err != nil {
 		return "", err
 	}
-	return result, nil
+	return tpl.Execute(ctx)
 }
 
 // RenderTemplateFile is a shortcut and renders a template file directly.
 func (set *TemplateSet) RenderTemplateFile(fn string, ctx Context) (string, error) {
-	tpl := Must(set.FromFile(fn))
-	result, err := tpl.Execute(ctx)
+	tpl, err := set.FromFile(fn)
 	if err != nil {
 		return "", err
 	}
-	return result, nil
+	return tpl.Execute(ctx)
 }
 
 func (set *TemplateSet) logf(format string, args ...any) {
 	if set.Debug {
-		logger.Printf(fmt.Sprintf("[template set: %s] %s", set.name, format), args...)
+		logger.Printf("[template set: %s] "+format, append([]any{set.name}, args...)...)
 	}
 }
 

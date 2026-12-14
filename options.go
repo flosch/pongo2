@@ -21,6 +21,9 @@ func newOptions() *Options {
 
 // Update updates this options from another options.
 func (opt *Options) Update(other *Options) *Options {
+	if opt == nil || other == nil {
+		return opt
+	}
 	opt.TrimBlocks = other.TrimBlocks
 	opt.LStripBlocks = other.LStripBlocks
 

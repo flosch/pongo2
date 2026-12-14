@@ -1011,14 +1011,16 @@ func writeEscapedHTML(writer TemplateWriter, s string) error {
 // is active and v is not marked safe.
 func writeValue(ctx *ExecutionContext, writer TemplateWriter, v Value) error {
 	needsEscape := ctx.Autoescape && !v.isMarkedSafe()
-	if needsEscape && ctx.template.set.customEscape != nil {
-		vc := v
-		escaped, err := ctx.template.set.customEscape(&vc, valueNil)
-		if err != nil {
+	if needsEscape {
+		if customEscape := ctx.template.set.getCustomEscape(); customEscape != nil {
+			vc := v
+			escaped, err := customEscape(&vc, valueNil)
+			if err != nil {
+				return err
+			}
+			_, err = writer.WriteString(escaped.String())
 			return err
 		}
-		_, err = writer.WriteString(escaped.String())
-		return err
 	}
 
 	ut := v.unpackedValue()
@@ -1075,13 +1077,15 @@ func writeValue(ctx *ExecutionContext, writer TemplateWriter, v Value) error {
 
 func writeStringValue(ctx *ExecutionContext, writer TemplateWriter, s string, safe bool) error {
 	needsEscape := ctx.Autoescape && !safe
-	if needsEscape && ctx.template.set.customEscape != nil {
-		escaped, err := ctx.template.set.customEscape(AsValue(s), valueNil)
-		if err != nil {
+	if needsEscape {
+		if customEscape := ctx.template.set.getCustomEscape(); customEscape != nil {
+			escaped, err := customEscape(AsValue(s), valueNil)
+			if err != nil {
+				return err
+			}
+			_, err = writer.WriteString(escaped.String())
 			return err
 		}
-		_, err = writer.WriteString(escaped.String())
-		return err
 	}
 	if s == "" {
 		return nil

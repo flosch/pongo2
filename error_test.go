@@ -169,3 +169,52 @@ func writeRawLineSecret(t *testing.T) string {
 	}
 	return path
 }
+
+func TestErrorEdgeCases(t *testing.T) {
+	t.Run("filter error populates Filename for Error() and RawLine()", func(t *testing.T) {
+		fs := fstest.MapFS{"page.tpl": {Data: []byte(`{{ "bad"|date:"2006" }}`)}}
+		set := NewSet("err-fn", NewFSLoader(fs))
+		tpl, err := set.FromFile("page.tpl")
+		if err != nil {
+			t.Fatalf("FromFile: %v", err)
+		}
+		_, err = tpl.Execute(nil)
+		var pErr *Error
+		if !errors.As(err, &pErr) {
+			t.Fatalf("expected *Error, got %T", err)
+		}
+		if pErr.Filename != "page.tpl" {
+			t.Errorf("Filename = %q, want %q", pErr.Filename, "page.tpl")
+		}
+		if !strings.Contains(pErr.Error(), "in page.tpl") {
+			t.Errorf("Error() = %q, want filename included", pErr.Error())
+		}
+		line, ok, rawErr := pErr.RawLine()
+		if rawErr != nil || !ok || line != `{{ "bad"|date:"2006" }}` {
+			t.Errorf("RawLine() = (%q, %v, %v), want line 1", line, ok, rawErr)
+		}
+	})
+
+	t.Run("Error.Error with nil OrigError and updateFromTokenIfNeeded with nil token do not panic", func(t *testing.T) {
+		e := &Error{Sender: "tag:custom", Line: 1}
+		if got := e.Error(); !strings.Contains(got, "tag:custom") {
+			t.Errorf("Error() = %q", got)
+		}
+		_ = e.updateFromTokenIfNeeded(nil, nil)
+	})
+
+	t.Run("RawLine reports scanner error on lines exceeding scanner limit", func(t *testing.T) {
+		longLine := strings.Repeat("a", 70*1024)
+		fs := fstest.MapFS{"long.tpl": {Data: []byte(longLine)}}
+		set := NewSet("err-long", NewFSLoader(fs))
+		tpl, err := set.FromFile("long.tpl")
+		if err != nil {
+			t.Fatalf("FromFile: %v", err)
+		}
+		e := &Error{Template: tpl, Filename: "long.tpl", Line: 1}
+		_, _, rawErr := e.RawLine()
+		if rawErr == nil {
+			t.Error("expected scanner error for 70 KiB line, got nil")
+		}
+	})
+}

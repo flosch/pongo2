@@ -92,12 +92,12 @@ func (p *Parser) parseTagElement() (INodeTag, error) {
 	}
 
 	// Check sandbox tag restriction
-	if _, isBanned := p.template.set.bannedTags[tokenName.Val]; isBanned {
+	if p.template.set.isTagBanned(tokenName.Val) {
 		return nil, p.Error(fmt.Sprintf("Usage of tag '%s' is not allowed (sandbox restriction active).", tokenName.Val), tokenName)
 	}
 
 	// Check for the existing tag
-	tag, exists := p.template.set.tags[tokenName.Val]
+	tag, exists := p.template.set.getTag(tokenName.Val)
 	if !exists {
 		// Does not exists
 		return nil, p.Error(fmt.Sprintf("Tag '%s' not found (or beginning tag not provided)", tokenName.Val), tokenName)

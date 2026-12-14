@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 )
@@ -386,4 +387,246 @@ func TestBanMethodCallsTiming(t *testing.T) {
 	if err := set.BanMethodCalls(); err == nil {
 		t.Error("BanMethodCalls succeeded after the first template")
 	}
+}
+
+func TestEscapeAliasBanAndReplace(t *testing.T) {
+	t.Run("BanFilter escape also bans e alias", func(t *testing.T) {
+		set := NewSet("ban-esc", &DummyLoader{})
+		if err := set.BanFilter("escape"); err != nil {
+			t.Fatalf("BanFilter: %v", err)
+		}
+		if _, err := set.FromString(`{{ x|e }}`); err == nil {
+			t.Error("expected |e to be rejected when escape is banned")
+		}
+	})
+
+	t.Run("ReplaceFilter escape also replaces e alias", func(t *testing.T) {
+		set := NewSet("rep-esc", &DummyLoader{})
+		err := set.ReplaceFilter("escape", func(in, _ *Value) (*Value, error) {
+			return AsSafeValue("CUSTOM:" + in.String()), nil
+		})
+		if err != nil {
+			t.Fatalf("ReplaceFilter: %v", err)
+		}
+		tpl, err := set.FromString(`{{ x }}|{{ x|escape }}|{{ x|e }}`)
+		if err != nil {
+			t.Fatalf("FromString: %v", err)
+		}
+		out, err := tpl.Execute(Context{"x": "<b>"})
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		want := "CUSTOM:<b>|CUSTOM:<b>|CUSTOM:<b>"
+		if out != want {
+			t.Errorf("got %q, want %q", out, want)
+		}
+	})
+
+	t.Run("ReplaceFilter after compile updates compiled templates and disables autoescaping flag", func(t *testing.T) {
+		set := NewSet("rep-after", &DummyLoader{})
+		tpl, err := set.FromString(`{{ "a"|upper }}|{% filter upper %}a{% endfilter %}`)
+		if err != nil {
+			t.Fatalf("FromString: %v", err)
+		}
+		if err := set.ReplaceFilter("upper", func(_, _ *Value) (*Value, error) {
+			return AsValue("REPLACED"), nil
+		}); err != nil {
+			t.Fatalf("ReplaceFilter: %v", err)
+		}
+		out, err := tpl.Execute(nil)
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if out != "REPLACED|REPLACED" {
+			t.Errorf("got %q, want %q", out, "REPLACED|REPLACED")
+		}
+
+		set2 := NewSet("rep-ae", &DummyLoader{})
+		var sawSafe bool
+		if err := set2.ReplaceFilter("linebreaks", func(in, _ *Value) (*Value, error) {
+			sawSafe = in.isMarkedSafe()
+			return in, nil
+		}); err != nil {
+			t.Fatalf("ReplaceFilter linebreaks: %v", err)
+		}
+		tpl2, err := set2.FromString(`{% autoescape off %}{{ x|linebreaks }}{% endautoescape %}`)
+		if err != nil {
+			t.Fatalf("FromString: %v", err)
+		}
+		if _, err := tpl2.Execute(Context{"x": "hi"}); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if sawSafe {
+			t.Error("replaced linebreaks filter should not receive artificially safe input")
+		}
+	})
+}
+
+func TestRenderTemplateReturnsErrorInsteadOfPanicking(t *testing.T) {
+	set := NewSet("render-err", NewFSLoader(fstest.MapFS{}))
+	if _, err := set.RenderTemplateString("{% invalid %}", nil); err == nil {
+		t.Error("RenderTemplateString should return parse error")
+	}
+	if _, err := set.RenderTemplateBytes([]byte("{% invalid %}"), nil); err == nil {
+		t.Error("RenderTemplateBytes should return parse error")
+	}
+	if _, err := set.RenderTemplateFile("missing.tpl", nil); err == nil {
+		t.Error("RenderTemplateFile should return load error")
+	}
+}
+
+func TestTemplateSetAPISafetyAndValidation(t *testing.T) {
+	t.Run("ApplyFilter nil value does not panic", func(t *testing.T) {
+		val, err := ApplyFilter("upper", nil, nil)
+		if err != nil || val.String() != "" {
+			t.Errorf("ApplyFilter(nil) = %q, %v; want empty", val.String(), err)
+		}
+		set := NewSet("af", &DummyLoader{})
+		val, err = set.ApplyFilter("upper", nil, nil)
+		if err != nil || val.String() != "" {
+			t.Errorf("set.ApplyFilter(nil) = %q, %v; want empty", val.String(), err)
+		}
+	})
+
+	t.Run("Register and Replace reject nil functions", func(t *testing.T) {
+		set := NewSet("nil-fn", &DummyLoader{})
+		if err := set.RegisterFilter("nilf", nil); err == nil {
+			t.Error("RegisterFilter(nil) should fail")
+		}
+		if err := set.ReplaceFilter("upper", nil); err == nil {
+			t.Error("ReplaceFilter(nil) should fail")
+		}
+		if err := set.RegisterTag("nilt", nil); err == nil {
+			t.Error("RegisterTag(nil) should fail")
+		}
+		if err := set.ReplaceTag("comment", nil); err == nil {
+			t.Error("ReplaceTag(nil) should fail")
+		}
+	})
+
+	t.Run("Options.Update(nil) and nil Context.Update do not panic", func(t *testing.T) {
+		opts := newOptions()
+		opts.TrimBlocks = true
+		opts.Update(nil)
+		if !opts.TrimBlocks {
+			t.Error("Options.Update(nil) mutated options")
+		}
+		var nilCtx Context
+		nilCtx.Update(Context{"a": 1})
+	})
+
+	t.Run("Globals validation and inherited exportedMacros run when context is nil", func(t *testing.T) {
+		set := NewSet("globals-nil", &DummyLoader{})
+		set.Globals["bad-key"] = 1
+		tpl, err := set.FromString("hi")
+		if err != nil {
+			t.Fatalf("FromString: %v", err)
+		}
+		if _, err := tpl.Execute(nil); err == nil {
+			t.Error("expected identifier validation error for bad Globals key when context is nil")
+		}
+
+		fs := fstest.MapFS{
+			"base.html":  {Data: []byte(`{% macro foo() export %}ok{% endmacro %}{% block c %}{% endblock %}`)},
+			"child.html": {Data: []byte(`{% extends "base.html" %}{% block c %}hi{% endblock %}`)},
+		}
+		set2 := NewSet("inh-macro", NewFSLoader(fs))
+		child, err := set2.FromFile("child.html")
+		if err != nil {
+			t.Fatalf("FromFile: %v", err)
+		}
+		if _, err := child.Execute(Context{"foo": 1}); err == nil {
+			t.Error("expected macro clash error for inherited exported macro")
+		}
+	})
+
+	t.Run("FromCache allows re-entrant FromCache without deadlock", func(t *testing.T) {
+		fs := fstest.MapFS{
+			"main.html": {Data: []byte(`{% myinc "sub.html" %}`)},
+			"sub.html":  {Data: []byte(`hello`)},
+		}
+		set := NewSet("reentrant-cache", NewFSLoader(fs))
+		if err := set.RegisterTag("myinc", func(doc *Parser, start *Token, arguments *Parser) (INodeTag, error) {
+			nameTok := arguments.MatchType(TokenString)
+			sub, err := doc.template.set.FromCache(nameTok.Val)
+			if err != nil {
+				return nil, err
+			}
+			return &tagIncludeNode{tpl: sub}, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		tpl, err := set.FromCache("main.html")
+		if err != nil {
+			t.Fatalf("FromCache: %v", err)
+		}
+		out, err := tpl.Execute(nil)
+		if err != nil || out != "hello" {
+			t.Errorf("got %q, %v; want %q", out, err, "hello")
+		}
+	})
+
+	t.Run("AddLoader clears stale cache entries", func(t *testing.T) {
+		fs1 := fstest.MapFS{"a.html": {Data: []byte("v1")}}
+		fs2 := fstest.MapFS{"b.html": {Data: []byte("v2")}}
+		set := NewSet("add-loader", NewFSLoader(fs1))
+		if _, err := set.FromCache("a.html"); err != nil {
+			t.Fatalf("FromCache: %v", err)
+		}
+		set.AddLoader(NewFSLoader(fs2))
+		set.templateCacheMutex.RLock()
+		cacheLen := len(set.templateCache)
+		set.templateCacheMutex.RUnlock()
+		if cacheLen != 0 {
+			t.Errorf("cache still holds %d stale entries after AddLoader", cacheLen)
+		}
+	})
+}
+
+func TestTemplateSetConcurrentSafety(t *testing.T) {
+	t.Run("BanTag concurrent with FromString", func(t *testing.T) {
+		for range 30 {
+			set := NewSet("race-ban", &DummyLoader{})
+			var wg sync.WaitGroup
+			start := make(chan struct{})
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				<-start
+				_ = set.BanTag("if")
+			}()
+			go func() {
+				defer wg.Done()
+				<-start
+				_, _ = set.FromString("{% if true %}ok{% endif %}")
+			}()
+			close(start)
+			wg.Wait()
+		}
+	})
+
+	t.Run("ReplaceFilter concurrent with Execute", func(t *testing.T) {
+		set := NewSet("race-replace", &DummyLoader{})
+		tpl, err := set.FromString(`{{ x|upper }}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for range 100 {
+				_, _ = tpl.Execute(Context{"x": "hello"})
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for range 100 {
+				_ = set.ReplaceFilter("upper", func(in, _ *Value) (*Value, error) {
+					return AsValue(strings.ToUpper(in.String())), nil
+				})
+			}
+		}()
+		wg.Wait()
+	})
 }

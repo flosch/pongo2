@@ -29,7 +29,15 @@ func (e *Error) updateFromTokenIfNeeded(template *Template, t *Token) *Error {
 		e.Template = template
 	}
 
-	if e.Token == nil {
+	if e.Filename == "" {
+		if t != nil && t.Filename != "" {
+			e.Filename = t.Filename
+		} else if template != nil && template.name != "" {
+			e.Filename = template.name
+		}
+	}
+
+	if e.Token == nil && t != nil {
 		e.Token = t
 		if e.Line <= 0 {
 			e.Line = t.Line
@@ -73,7 +81,9 @@ func (e *Error) Error() string {
 		}
 	}
 	s += "] "
-	s += e.OrigError.Error()
+	if e.OrigError != nil {
+		s += e.OrigError.Error()
+	}
 	return s
 }
 
@@ -107,6 +117,9 @@ func (e *Error) RawLine() (line string, available bool, outErr error) {
 		if l == e.Line {
 			return scanner.Text(), true, nil
 		}
+	}
+	if err := scanner.Err(); err != nil {
+		return "", false, fmt.Errorf("read template line: %w", err)
 	}
 	return "", false, nil
 }

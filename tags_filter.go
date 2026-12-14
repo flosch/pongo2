@@ -131,10 +131,10 @@ func tagFilterParser(doc *Parser, start *Token, arguments *Parser) (INodeTag, er
 		filterCall.name = nameToken.Val
 
 		// Check sandbox filter restriction
-		if _, isBanned := doc.template.set.bannedFilters[nameToken.Val]; isBanned {
+		if doc.template.set.isFilterBanned(nameToken.Val) {
 			return nil, arguments.Error(fmt.Sprintf("Usage of filter '%s' is not allowed (sandbox restriction active).", nameToken.Val), nameToken)
 		}
-		if _, exists := doc.template.set.filters[nameToken.Val]; !exists {
+		if !doc.template.set.FilterExists(nameToken.Val) {
 			return nil, arguments.Error(fmt.Sprintf("Filter '%s' does not exist.", nameToken.Val), nameToken)
 		}
 
