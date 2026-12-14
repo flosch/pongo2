@@ -280,10 +280,11 @@ Macros can call themselves recursively:
 
 ### Recursion Limit
 
-pongo2 limits macro recursion depth to **1000 calls** to prevent infinite loops. If exceeded, an error is returned:
+pongo2 limits nesting to **1000 levels** to prevent infinite loops. Macro calls (local or imported) and `{% include %}` tags count towards the same limit. If exceeded, an error is returned:
 
 ```
 maximum recursive macro call depth reached (max is 1000)
+maximum include depth reached (max is 1000)
 ```
 
 ## Return Value

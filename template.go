@@ -298,10 +298,17 @@ func (tpl *Template) newContextForExecution(context Context) (*Template, *Execut
 // It prepares the execution context and runs the root document node's Execute method.
 // This is the core execution path used by all public Execute* methods.
 func (tpl *Template) execute(context Context, writer TemplateWriter) error {
+	return tpl.executeWithDepth(context, writer, new(int))
+}
+
+// executeWithDepth renders the template, counting nested macro calls and
+// includes in depth.
+func (tpl *Template) executeWithDepth(context Context, writer TemplateWriter, depth *int) error {
 	parent, ctx, err := tpl.newContextForExecution(context)
 	if err != nil {
 		return err
 	}
+	ctx.depth = depth
 
 	// Run the selected document
 	if err := parent.root.Execute(ctx, writer); err != nil {
@@ -309,6 +316,17 @@ func (tpl *Template) execute(context Context, writer TemplateWriter) error {
 	}
 
 	return nil
+}
+
+// executeNested renders the template like ExecuteWriter (nothing is written
+// on error) as part of the render of ctx, sharing its nesting depth.
+func (tpl *Template) executeNested(ctx *ExecutionContext, context Context, writer TemplateWriter) error {
+	buffer := bytes.NewBuffer(make([]byte, 0, int(float64(tpl.size)*1.3)))
+	if err := tpl.executeWithDepth(context, buffer, ctx.depth); err != nil {
+		return err
+	}
+	_, err := buffer.WriteTo(writer)
+	return err
 }
 
 // newTemplateWriterAndExecute wraps an io.Writer in a templateWriter and executes.

@@ -72,8 +72,9 @@ type ExecutionContext struct {
 	// The template being executed (provides config, inheritance, and TemplateSet access).
 	template *Template
 
-	// Tracks recursive macro call depth; errors if exceeding maxMacroDepth.
-	macroDepth int
+	// Nesting depth of macro calls and includes, shared by all contexts of
+	// one render; errors if exceeding maxRenderDepth.
+	depth *int
 
 	// When true, {{ variable }} output is HTML-escaped. Toggle with {% autoescape %}.
 	// The |safe filter bypasses escaping.
@@ -117,6 +118,7 @@ func newExecutionContext(tpl *Template, ctx Context) *ExecutionContext {
 		Shared:     make(Context),
 		Autoescape: tpl.set.autoescape,
 		tagState:   make(map[any]any),
+		depth:      new(int),
 	}
 }
 
@@ -133,6 +135,7 @@ func NewChildExecutionContext(parent *ExecutionContext) *ExecutionContext {
 		Private:    make(Context),
 		Autoescape: parent.Autoescape,
 		tagState:   parent.tagState,
+		depth:      parent.depth,
 	}
 	newctx.Shared = parent.Shared
 
@@ -140,6 +143,18 @@ func NewChildExecutionContext(parent *ExecutionContext) *ExecutionContext {
 	newctx.Private.Update(parent.Private)
 
 	return newctx
+}
+
+// enterNested counts a macro call or include into the render's nesting depth
+// and reports whether the depth is still within maxRenderDepth.
+func (ctx *ExecutionContext) enterNested() bool {
+	*ctx.depth++
+	return *ctx.depth <= maxRenderDepth
+}
+
+// leaveNested undoes enterNested once the macro call or include returns.
+func (ctx *ExecutionContext) leaveNested() {
+	*ctx.depth--
 }
 
 func (ctx *ExecutionContext) Error(msg string, token *Token) error {

@@ -1,5 +1,7 @@
 package pongo2
 
+import "fmt"
+
 // tagIncludeNode represents the {% include %} tag.
 //
 // The include tag renders another template and inserts its output at the
@@ -48,6 +50,12 @@ type tagIncludeNode struct {
 // For lazy includes, the filename is evaluated at runtime; otherwise
 // the pre-parsed template is executed directly.
 func (node *tagIncludeNode) Execute(ctx *ExecutionContext, writer TemplateWriter) error {
+	ok := ctx.enterNested()
+	defer ctx.leaveNested()
+	if !ok {
+		return ctx.Error(fmt.Sprintf("maximum include depth reached (max is %v)", maxRenderDepth), nil)
+	}
+
 	// Building the context for the template
 	includeCtx := make(Context)
 
@@ -86,14 +94,14 @@ func (node *tagIncludeNode) Execute(ctx *ExecutionContext, writer TemplateWriter
 			}
 			return err2
 		}
-		err2 = includedTpl.ExecuteWriter(includeCtx, writer)
+		err2 = includedTpl.executeNested(ctx, includeCtx, writer)
 		if err2 != nil {
 			return err2
 		}
 		return nil
 	}
 	// Template is already parsed with static filename
-	err := node.tpl.ExecuteWriter(includeCtx, writer)
+	err := node.tpl.executeNested(ctx, includeCtx, writer)
 	if err != nil {
 		return err
 	}

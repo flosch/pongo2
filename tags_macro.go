@@ -5,13 +5,13 @@ import (
 	"fmt"
 )
 
-// maxMacroDepth limits the maximum depth of recursive macro calls.
-// This prevents infinite recursion (e.g., a macro calling itself without
-// a base case) from causing a stack overflow. When a macro is called,
-// macroDepth in ExecutionContext is incremented; if it exceeds this limit,
-// an error is returned. The limit of 1000 allows for reasonable nesting
-// while protecting against runaway recursion.
-const maxMacroDepth = 1000
+// maxRenderDepth limits how deeply macro calls (local or imported) and
+// includes may nest within one render. This prevents infinite recursion (e.g.,
+// a macro calling itself or a template including itself without a base case)
+// from overflowing the stack, which would crash the whole process. The limit
+// of 1000 allows for reasonable nesting while protecting against runaway
+// recursion.
+const maxRenderDepth = 1000
 
 // tagMacroNode represents the {% macro %} tag.
 //
@@ -54,8 +54,8 @@ const maxMacroDepth = 1000
 //	{% import "forms/macros.html" input_field %}
 //	{{ input_field("email", "Email Address") }}
 //
-// Note: Recursive macro calls are limited to a depth of 1000 to prevent
-// infinite recursion.
+// Note: Macro calls (local or imported) and includes may nest at most 1000
+// levels deep to prevent infinite recursion.
 type tagMacroNode struct {
 	position  *Token
 	name      string
@@ -70,19 +70,21 @@ type tagMacroNode struct {
 // The macro can then be called like {{ macro_name(args) }}.
 func (node *tagMacroNode) Execute(ctx *ExecutionContext, writer TemplateWriter) error {
 	ctx.Private[node.name] = func(args ...*Value) (*Value, error) {
-		ctx.macroDepth++
-		defer func() {
-			ctx.macroDepth--
-		}()
-
-		if ctx.macroDepth > maxMacroDepth {
-			return nil, ctx.Error(fmt.Sprintf("maximum recursive macro call depth reached (max is %v)", maxMacroDepth), node.position)
-		}
-
-		return node.call(ctx, args...)
+		return node.callNested(ctx, args...)
 	}
 
 	return nil
+}
+
+// callNested calls the macro as part of ctx's render and fails once macro
+// calls and includes nest deeper than maxRenderDepth.
+func (node *tagMacroNode) callNested(ctx *ExecutionContext, args ...*Value) (*Value, error) {
+	ok := ctx.enterNested()
+	defer ctx.leaveNested()
+	if !ok {
+		return nil, ctx.Error(fmt.Sprintf("maximum recursive macro call depth reached (max is %v)", maxRenderDepth), node.position)
+	}
+	return node.call(ctx, args...)
 }
 
 // call executes the macro body with the provided arguments and returns the

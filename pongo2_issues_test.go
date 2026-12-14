@@ -3270,3 +3270,58 @@ func TestTemplateCyclesAreRejected(t *testing.T) {
 		})
 	}
 }
+
+// renderDepthChain returns nested nodes {"name": ..., "children": [...]} that
+// are depth levels deep.
+func renderDepthChain(depth int) map[string]any {
+	node := map[string]any{"name": "leaf", "children": []any{}}
+	for i := 0; i < depth; i++ {
+		node = map[string]any{"name": "n", "children": []any{node}}
+	}
+	return node
+}
+
+// TestRenderDepthIsLimited ensures recursive includes and recursive imported
+// macros stop with an error instead of overflowing the stack, which crashes
+// the whole process, while legitimate recursion still works.
+func TestRenderDepthIsLimited(t *testing.T) {
+	fsys := fstest.MapFS{
+		"self.html":   {Data: []byte(`x{% include "self.html" %}`)},
+		"tree.html":   {Data: []byte(`{{ node.name }}{% for c in node.children %}{% include "tree.html" with node=c %}{% endfor %}`)},
+		"macros.html": {Data: []byte(`{% macro m(n) export %}{% if n %}{{ m(n) }}{% endif %}{% endmacro %}`)},
+		"import.html": {Data: []byte(`{% import "macros.html" m %}{{ m(deep) }}`)},
+	}
+	set := pongo2.NewSet("render-depth", pongo2.NewFSLoader(fsys))
+
+	cases := []struct {
+		name, file string
+		ctx        pongo2.Context
+	}{
+		{"self include", "self.html", nil},
+		{"include over deep data", "tree.html", pongo2.Context{"node": renderDepthChain(100000)}},
+		{"recursive imported macro", "import.html", pongo2.Context{"deep": true}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tpl, err := set.FromFile(tc.file)
+			if err != nil {
+				t.Fatalf("parse error: %v", err)
+			}
+			_, err = tpl.Execute(tc.ctx)
+			if err == nil || !strings.Contains(err.Error(), "maximum") {
+				t.Errorf("Execute error = %v, want a depth limit error", err)
+			}
+		})
+	}
+
+	t.Run("shallow recursion still works", func(t *testing.T) {
+		tpl, err := set.FromFile("tree.html")
+		if err != nil {
+			t.Fatalf("parse error: %v", err)
+		}
+		out, err := tpl.Execute(pongo2.Context{"node": renderDepthChain(3)})
+		if err != nil || out != "nnnleaf" {
+			t.Errorf("got %q, %v; want %q", out, err, "nnnleaf")
+		}
+	})
+}

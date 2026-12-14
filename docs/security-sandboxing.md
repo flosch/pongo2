@@ -292,9 +292,9 @@ func (l *SecureLoader) Get(path string) (io.Reader, error) {
 }
 ```
 
-## Macro Recursion Protection
+## Recursion Protection
 
-pongo2 limits macro recursion to prevent stack overflow:
+pongo2 limits recursive macro calls and includes to prevent stack overflow:
 
 ```django
 {% macro infinite() %}
@@ -302,15 +302,18 @@ pongo2 limits macro recursion to prevent stack overflow:
 {% endmacro %}
 ```
 
-The maximum recursion depth is **1000 calls**. When exceeded:
+Macro calls (local or imported) and `{% include %}` tags may nest at most **1000 levels** deep, counted together. When exceeded:
 
 ```
 maximum recursive macro call depth reached (max is 1000)
+maximum include depth reached (max is 1000)
 ```
+
+Cyclic `{% extends %}`, `{% import %}` and `{% ssi ... parsed %}` references are rejected when the template is parsed.
 
 This protects against:
 - Accidental infinite recursion in user templates
-- Denial of service via deeply nested macro calls
+- Denial of service via deeply nested macro calls or recursive includes
 
 ## Context Security
 
@@ -475,7 +478,7 @@ tpl.Execute(pongo2.Context{"name": userInput})
 **Risk**: Complex templates, deep recursion, or large contexts could exhaust resources.
 
 **Mitigation**:
-1. Macro recursion is automatically limited to 1000 calls
+1. Nested macro calls and includes are automatically limited to 1000 levels
 2. Implement application-level timeouts for template execution
 3. Limit context data size
 4. Use template caching (`FromCache`)

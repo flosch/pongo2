@@ -297,7 +297,7 @@ The `ExecutionContext` provides access to template state during rendering.
 ```go
 type ExecutionContext struct {
     template   *Template           // Current template
-    macroDepth int                 // Recursion depth for macros
+    depth      *int                // Nesting depth of macro calls and includes
 
     Autoescape bool                // HTML auto-escaping enabled
     Public     Context             // User-provided context (read-only by convention)
