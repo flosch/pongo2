@@ -3555,3 +3555,104 @@ func TestBuiltinFilterFastPathsAndReplacements(t *testing.T) {
 		}
 	})
 }
+
+// subscriptChainUser is a struct fixture for TestBugChainedSubscripts.
+type subscriptChainUser struct {
+	Name string
+	Tags []string
+}
+
+// Greet returns a greeting for the user, so a method can be called after a subscript.
+func (u subscriptChainUser) Greet(greeting string) string {
+	return greeting + ", " + u.Name
+}
+
+// TestBugChainedSubscripts ensures that a subscript may be followed by
+// further subscripts, dot lookups and calls, like a[0][1] or m["k"].x[1].
+// Bug: the parser ended the variable after the first subscript, so such
+// templates failed to compile with "'}}' expected".
+func TestBugChainedSubscripts(t *testing.T) {
+	ctx := pongo2.Context{
+		"grid":     [][]int{{1, 2}, {3, 4}},
+		"cube":     [][][]string{{{"a", "b"}, {"c", "d"}}},
+		"idx":      []int{1, 0},
+		"rows":     []map[string]any{{"b": "x"}},
+		"m":        map[string]any{"k": map[string]any{"x": []string{"p", "q"}}},
+		"users":    []subscriptChainUser{{Name: "Ann", Tags: []string{"go", "web"}}},
+		"ptrs":     []*subscriptChainUser{{Name: "Bob"}, nil},
+		"words":    []string{"héllo"},
+		"fns":      []func(int) int{func(i int) int { return i * 2 }},
+		"ops":      map[string]any{"inc": func(i int) int { return i + 1 }},
+		"matrix":   func() [][]int { return [][]int{{5, 6}, {7, 8}} },
+		"html":     [][]string{{"<b>"}},
+		"safevals": map[string]any{"k": []*pongo2.Value{pongo2.AsSafeValue("<i>")}},
+	}
+	tests := []struct {
+		name, tpl, want string
+	}{
+		{"subscript after subscript", `{{ grid[1][0] }}`, "3"},
+		{"three subscripts", `{{ cube[0][1][0] }}`, "c"},
+		{"nested subscript expressions", `{{ grid[idx[0]][idx[1]] }}`, "3"},
+		{"map key after subscript", `{{ rows[0].b }}`, "x"},
+		{"mixed map chain", `{{ m["k"].x[1] }}`, "q"},
+		{"dot path then two subscripts", `{{ m.k["x"][0] }}`, "p"},
+		{"struct field after subscript", `{{ users[0].Name }}`, "Ann"},
+		{"subscript after field after subscript", `{{ users[0].Tags[1] }}`, "web"},
+		{"struct field by subscript", `{{ users[0]["Name"] }}`, "Ann"},
+		{"pointer element field", `{{ ptrs[0].Name }}`, "Bob"},
+		{"method call after subscript", `{{ ptrs[0].Greet("Hi") }}`, "Hi, Bob"},
+		{"rune of string element", `{{ words[0][1] }}`, "é"},
+		{"call subscripted func", `{{ fns[0](4) }}`, "8"},
+		{"call func from map subscript", `{{ ops["inc"](4) }}`, "5"},
+		{"subscripts after call", `{{ matrix()[1][0] }}`, "7"},
+		{"filter after chain", `{{ grid[0][1]|add:10 }}`, "12"},
+		{"chain in if tag", `{% if grid[1][1] == 4 %}yes{% endif %}`, "yes"},
+		{"chains in array literal", `{% for v in [grid[0][0], grid[1][1]] %}{{ v }}{% endfor %}`, "14"},
+		{"autoescaped chain", `{{ html[0][0] }}`, "&lt;b&gt;"},
+		{"safe filter on chain", `{{ html[0][0]|safe }}`, "<b>"},
+		{"safe value in chain", `{{ safevals["k"][0] }}`, "<i>"},
+		{"outer index out of range", `{{ grid[5][0] }}`, ""},
+		{"inner index out of range", `{{ grid[0][5] }}`, ""},
+		{"negative index", `{{ grid[-1][0] }}`, ""},
+		{"missing variable", `{{ missing[0][1] }}`, ""},
+		{"missing map key mid-chain", `{{ m["nope"].x[0] }}`, ""},
+		{"missing map key then subscript", `{{ rows[0]["nope"][0] }}`, ""},
+		{"nil pointer element", `{{ ptrs[1].Name }}`, ""},
+	}
+
+	set := pongo2.NewSet("chained-subscripts", &pongo2.DummyLoader{})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tpl, err := set.FromString(tt.tpl)
+			if err != nil {
+				t.Fatalf("parse error: %v", err)
+			}
+			got, err := tpl.Execute(ctx)
+			if err != nil {
+				t.Fatalf("execute error: %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+
+	errTests := []struct {
+		name, tpl, wantErr string
+	}{
+		{"field on int after subscripts", `{{ grid[0][1].x }}`, "can't access a field by name on type int"},
+		{"index on int after subscripts", `{{ grid[0][1][0] }}`, "can't access an index on type int"},
+	}
+	for _, tt := range errTests {
+		t.Run(tt.name, func(t *testing.T) {
+			tpl, err := set.FromString(tt.tpl)
+			if err != nil {
+				t.Fatalf("parse error: %v", err)
+			}
+			_, err = tpl.Execute(ctx)
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("Execute error = %v, want one containing %q", err, tt.wantErr)
+			}
+		})
+	}
+}

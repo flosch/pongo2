@@ -19,5 +19,10 @@
 {{ simple.strmap["ab" + "c"] }}
 {{ complex.comments.0["Tex" + "t"]|safe }}
 {{ complex.comments.0[0] }}
+{{ simple.misc_list[0][1] }}
+{{ complex.comments[1].Author.Name }}
+{{ complex.comments[2]["Text"] }}
+{{ complex.comments[2].Text|safe }}
+{{ complex.comments[5].Author.Name }}
 {{ simple.stringer }}
 {{ simple.stringerPtr }}

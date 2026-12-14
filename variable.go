@@ -1180,7 +1180,8 @@ variableLoop:
 			if p.Match(TokenSymbol, "]") == nil {
 				return nil, p.Error("Missing closing bracket after subscript argument.", nil)
 			}
-
+			// A subscript may be followed by more parts, like a[0][1] or a[0].b
+			continue variableLoop
 		} else if p.Match(TokenSymbol, "(") != nil {
 			// Function call
 			// FunctionName '(' Comma-separated list of expressions ')'
