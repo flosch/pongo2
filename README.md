@@ -5,7 +5,7 @@
 
 pongo2 is a Django-syntax like templating-language ([official website](https://pongo2.dev/)).
 
-Install/update using `go get` (pongo2's only dependency is `golang.org/x/text`):
+Install/update using `go get` (no 3rd party dependencies required):
 
 ```sh
 go get -u github.com/flosch/pongo2/v7
