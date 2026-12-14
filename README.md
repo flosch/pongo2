@@ -70,7 +70,7 @@ Please use the [issue tracker](https://github.com/flosch/pongo2/issues) if you'r
 - [Filters Reference](docs/filters.md) - Complete list of all built-in filters
 - [Tags Reference](docs/tags.md) - Complete list of all built-in tags
 - [Macros](docs/macros.md) - Reusable template fragments with arguments
-- [Template Sets](docs/template-sets.md) - Loaders, caching, globals, and sandbox features
+- [Template Sets](docs/template-sets.md) - Loaders, caching, globals, and banned tags/filters
 - [Security and Sandboxing](docs/security-sandboxing.md) - Autoescape, sandboxing, and security best practices
 - [Custom Extensions](docs/custom-extensions.md) - Creating your own filters and tags
 - [Changelog](CHANGELOG.md) - Version history and release notes
@@ -83,7 +83,7 @@ Please use the [issue tracker](https://github.com/flosch/pongo2/issues) if you'r
 - [Easy API to create new filters and tags](https://pkg.go.dev/github.com/flosch/pongo2/v7#RegisterFilter) ([including parsing arguments](https://pkg.go.dev/github.com/flosch/pongo2/v7#Parser))
 - Additional features:
   - Macros including importing macros from other files (see [template_tests/macro.tpl](https://github.com/flosch/pongo2/blob/master/template_tests/macro.tpl))
-  - [Template sandboxing](https://pkg.go.dev/github.com/flosch/pongo2/v7#TemplateSet) ([directory patterns](http://golang.org/pkg/path/filepath/#Match), banned tags/filters)
+  - Restrict the template surface by banning specific tags and/or filters per [`TemplateSet`](https://pkg.go.dev/github.com/flosch/pongo2/v7#TemplateSet) (note: this is **not** a real sandbox — it does not isolate Go execution, restrict filesystem access, or contain malicious templates; it only refuses to compile templates that use the banned names)
 
 ## Caveats
 

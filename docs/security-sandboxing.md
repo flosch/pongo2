@@ -104,7 +104,9 @@ set.SetAutoescape(false)  // Disable for this set only
 
 ## Sandbox Features
 
-Template sets support sandboxing to restrict what templates can do.
+Template sets can ban specific tags and filters to restrict what templates can do.
+
+> **Note:** This is **not** a real sandbox. Banning only makes pongo2 refuse to compile templates that use the banned tag or filter names; it does not isolate Go execution, restrict filesystem access, or contain malicious templates.
 
 ### Banning Tags
 
@@ -242,7 +244,7 @@ tpl, _ := set.FromFile("pages/home.html")  // Loads /var/templates/pages/home.ht
 tpl, _ := set.FromFile("/etc/passwd")  // This would work if not restricted!
 ```
 
-**For actual security**, use sandbox features to restrict file inclusion:
+To keep templates from loading other files at all, ban the file inclusion tags:
 
 ```go
 set := pongo2.NewSet("sandboxed", loader)

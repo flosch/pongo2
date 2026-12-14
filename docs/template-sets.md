@@ -353,6 +353,8 @@ emailSet.RegisterTag("unsubscribe", unsubscribeTagParser)
 
 Restrict what templates can do by banning specific tags and filters. For comprehensive security guidance, see [Security and Sandboxing](security-sandboxing.md).
 
+> **Note:** This is **not** a real sandbox. Banning only makes pongo2 refuse to compile templates that use the banned tag or filter names; it does not isolate Go execution, restrict filesystem access, or contain malicious templates.
+
 ### Banning Tags
 
 ```go

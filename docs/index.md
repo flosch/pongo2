@@ -11,7 +11,7 @@ pongo2 is a Django-syntax compatible template engine for Go.
 - **Template Inheritance** - `extends`, `block`, and `include` for DRY templates
 - **Macros** - Reusable template fragments with arguments and default values
 - **Extensible** - Custom filters and tags
-- **Sandbox Mode** - Restrict available tags and filters
+- **Banned Tags/Filters** - Restrict available tags and filters per template set (not a real sandbox)
 - **Multiple Loaders** - Load templates from filesystem, embedded files, HTTP, or custom sources
 
 ## Quick Start
@@ -67,7 +67,7 @@ err := tpl.ExecuteWriter(pongo2.Context{
 
 ### Advanced Topics
 
-- [Template Sets](template-sets.md) - Loaders, caching, globals, sandbox
+- [Template Sets](template-sets.md) - Loaders, caching, globals, banned tags/filters
 - [Custom Extensions](custom-extensions.md) - Creating filters and tags
 - [Security and Sandboxing](security-sandboxing.md) - Autoescape, sandboxing, best practices
 - [Changelog](../CHANGELOG.md) - Version history and release notes
