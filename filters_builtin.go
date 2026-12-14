@@ -1391,70 +1391,88 @@ var (
 	filterUrlizeEmailRegexp = regexp.MustCompile(`(\w+@\w+\.\w{2,6})`)
 )
 
-func filterUrlizeHelper(input string, autoescape bool, trunc int) (string, error) {
-	var soutErr error
-	sout := filterUrlizeURLRegexp.ReplaceAllStringFunc(input, func(raw_url string) string {
-		var prefix string
-		var suffix string
-		if strings.HasPrefix(raw_url, " ") {
-			prefix = " "
-		}
-		if strings.HasSuffix(raw_url, " ") {
-			suffix = " "
-		}
-
-		raw_url = strings.TrimSpace(raw_url)
-
-		t, err := ApplyFilter("iriencode", AsValue(raw_url), nil)
+// filterUrlizeHelper turns URLs and email addresses in input into links. Link
+// titles are HTML-escaped if escapeTitle is set, all other text if escapeText is set.
+func filterUrlizeHelper(input string, escapeTitle, escapeText bool, trunc int) (string, error) {
+	var b strings.Builder
+	last := 0
+	for _, loc := range filterUrlizeURLRegexp.FindAllStringIndex(input, -1) {
+		b.WriteString(urlizeEmails(input[last:loc[0]], escapeText, trunc))
+		link, err := urlizeURL(input[loc[0]:loc[1]], escapeTitle, trunc)
 		if err != nil {
-			soutErr = err
-			return ""
+			return "", err
 		}
-		url := t.String()
+		b.WriteString(link)
+		last = loc[1]
+	}
+	b.WriteString(urlizeEmails(input[last:], escapeText, trunc))
+	return b.String(), nil
+}
 
-		if !strings.HasPrefix(url, "http") {
-			url = fmt.Sprintf("http://%s", url)
-		}
+// urlizeURL renders a matched URL (with surrounding spaces) as a link.
+func urlizeURL(rawURL string, escapeTitle bool, trunc int) (string, error) {
+	var prefix, suffix string
+	if strings.HasPrefix(rawURL, " ") {
+		prefix = " "
+	}
+	if strings.HasSuffix(rawURL, " ") {
+		suffix = " "
+	}
+	rawURL = strings.TrimSpace(rawURL)
 
-		title := raw_url
-
-		titleRunes := []rune(title)
-		if trunc > 1 && len(titleRunes) > trunc {
-			title = string(titleRunes[:trunc-1]) + ellipsis
-		}
-
-		if autoescape {
-			t, err := ApplyFilter("escape", AsValue(title), nil)
-			if err != nil {
-				soutErr = err
-				return ""
-			}
-			title = t.String()
-		}
-
-		return fmt.Sprintf(`%s<a href="%s" rel="nofollow">%s</a>%s`, prefix, url, title, suffix)
-	})
-	if soutErr != nil {
-		return "", soutErr
+	t, err := ApplyFilter("iriencode", AsValue(rawURL), nil)
+	if err != nil {
+		return "", err
+	}
+	url := t.String()
+	if !strings.HasPrefix(url, "http") {
+		url = fmt.Sprintf("http://%s", url)
 	}
 
-	sout = filterUrlizeEmailRegexp.ReplaceAllStringFunc(sout, func(mail string) string {
-		title := mail
+	title := urlizeTruncate(rawURL, trunc)
+	if escapeTitle {
+		title = htmlEscapeReplacer.Replace(title)
+	}
 
-		titleRunes := []rune(title)
-		if trunc > 1 && len(titleRunes) > trunc {
-			title = string(titleRunes[:trunc-1]) + ellipsis
+	return fmt.Sprintf(`%s<a href="%s" rel="nofollow">%s</a>%s`, prefix, url, title, suffix), nil
+}
+
+// urlizeEmails turns email addresses in text into mailto links and escapes the
+// remaining text if escapeText is set.
+func urlizeEmails(text string, escapeText bool, trunc int) string {
+	escape := func(s string) string {
+		if escapeText {
+			return htmlEscapeReplacer.Replace(s)
 		}
+		return s
+	}
 
-		return fmt.Sprintf(`<a href="mailto:%s">%s</a>`, mail, title)
-	})
+	var b strings.Builder
+	last := 0
+	for _, loc := range filterUrlizeEmailRegexp.FindAllStringIndex(text, -1) {
+		mail := text[loc[0]:loc[1]]
+		b.WriteString(escape(text[last:loc[0]]))
+		fmt.Fprintf(&b, `<a href="mailto:%s">%s</a>`, mail, urlizeTruncate(mail, trunc))
+		last = loc[1]
+	}
+	b.WriteString(escape(text[last:]))
+	return b.String()
+}
 
-	return sout, nil
+// urlizeTruncate shortens a link title to trunc runes (including the ellipsis) if trunc > 1.
+func urlizeTruncate(title string, trunc int) string {
+	titleRunes := []rune(title)
+	if trunc > 1 && len(titleRunes) > trunc {
+		return string(titleRunes[:trunc-1]) + ellipsis
+	}
+	return title
 }
 
 // filterUrlize converts URLs and email addresses in plain text into clickable links.
 // URLs are wrapped in <a> tags with rel="nofollow". Email addresses become mailto: links.
-// By default, the links are HTML-escaped; pass false to disable escaping.
+// While autoescape is on, link titles and, unless the input is marked safe,
+// all other text are HTML-escaped (like Django). Pass false to disable all
+// escaping; only do so for trusted input.
 //
 // Usage:
 //
@@ -1471,7 +1489,7 @@ func filterUrlize(in *Value, param *Value) (*Value, error) {
 		autoescape = param.Bool()
 	}
 
-	s, err := filterUrlizeHelper(in.String(), autoescape, -1)
+	s, err := filterUrlizeHelper(in.String(), autoescape, autoescape && !in.safe, -1)
 	if err != nil {
 		return nil, &Error{
 			Sender:    "filter:urlize",
@@ -1483,7 +1501,8 @@ func filterUrlize(in *Value, param *Value) (*Value, error) {
 }
 
 // filterUrlizetrunc works like urlize but truncates URLs longer than the given
-// character limit. An ellipsis is appended to truncated URLs.
+// character limit. An ellipsis is appended to truncated URLs. Text is escaped
+// like in urlize.
 //
 // Usage:
 //
@@ -1491,7 +1510,7 @@ func filterUrlize(in *Value, param *Value) (*Value, error) {
 //
 // Output: 'Check out <a href="http://www.reallylongdomainname.com/path" rel="nofollow">www.reallylongdomai…</a>'
 func filterUrlizetrunc(in *Value, param *Value) (*Value, error) {
-	s, err := filterUrlizeHelper(in.String(), true, param.Integer())
+	s, err := filterUrlizeHelper(in.String(), true, !in.safe, param.Integer())
 	if err != nil {
 		return nil, &Error{
 			Sender:    "filter:urlizetrunc",

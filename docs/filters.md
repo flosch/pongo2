@@ -247,7 +247,7 @@ Adds line numbers to each line.
 
 ### urlize
 
-Converts URLs and email addresses in text into clickable links.
+Converts URLs and email addresses in text into clickable links. While autoescape is on, all other text is HTML-escaped unless the input is marked safe.
 
 ```django
 {{ "Visit https://example.com"|urlize }}

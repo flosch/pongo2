@@ -86,6 +86,8 @@ type filterCall struct {
 var autoescapingFilters = map[string]bool{
 	"linebreaks":   true,
 	"linebreaksbr": true,
+	"urlize":       true,
+	"urlizetrunc":  true,
 }
 
 // Execute evaluates the filter parameter and applies the filter to v.

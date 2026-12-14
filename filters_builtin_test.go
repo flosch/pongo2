@@ -4735,3 +4735,17 @@ func TestFilterLinebreaksEscapesUnsafeInput(t *testing.T) {
 		{"filter tag escapes body once", "{% filter linebreaksbr %}<b>{{ d }}</b>\nx{% endfilter %}", "<i>", "<b>&lt;i&gt;</b><br />x"},
 	})
 }
+
+// TestFilterUrlizeEscapesUnsafeInput ensures urlize/urlizetrunc escape the
+// non-URL text of unsafe input under autoescape before marking their output safe.
+func TestFilterUrlizeEscapesUnsafeInput(t *testing.T) {
+	link := `<a href="http://www.example.com" rel="nofollow">www.example.com</a>`
+	runFilterEscapingCases(t, []filterEscapingCase{
+		{"urlize escapes text", "{{ d|urlize }}", "<script>alert(1)</script> www.example.com", "&lt;script&gt;alert(1)&lt;/script&gt; " + link},
+		{"urlizetrunc escapes text", "{{ d|urlizetrunc:10 }}", "<img src=x onerror=alert(1)>", "&lt;img src=x onerror=alert(1)&gt;"},
+		{"email next to escaped text", "{{ d|urlize }}", "<b>mail demo@example.com", `&lt;b&gt;mail <a href="mailto:demo@example.com">demo@example.com</a>`},
+		{"safe input is kept", "{{ d|safe|urlize }}", "<b>hi</b> www.example.com", "<b>hi</b> " + link},
+		{"autoescape off", "{% autoescape off %}{{ d|urlize }}{% endautoescape %}", "<b>hi</b> www.example.com", "<b>hi</b> " + link},
+		{"email inside URL is not linked again", "{{ d|urlize }}", "http://user@example.com/x", `<a href="http://user@example.com/x" rel="nofollow">http://user@example.com/x</a>`},
+	})
+}
