@@ -73,6 +73,7 @@ type tagForLoopInformation struct {
 	First       bool
 	Last        bool
 	Parentloop  *tagForLoopInformation
+	loopID      uint64
 }
 
 // Execute iterates over the object and renders the body for each item.
@@ -88,9 +89,12 @@ func (node *tagForNode) Execute(ctx *ExecutionContext, writer TemplateWriter) (f
 	forCtx := acquireChildExecutionContext(ctx)
 	defer releaseChildExecutionContext(forCtx)
 
-	// Reuse loop struct on child context
+	// Reuse loop struct on child context with a render-unique loopID so
+	// nested stateful tags like {% ifchanged %} reset on each inner loop.
+	ctx.render.nextLoopID++
 	forCtx.forLoop = tagForLoopInformation{
-		First: true,
+		First:  true,
+		loopID: ctx.render.nextLoopID,
 	}
 	loopInfo := &forCtx.forLoop
 

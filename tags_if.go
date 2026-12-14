@@ -91,6 +91,7 @@ func tagIfParser(doc *Parser, start *Token, arguments *Parser) (INodeTag, error)
 	}
 
 	// Check the rest
+	seenElse := false
 	for {
 		wrapper, tagArgs, err := doc.WrapUntilTag("elif", "else", "endif")
 		if err != nil {
@@ -98,7 +99,11 @@ func tagIfParser(doc *Parser, start *Token, arguments *Parser) (INodeTag, error)
 		}
 		ifNode.wrappers = append(ifNode.wrappers, wrapper)
 
-		if wrapper.Endtag == "elif" {
+		switch wrapper.Endtag {
+		case "elif":
+			if seenElse {
+				return nil, tagArgs.Error("Unexpected 'elif' tag after 'else'.", nil)
+			}
 			// elif can take a condition
 			condition, err = tagArgs.ParseExpression()
 			if err != nil {
@@ -109,19 +114,21 @@ func tagIfParser(doc *Parser, start *Token, arguments *Parser) (INodeTag, error)
 			if tagArgs.Remaining() > 0 {
 				return nil, tagArgs.Error("Elif-condition is malformed.", nil)
 			}
-		} else {
+		case "else":
+			if seenElse {
+				return nil, tagArgs.Error("Duplicate 'else' tag in 'if' block.", nil)
+			}
+			seenElse = true
 			if tagArgs.Count() > 0 {
-				// else/endif can't take any conditions
 				return nil, tagArgs.Error("Arguments not allowed here.", nil)
 			}
-		}
-
-		if wrapper.Endtag == "endif" {
-			break
+		case "endif":
+			if tagArgs.Count() > 0 {
+				return nil, tagArgs.Error("Arguments not allowed here.", nil)
+			}
+			return ifNode, nil
 		}
 	}
-
-	return ifNode, nil
 }
 
 func init() {

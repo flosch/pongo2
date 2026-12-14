@@ -3,6 +3,7 @@ package pongo2
 import (
 	"fmt"
 	"math/rand"
+	"strconv"
 	"strings"
 )
 
@@ -63,8 +64,11 @@ type tagLoremNode struct {
 }
 
 // writeLoremItems writes items from the source slice with separator, prefix, and suffix.
-func writeLoremItems(writer TemplateWriter, count int, source []string, sep, prefix, suffix string, random bool) error {
+func writeLoremItems(ctx *ExecutionContext, writer TemplateWriter, count int, source []string, sep, prefix, suffix string, random bool) error {
 	for i := range count {
+		if err := ctx.countSteps(1); err != nil {
+			return err
+		}
 		if i > 0 {
 			if _, err := writer.WriteString(sep); err != nil {
 				return err
@@ -103,12 +107,12 @@ func (node *tagLoremNode) Execute(ctx *ExecutionContext, writer TemplateWriter) 
 	switch node.method {
 	case "b":
 		// Django: "\n\n".join(paras)
-		return writeLoremItems(writer, node.count, tagLoremParagraphs, "\n\n", "", "", node.random)
+		return writeLoremItems(ctx, writer, node.count, tagLoremParagraphs, "\n\n", "", "", node.random)
 	case "w":
-		return writeLoremItems(writer, node.count, tagLoremWords, " ", "", "", node.random)
+		return writeLoremItems(ctx, writer, node.count, tagLoremWords, " ", "", "", node.random)
 	case "p":
 		// Django: "\n\n".join("<p>%s</p>" % p for p in paras)
-		return writeLoremItems(writer, node.count, tagLoremParagraphs, "\n\n", "<p>", "</p>", node.random)
+		return writeLoremItems(ctx, writer, node.count, tagLoremParagraphs, "\n\n", "<p>", "</p>", node.random)
 	default:
 		return ctx.OrigError(fmt.Errorf("unsupported method: %s", node.method), nil)
 	}
@@ -124,15 +128,22 @@ func tagLoremParser(doc *Parser, start *Token, arguments *Parser) (INodeTag, err
 	}
 
 	if countToken := arguments.MatchType(TokenNumber); countToken != nil {
-		loremNode.count = AsValue(countToken.Val).Integer()
+		n, err := strconv.Atoi(countToken.Val)
+		if err != nil {
+			// Preserve overflow above maxLoremCount so Execute reports the limit error.
+			loremNode.count = maxLoremCount + 1
+		} else {
+			loremNode.count = n
+		}
 	}
 
-	if methodToken := arguments.MatchType(TokenIdentifier); methodToken != nil {
-		if methodToken.Val != "w" && methodToken.Val != "p" && methodToken.Val != "b" {
-			return nil, arguments.Error("lorem-method must be either 'w', 'p' or 'b'.", nil)
+	if arguments.Peek(TokenIdentifier, "random") == nil {
+		if methodToken := arguments.MatchType(TokenIdentifier); methodToken != nil {
+			if methodToken.Val != "w" && methodToken.Val != "p" && methodToken.Val != "b" {
+				return nil, arguments.Error("lorem-method must be either 'w', 'p' or 'b'.", nil)
+			}
+			loremNode.method = methodToken.Val
 		}
-
-		loremNode.method = methodToken.Val
 	}
 
 	if arguments.MatchOne(TokenIdentifier, "random") != nil {

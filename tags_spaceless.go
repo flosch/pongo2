@@ -2,7 +2,6 @@ package pongo2
 
 import (
 	"bytes"
-	"regexp"
 	"strings"
 )
 
@@ -46,13 +45,64 @@ type tagSpacelessNode struct {
 	wrapper *NodeWrapper
 }
 
-// tagSpacelessRegexp matches whitespace between HTML tags. It captures
-// an HTML tag, followed by whitespace, followed by another HTML tag.
-// The replacement removes the whitespace, joining the tags directly.
-var tagSpacelessRegexp = regexp.MustCompile(`(?U:(<.*>))([\t\n\v\f\r ]+)(?U:(<.*>))`)
+// isHTMLWhitespace reports whether b is ASCII whitespace stripped between HTML tags.
+func isHTMLWhitespace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\v' || b == '\f'
+}
+
+// stripSpacesBetweenTags removes whitespace between HTML tags in a single pass,
+// handling multiline tags and '>' inside quoted attribute values.
+func stripSpacesBetweenTags(s string) string {
+	s = strings.TrimSpace(s)
+	var out strings.Builder
+	out.Grow(len(s))
+
+	for i := 0; i < len(s); {
+		if s[i] != '<' {
+			out.WriteByte(s[i])
+			i++
+			continue
+		}
+		// Scan HTML tag respecting quoted attribute values.
+		end := -1
+		var quote byte
+		for j := i + 1; j < len(s); j++ {
+			c := s[j]
+			if quote != 0 {
+				if c == quote {
+					quote = 0
+				}
+				continue
+			}
+			if c == '"' || c == '\'' {
+				quote = c
+				continue
+			}
+			if c == '>' {
+				end = j
+				break
+			}
+		}
+		if end < 0 {
+			out.WriteString(s[i:])
+			break
+		}
+		out.WriteString(s[i : end+1])
+		i = end + 1
+
+		// Skip whitespace between this closing '>' and the next '<'.
+		ws := i
+		for ws < len(s) && isHTMLWhitespace(s[ws]) {
+			ws++
+		}
+		if ws > i && ws < len(s) && s[ws] == '<' {
+			i = ws
+		}
+	}
+	return out.String()
+}
 
 // Execute renders the block content and removes whitespace between HTML tags.
-// The removal is applied recursively until no more whitespace can be removed.
 func (node *tagSpacelessNode) Execute(ctx *ExecutionContext, writer TemplateWriter) error {
 	b := bytes.NewBuffer(make([]byte, 0, 1024)) // 1 KiB
 
@@ -61,17 +111,7 @@ func (node *tagSpacelessNode) Execute(ctx *ExecutionContext, writer TemplateWrit
 		return err
 	}
 
-	// Django strips leading/trailing whitespace from the block before
-	// removing whitespace between tags.
-	s := strings.TrimSpace(b.String())
-
-	// Repeat this recursively
-	changed := true
-	for changed {
-		s2 := tagSpacelessRegexp.ReplaceAllString(s, "$1$3")
-		changed = s != s2
-		s = s2
-	}
+	s := stripSpacesBetweenTags(b.String())
 
 	// Its bytes were counted when the body was rendered into b.
 	_, err = uncountedWriter(writer).WriteString(s)
@@ -83,9 +123,12 @@ func (node *tagSpacelessNode) Execute(ctx *ExecutionContext, writer TemplateWrit
 func tagSpacelessParser(doc *Parser, start *Token, arguments *Parser) (INodeTag, error) {
 	spacelessNode := &tagSpacelessNode{}
 
-	wrapper, _, err := doc.WrapUntilTag("endspaceless")
+	wrapper, endargs, err := doc.WrapUntilTag("endspaceless")
 	if err != nil {
 		return nil, err
+	}
+	if endargs.Count() > 0 {
+		return nil, endargs.Error("Arguments not allowed here.", nil)
 	}
 	spacelessNode.wrapper = wrapper
 

@@ -59,13 +59,15 @@ func (cv *tagCycleValue) String() string {
 	return cv.value.String()
 }
 
-// cycleIdx returns the current cycle index for this node from the execution
-// context and advances it. Each template execution gets its own independent
-// cycle state via ctx.tagState.
+// cycleIdx returns the current cycle index for this node from the shared render
+// state and advances it, so advancing a named cycle across {% include %} shares
+// the same counter.
 func (node *tagCycleNode) cycleIdx(ctx *ExecutionContext) int {
-	sm := ctx.stateMap()
-	idx, _ := sm[node].(int)
-	sm[node] = idx + 1
+	if ctx.render.cycleState == nil {
+		ctx.render.cycleState = make(map[*tagCycleNode]int)
+	}
+	idx := ctx.render.cycleState[node]
+	ctx.render.cycleState[node] = idx + 1
 	return idx
 }
 
@@ -73,6 +75,32 @@ func (node *tagCycleNode) cycleIdx(ctx *ExecutionContext) int {
 // stored with "as", it updates the stored value and optionally outputs it
 // (unless "silent" was specified).
 func (node *tagCycleNode) Execute(ctx *ExecutionContext, writer TemplateWriter) error {
+	// {% cycle cycleitem %} — advance the referenced cycle node only when called
+	// with a single argument and neither "as" nor "silent".
+	if len(node.args) == 1 && node.asName == "" && !node.silent {
+		val, err := node.args[0].Evaluate(ctx)
+		if err != nil {
+			return err
+		}
+		if t, ok := val.Interface().(*tagCycleValue); ok {
+			refIdx := t.node.cycleIdx(ctx)
+			item := t.node.args[refIdx%len(t.node.args)]
+
+			nextVal, err := item.Evaluate(ctx)
+			if err != nil {
+				return err
+			}
+
+			t.value = nextVal
+
+			if !t.node.silent {
+				return writeCycleValue(ctx, writer, t.value)
+			}
+			return nil
+		}
+		return writeCycleValue(ctx, writer, val)
+	}
+
 	idx := node.cycleIdx(ctx)
 	item := node.args[idx%len(node.args)]
 
@@ -81,35 +109,23 @@ func (node *tagCycleNode) Execute(ctx *ExecutionContext, writer TemplateWriter) 
 		return err
 	}
 
-	if t, ok := val.Interface().(*tagCycleValue); ok {
-		// {% cycle cycleitem %} — advance the referenced cycle node
-		refIdx := t.node.cycleIdx(ctx)
-		item := t.node.args[refIdx%len(t.node.args)]
+	// Regular call: if the evaluated expression resolved to a self-referencing
+	// *tagCycleValue (e.g. {% cycle x 'b' as x %}), unwrap its underlying value
+	// so the cycle value does not chain back to itself.
+	if cv, ok := val.Interface().(*tagCycleValue); ok && cv != nil {
+		val = cv.value
+	}
 
-		val, err := item.Evaluate(ctx)
-		if err != nil {
-			return err
-		}
+	cycleValue := &tagCycleValue{
+		node:  node,
+		value: val,
+	}
 
-		t.value = val
-
-		if !t.node.silent {
-			return writeCycleValue(ctx, writer, t.value)
-		}
-	} else {
-		// Regular call
-
-		cycleValue := &tagCycleValue{
-			node:  node,
-			value: val,
-		}
-
-		if node.asName != "" {
-			ctx.Private[node.asName] = cycleValue
-		}
-		if !node.silent {
-			return writeCycleValue(ctx, writer, cycleValue.value)
-		}
+	if node.asName != "" {
+		ctx.Private[node.asName] = cycleValue
+	}
+	if !node.silent {
+		return writeCycleValue(ctx, writer, cycleValue.value)
 	}
 
 	return nil

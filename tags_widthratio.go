@@ -68,11 +68,12 @@ func (node *tagWidthratioNode) Execute(ctx *ExecutionContext, writer TemplateWri
 
 	var value int
 	maxFloat := maxValue.Float()
-	if maxFloat == 0 {
+	if maxFloat == 0 || math.IsNaN(maxFloat) || math.IsInf(maxFloat, 0) {
 		value = 0
 	} else {
-		// Use banker's rounding (round half to even) to match Python's round()
-		value = int(math.RoundToEven(current.Float() / maxFloat * width.Float()))
+		// Use banker's rounding (round half to even) to match Python's round().
+		// Guard against NaN/Inf/overflow so results are deterministic across architectures.
+		value = floatToInt(math.RoundToEven(current.Float() / maxFloat * width.Float()))
 	}
 
 	if node.ctxName == "" {

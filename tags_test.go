@@ -1104,3 +1104,199 @@ func TestMacroBlockIncludeAutoescape(t *testing.T) {
 		}
 	})
 }
+
+func TestTagIfAndIncludeFixes(t *testing.T) {
+	t.Run("if rejects elif and duplicate else after else", func(t *testing.T) {
+		bad := []string{
+			`{% if false %}A{% else %}B{% elif false %}C{% endif %}`,
+			`{% if false %}A{% else %}B{% elif true %}C{% endif %}`,
+			`{% if false %}A{% else %}B{% else %}C{% endif %}`,
+		}
+		for _, src := range bad {
+			if _, err := FromString(src); err == nil {
+				t.Errorf("FromString(%q): expected parse error, got nil", src)
+			}
+		}
+	})
+
+	t.Run("include dynamic expression starting with string, if_exists nested error, macro clash, and validation", func(t *testing.T) {
+		fs := fstest.MapFS{
+			"partials/card.html": {Data: []byte("CARD")},
+			"existing.html":      {Data: []byte(`{% extends "missing_base.html" %}`)},
+			"lib.html":           {Data: []byte(`{% macro m() export %}X{% endmacro %}hello`)},
+			"main_import.html":   {Data: []byte(`{% import "lib.html" m %}{% include "lib.html" %}`)},
+			"ok.html":            {Data: []byte(`ok`)},
+		}
+		set := NewSet("inc-fixes", NewFSLoader(fs))
+
+		tpl, err := set.FromString(`{% include "partials/"|add:name|add:".html" %}`)
+		if err != nil {
+			t.Fatalf("dynamic string-prefix include parse: %v", err)
+		}
+		if out, err := tpl.Execute(Context{"name": "card"}); err != nil || out != "CARD" {
+			t.Errorf("dynamic include: got %q, %v; want %q", out, err, "CARD")
+		}
+
+		// if_exists must not swallow missing extends inside an existing template
+		if _, err := set.FromString(`{% include "existing.html" if_exists %}`); err == nil {
+			t.Error("static include if_exists swallowed nested missing extends error")
+		}
+		tplLazy, err := set.FromString(`{% include target if_exists %}`)
+		if err != nil {
+			t.Fatalf("lazy include parse: %v", err)
+		}
+		if _, err := tplLazy.Execute(Context{"target": "existing.html"}); err == nil {
+			t.Error("lazy include if_exists swallowed nested missing extends error")
+		}
+
+		// import + include same template with exported macro must not clash
+		tplImp, err := set.FromFile("main_import.html")
+		if err != nil {
+			t.Fatalf("FromFile main_import: %v", err)
+		}
+		if out, err := tplImp.Execute(nil); err != nil || out != "hello" {
+			t.Errorf("import+include: got %q, %v; want %q", out, err, "hello")
+		}
+
+		// parser validation: missing if_exists still validates trailing args, dangling with, duplicate only
+		for _, src := range []string{
+			`{% include "missing.html" if_exists with x=1 $$$ %}`,
+			`{% include "ok.html" with %}`,
+			`{% include "ok.html" with x=1 only only %}`, //nolint:dupword // intentionally testing duplicate "only" rejection
+		} {
+			if _, err := set.FromString(src); err == nil {
+				t.Errorf("FromString(%q): expected parse error", src)
+			}
+		}
+	})
+}
+
+func TestTagIfchangedAndCycleFixes(t *testing.T) {
+	t.Run("ifchanged empty first iteration and nested loop reset", func(t *testing.T) {
+		tpl, err := FromString(`{% for item in items %}{% ifchanged %}{{ item }}{% else %}SAME{% endifchanged %}{% endfor %}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out, err := tpl.Execute(Context{"items": []string{"", "", "a"}}); err != nil || out != "SAMEa" {
+			t.Errorf("empty first iter: got %q, %v; want %q", out, err, "SAMEa")
+		}
+
+		tpl2, err := FromString(`{% for g in groups %}[{% for x in g %}{% ifchanged x %}{{ x }}{% endifchanged %}{% endfor %}]{% endfor %}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out, err := tpl2.Execute(Context{"groups": [][]string{{"a", "b"}, {"b", "c"}}}); err != nil || out != "[ab][bc]" {
+			t.Errorf("nested loop reset: got %q, %v; want %q", out, err, "[ab][bc]")
+		}
+	})
+
+	t.Run("cycle multi-arg, as/silent, self-named, and across include", func(t *testing.T) {
+		cases := []struct {
+			tpl, want string
+			ctx       Context
+		}{
+			{`{% cycle 'a' 'b' as c silent %}{% cycle c 'x' %}`, "a", nil},
+			{`{% cycle 'a' 'b' as c %}{% cycle c as d silent %}[{{ d }}]`, "a[a]", nil},
+			{`{% for i in [1, 2, 3, 4, 5] %}{% cycle x 'b' 'c' as x %}{% endfor %}`, "abccb", Context{"x": "a"}},
+		}
+		for _, tc := range cases {
+			tpl, err := FromString(tc.tpl)
+			if err != nil {
+				t.Fatalf("parse %q: %v", tc.tpl, err)
+			}
+			if out, err := tpl.Execute(tc.ctx); err != nil || out != tc.want {
+				t.Errorf("cycle %q: got %q, %v; want %q", tc.tpl, out, err, tc.want)
+			}
+		}
+
+		fs := fstest.MapFS{
+			"main.html": {Data: []byte(`{% cycle 'a' 'b' as c %}{% include "sub.html" %}{% cycle c %}`)},
+			"sub.html":  {Data: []byte(`{% cycle c %}`)},
+		}
+		tplInc, err := NewSet("cycle-inc", NewFSLoader(fs)).FromFile("main.html")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out, err := tplInc.Execute(nil); err != nil || out != "aba" {
+			t.Errorf("cycle across include: got %q, %v; want %q", out, err, "aba")
+		}
+	})
+}
+
+func TestTagWidthratioLoremSpacelessFixes(t *testing.T) {
+	t.Run("widthratio guards NaN and Inf", func(t *testing.T) {
+		for _, tplSrc := range []string{
+			`{% widthratio "NaN" 100 100 %}`,
+			`{% widthratio "Inf" 100 100 %}`,
+			`{% widthratio 100 "NaN" 100 %}`,
+		} {
+			tpl, err := FromString(tplSrc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := tpl.Execute(nil)
+			if err != nil || out != "0" {
+				t.Errorf("%q: got %q, %v; want %q", tplSrc, out, err, "0")
+			}
+		}
+	})
+
+	t.Run("lorem random syntax, count overflow, and MaxSteps enforcement", func(t *testing.T) {
+		for _, src := range []string{`{% lorem random %}`, `{% lorem 3 random %}`} {
+			tpl, err := FromString(src)
+			if err != nil {
+				t.Fatalf("parse %q: %v", src, err)
+			}
+			if out, err := tpl.Execute(nil); err != nil || out == "" {
+				t.Errorf("%q: got %q, %v", src, out, err)
+			}
+		}
+
+		tplBig, err := FromString(`{% lorem ` + strings.Repeat("9", 310) + ` %}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tplBig.Execute(nil); err == nil {
+			t.Error("expected max count error for overflowing lorem count")
+		}
+
+		set := NewSet("lorem-steps", &DummyLoader{})
+		if err := set.SetLimits(Limits{MaxSteps: 10}); err != nil {
+			t.Fatal(err)
+		}
+		tplSteps, err := set.FromString(`{% lorem 1000 w %}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tplSteps.Execute(nil); err == nil || !strings.Contains(err.Error(), "render limit exceeded") {
+			t.Errorf("lorem MaxSteps: got %v, want render limit exceeded", err)
+		}
+	})
+
+	t.Run("spaceless multiline and quoted gt, plus endtag arg validation", func(t *testing.T) {
+		tpl1, err := FromString("{% spaceless %}<div\n class=\"a\">  <span>hi</span></div>{% endspaceless %}")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out, err := tpl1.Execute(nil); err != nil || out != "<div\n class=\"a\"><span>hi</span></div>" {
+			t.Errorf("multiline spaceless: got %q, %v", out, err)
+		}
+
+		tpl2, err := FromString(`{% spaceless %}<div title="a>b">  <span>hi</span></div>{% endspaceless %}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out, err := tpl2.Execute(nil); err != nil || out != `<div title="a>b"><span>hi</span></div>` {
+			t.Errorf("quoted gt spaceless: got %q, %v", out, err)
+		}
+
+		for _, bad := range []string{
+			`{% spaceless %}x{% endspaceless garbage %}`,
+			`{% autoescape on %}x{% endautoescape garbage %}`,
+		} {
+			if _, err := FromString(bad); err == nil {
+				t.Errorf("FromString(%q): expected parse error for endtag args", bad)
+			}
+		}
+	})
+}

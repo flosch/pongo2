@@ -6,8 +6,14 @@ import (
 
 // ifchangedState holds the per-execution mutable state for an {% ifchanged %} tag.
 type ifchangedState struct {
-	lastValues  []*Value
-	lastContent []byte
+	lastValues     []*Value
+	lastContent    []byte
+	hasLastContent bool
+}
+
+type ifchangedStateKey struct {
+	node   *tagIfchangedNode
+	loopID uint64
 }
 
 // tagIfchangedNode represents the {% ifchanged %} tag.
@@ -59,12 +65,17 @@ type tagIfchangedNode struct {
 // creating it on first access. Each template execution gets its own
 // independent state via ctx.tagState.
 func (node *tagIfchangedNode) getState(ctx *ExecutionContext) *ifchangedState {
+	var loopID uint64
+	if fl, ok := ctx.Private["forloop"].(*tagForLoopInformation); ok && fl != nil {
+		loopID = fl.loopID
+	}
+	key := ifchangedStateKey{node: node, loopID: loopID}
 	sm := ctx.stateMap()
-	if s, ok := sm[node].(*ifchangedState); ok {
+	if s, ok := sm[key].(*ifchangedState); ok {
 		return s
 	}
 	s := &ifchangedState{}
-	sm[node] = s
+	sm[key] = s
 	return s
 }
 
@@ -86,9 +97,10 @@ func (node *tagIfchangedNode) Execute(ctx *ExecutionContext, writer TemplateWrit
 
 		bufBytes := buf.Bytes()
 
-		changed := !bytes.Equal(state.lastContent, bufBytes)
+		changed := !state.hasLastContent || !bytes.Equal(state.lastContent, bufBytes)
 		if changed {
-			state.lastContent = bufBytes
+			state.hasLastContent = true
+			state.lastContent = append(state.lastContent[:0], bufBytes...)
 		}
 
 		if changed {

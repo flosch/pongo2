@@ -51,6 +51,46 @@ type tagIncludeNode struct {
 	ifExists          bool
 }
 
+// buildIncludeContext constructs the context passed to includedTpl.
+// When !only, parent Public and Private variables are copied, excluding parent
+// macros whose names match exported macros of includedTpl (so self-includes and
+// import+include of the same library do not trigger spurious macro clashes).
+func (node *tagIncludeNode) buildIncludeContext(ctx *ExecutionContext, includedTpl *Template) (Context, error) {
+	capHint := len(node.withPairs)
+	if !node.only {
+		capHint += len(ctx.Public) + len(ctx.Private)
+	}
+	includeCtx := make(Context, capHint)
+
+	if !node.only {
+		includeCtx.Update(ctx.Public)
+		for k, v := range ctx.Private {
+			if _, isMacro := v.(macroFunc); isMacro && hasExportedMacro(includedTpl, k) {
+				continue
+			}
+			includeCtx[k] = v
+		}
+	}
+
+	for key, value := range node.withPairs {
+		val, err := value.Evaluate(ctx)
+		if err != nil {
+			return nil, err
+		}
+		includeCtx[key] = val
+	}
+	return includeCtx, nil
+}
+
+func hasExportedMacro(tpl *Template, name string) bool {
+	for cur := tpl; cur != nil; cur = cur.parent {
+		if _, ok := cur.exportedMacros[name]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 // Execute renders the included template with the appropriate context.
 // For lazy includes, the filename is evaluated at runtime; otherwise
 // the pre-parsed template is executed directly.
@@ -61,63 +101,40 @@ func (node *tagIncludeNode) Execute(ctx *ExecutionContext, writer TemplateWriter
 		return ctx.Error(fmt.Sprintf("maximum include depth reached (max is %v)", maxRenderDepth), nil)
 	}
 
-	// Building the context for the template
-	capHint := len(node.withPairs)
-	if !node.only {
-		capHint += len(ctx.Public) + len(ctx.Private)
-	}
-	includeCtx := make(Context, capHint)
-
-	// Fill the context with all data from the parent
-	if !node.only {
-		includeCtx.Update(ctx.Public)
-		includeCtx.Update(ctx.Private)
-	}
-
-	// Put all custom with-pairs into the context
-	for key, value := range node.withPairs {
-		val, err := value.Evaluate(ctx)
-		if err != nil {
-			return err
-		}
-		includeCtx[key] = val
-	}
-
-	// Execute the template
+	includedTpl := node.tpl
 	if node.lazy {
-		// Evaluate the filename
 		filename, err := node.filenameEvaluator.Evaluate(ctx)
 		if err != nil {
 			return err
 		}
 
-		if filename.String() == "" {
+		name := filename.String()
+		if name == "" {
 			return ctx.Error("Filename for 'include'-tag evaluated to an empty string.", nil)
 		}
 
-		// Resolve like a static include: relative to the template containing the
-		// tag, not to the template being rendered (e.g. a base template rendering
-		// a block of node.base, or a template calling a macro imported from it).
-		includedTpl, err2 := ctx.template.set.fromFileRelative(node.base, filename.String())
-		if err2 != nil {
-			// if this is ReadFile error, and "if_exists" flag is enabled
-			if e, ok := err2.(*Error); ok && node.ifExists && e.Sender == "fromfile" {
+		// Open first so if_exists only suppresses a missing target file and never
+		// swallows nested missing extends/include errors inside an existing template.
+		set := ctx.template.set
+		resolvedName, fd, openErr := set.openTemplateFile(node.base, name)
+		if openErr != nil {
+			if node.ifExists {
 				return nil
 			}
-			return err2
+			return openErr
 		}
-		err2 = includedTpl.executeNested(ctx, includeCtx, writer)
-		if err2 != nil {
-			return err2
+		var parseErr error
+		includedTpl, parseErr = set.parseTemplateFile(set.errorFilename(node.base, name), resolvedName, fd, nil)
+		if parseErr != nil {
+			return parseErr
 		}
-		return nil
 	}
-	// Template is already parsed with static filename
-	err := node.tpl.executeNested(ctx, includeCtx, writer)
+
+	includeCtx, err := node.buildIncludeContext(ctx, includedTpl)
 	if err != nil {
 		return err
 	}
-	return nil
+	return includedTpl.executeNested(ctx, includeCtx, writer)
 }
 
 // tagIncludeEmptyNode is a placeholder node returned when a static include
@@ -161,18 +178,29 @@ func (node *tagIncludeNode) parseStatic(doc *Parser, filenameToken *Token) (bool
 		return true, nil
 	}
 
-	// Parse the included template
+	// Parse the included template. openTemplateFile already handled missing
+	// target files for if_exists, so errors here (such as nested missing
+	// extends/include/import) must always be reported.
 	errorFilename := set.errorFilename(doc.template, filenameToken.Val)
 	includedTpl, err := set.parseTemplateFile(errorFilename, includedFilename, fd, doc.template)
 	if err != nil {
-		// if this is ReadFile error, and "if_exists" token presents we should create and empty node
-		if e, ok := err.(*Error); ok && e.Sender == "fromfile" && node.ifExists {
-			return false, nil
-		}
 		return false, updateErrorToken(err, doc.template, filenameToken)
 	}
 	node.tpl = includedTpl
 	return true, nil
+}
+
+// isStaticIncludeFilename reports whether the next tokens form a standalone
+// static string filename rather than a string-leading expression (e.g. "a"|add:b).
+func isStaticIncludeFilename(arguments *Parser) bool {
+	if arguments.PeekTypeN(0, TokenString) == nil {
+		return false
+	}
+	next := arguments.PeekTypeN(1, TokenIdentifier)
+	if arguments.Get(arguments.idx+1) == nil {
+		return true
+	}
+	return next != nil && (next.Val == "if_exists" || next.Val == "with" || next.Val == "only")
 }
 
 // tagIncludeParser parses the {% include %} tag. It supports static or dynamic
@@ -183,18 +211,18 @@ func tagIncludeParser(doc *Parser, start *Token, arguments *Parser) (INodeTag, e
 		withPairs: make(map[string]IEvaluator),
 	}
 
-	if filenameToken := arguments.MatchType(TokenString); filenameToken != nil {
+	found := true
+	if isStaticIncludeFilename(arguments) {
+		filenameToken := arguments.MatchType(TokenString)
 		// prepared, static template
 		includeNode.ifExists = arguments.Match(TokenIdentifier, "if_exists") != nil // "if_exists" flag
-		found, err := includeNode.parseStatic(doc, filenameToken)
+		var err error
+		found, err = includeNode.parseStatic(doc, filenameToken)
 		if err != nil {
 			return nil, err
 		}
-		if !found {
-			return &tagIncludeEmptyNode{}, nil
-		}
 	} else {
-		// No String, then the user wants to use lazy-evaluation (slower, but possible)
+		// Dynamic filename expression (lazy evaluation)
 		filenameEvaluator, err := arguments.ParseExpression()
 		if err != nil {
 			return nil, updateErrorToken(err, doc.template, start)
@@ -204,10 +232,19 @@ func tagIncludeParser(doc *Parser, start *Token, arguments *Parser) (INodeTag, e
 		includeNode.ifExists = arguments.Match(TokenIdentifier, "if_exists") != nil // "if_exists" flag
 	}
 
-	// After having parsed the filename we're gonna parse the with+only options
+	// Always validate with+only options (even when static if_exists target was missing).
 	if arguments.Match(TokenIdentifier, "with") != nil {
+		if arguments.Remaining() == 0 {
+			return nil, arguments.Error("Expected at least one key=value pair after 'with'.", nil)
+		}
 		for arguments.Remaining() > 0 {
-			// We have at least one key=expr pair (because of starting "with")
+			if arguments.Match(TokenIdentifier, "only") != nil {
+				if len(includeNode.withPairs) == 0 {
+					return nil, arguments.Error("Expected at least one key=value pair after 'with'.", nil)
+				}
+				includeNode.only = true
+				break
+			}
 			keyToken := arguments.MatchType(TokenIdentifier)
 			if keyToken == nil {
 				return nil, arguments.Error("Expected an identifier", nil)
@@ -221,22 +258,20 @@ func tagIncludeParser(doc *Parser, start *Token, arguments *Parser) (INodeTag, e
 			}
 
 			includeNode.withPairs[keyToken.Val] = valueExpr
-
-			// Only?
-			if arguments.Match(TokenIdentifier, "only") != nil {
-				includeNode.only = true
-				break // stop parsing arguments because it's the last option
-			}
 		}
 	}
 
 	// Support "only" without "with" (Django allows {% include "file" only %})
-	if arguments.Match(TokenIdentifier, "only") != nil {
+	if !includeNode.only && arguments.Match(TokenIdentifier, "only") != nil {
 		includeNode.only = true
 	}
 
 	if arguments.Remaining() > 0 {
 		return nil, arguments.Error("Malformed 'include'-tag arguments.", nil)
+	}
+
+	if !found {
+		return &tagIncludeEmptyNode{}, nil
 	}
 
 	return includeNode, nil
