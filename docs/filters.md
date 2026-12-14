@@ -339,7 +339,7 @@ Converts value to integer.
 
 ### stringformat
 
-Formats the value using Go's fmt.Sprintf.
+Formats the value using Go's fmt.Sprintf. Booleans, numbers and strings are formatted directly. Other values (structs, maps, slices, ...) are formatted as their string representation (e.g. their `String()` method), so verbs such as `%+v` cannot reveal unexported struct fields.
 
 ```django
 {{ 3.14159|stringformat:"%.2f" }}  {# 3.14 #}

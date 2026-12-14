@@ -391,8 +391,7 @@ func (v *Value) Contains(other *Value) bool {
 	baseValue := v.getResolvedValue()
 	switch baseValue.Kind() {
 	case reflect.Struct:
-		fieldValue := baseValue.FieldByName(other.String())
-		return fieldValue.IsValid()
+		return exportedFieldByName(baseValue, other.String()).IsValid()
 	case reflect.Map:
 		// We can't check against invalid types
 		if !other.val.IsValid() {
@@ -455,6 +454,20 @@ func (v *Value) IsStruct() bool {
 	return v.getResolvedValue().Kind() == reflect.Struct
 }
 
+// exportedFieldByName returns the struct field called name, or an invalid value
+// if it is missing, unexported or behind a nil embedded pointer.
+func exportedFieldByName(v reflect.Value, name string) reflect.Value {
+	sf, ok := v.Type().FieldByName(name)
+	if !ok {
+		return reflect.Value{}
+	}
+	f, err := v.FieldByIndexErr(sf.Index)
+	if err != nil || !f.CanInterface() {
+		return reflect.Value{}
+	}
+	return f
+}
+
 // GetItem retrieves a value from a map by key or a field from a struct by name.
 // For maps, it attempts to convert the key to the map's key type.
 // For structs, it uses the key's string representation as the field name.
@@ -494,7 +507,7 @@ func (v *Value) GetItem(key *Value) *Value {
 		return AsValue(nil)
 
 	case reflect.Struct:
-		field := rv.FieldByName(key.String())
+		field := exportedFieldByName(rv, key.String())
 		if field.IsValid() {
 			return &Value{val: field}
 		}

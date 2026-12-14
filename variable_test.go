@@ -714,3 +714,50 @@ func (s stringWithMethods) Upper() stringWithMethods {
 func (s stringWithMethods) Len() int {
 	return len(s)
 }
+
+// hiddenFieldUser has an unexported field that templates must not read.
+type hiddenFieldUser struct {
+	Name   string
+	secret string
+}
+
+// hiddenFieldInner is embedded through a pointer that may be nil.
+type hiddenFieldInner struct{ X string }
+
+// hiddenFieldOuter promotes X through a nil-able embedded pointer.
+type hiddenFieldOuter struct{ *hiddenFieldInner }
+
+// TestUnexportedFieldsAreHidden ensures templates cannot read unexported
+// struct fields by any access path, and that such accesses do not panic.
+func TestUnexportedFieldsAreHidden(t *testing.T) {
+	u := hiddenFieldUser{Name: "alice", secret: "hunter2"}
+	runFilterEscapingCases(t, []filterEscapingCase{
+		{"exported field", "{{ d.Name }}", u, "alice"},
+		{"direct output", "{{ d.secret }}", u, ""},
+		{"slice", "{{ d.secret|slice:':100' }}", u, ""},
+		{"for loop", "{% for c in d.secret %}{{ c }}{% endfor %}", u, ""},
+		{"index", "{{ d.secret.0 }}", u, ""},
+		{"subscript", "{{ d['secret'] }}", u, ""},
+		{"via pointer", "{{ d.secret|slice:':100' }}", &u, ""},
+		{"in operator", "{{ 'secret' in d }}", u, "False"},
+		{"dictsort", "{% for x in d|dictsort:'secret' %}{{ x.Name }}{% endfor %}", []hiddenFieldUser{u}, "alice"},
+		{"nil embedded pointer", "{{ d.X }}", hiddenFieldOuter{}, ""},
+	})
+}
+
+// TestStringformatHidesUnexportedFields ensures stringformat cannot print the
+// unexported fields of a struct through fmt verbs such as %+v or %#v.
+func TestStringformatHidesUnexportedFields(t *testing.T) {
+	u := hiddenFieldUser{Name: "alice", secret: "hunter2"}
+	for _, verb := range []string{"%v", "%+v", "%#v", "%d", "%s"} {
+		for _, d := range []any{u, &u, []hiddenFieldUser{u}, map[string]any{"u": u}} {
+			out, err := filterStringformat(AsValue(d), AsValue(verb))
+			if err != nil {
+				t.Fatalf("stringformat:%q on %T: %v", verb, d, err)
+			}
+			if strings.Contains(out.String(), "hunter2") {
+				t.Errorf("stringformat:%q on %T leaks the unexported field: %q", verb, d, out.String())
+			}
+		}
+	}
+}

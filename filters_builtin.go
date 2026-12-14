@@ -104,6 +104,7 @@ import (
 	"fmt"
 	"math/rand"
 	"net/url"
+	"reflect"
 	"regexp"
 	"sort"
 	"strconv"
@@ -1542,6 +1543,8 @@ func filterUrlizetrunc(in *Value, param *Value) (*Value, error) {
 //
 // Django difference: Django uses Python % formatting (e.g., "%.2f"); pongo2 uses
 // Go fmt verbs (e.g., "%.2f" works the same, but "%s" vs "%s" differ in edge cases).
+// Only booleans, numbers and strings are formatted directly; other values such
+// as structs, maps and slices are formatted as their string representation.
 //
 // Usage:
 //
@@ -1557,7 +1560,25 @@ func filterUrlizetrunc(in *Value, param *Value) (*Value, error) {
 //
 // Output: '"hello"'
 func filterStringformat(in *Value, param *Value) (*Value, error) {
-	return AsValue(fmt.Sprintf(param.String(), in.Interface())), nil
+	return AsValue(fmt.Sprintf(param.String(), stringformatArg(in))), nil
+}
+
+// stringformatArg returns scalars as they are and anything else as its string,
+// so fmt verbs such as %+v cannot print unexported struct fields.
+func stringformatArg(in *Value) any {
+	rv := in.getResolvedValue()
+	switch rv.Kind() {
+	case reflect.Bool, reflect.String,
+		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+		reflect.Float32, reflect.Float64, reflect.Complex64, reflect.Complex128:
+		if rv.CanInterface() {
+			return rv.Interface()
+		}
+	default:
+		// Structs, maps, slices and other kinds are formatted as their string below.
+	}
+	return in.String()
 }
 
 // reStriptags matches HTML/XML tags including those with quoted attributes containing >.
