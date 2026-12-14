@@ -1,5 +1,5 @@
-github.com/BurntSushi/toml v1.6.0 h1:dRaEfpa2VI55EwlIW72hMRHdWouJeRF7TPYhI+AUQjk=
-github.com/BurntSushi/toml v1.6.0/go.mod h1:ukJfTF/6rtPPRCnwkur4qwRxa8vTRFBF0uk2lLoLwho=
+github.com/BurntSushi/toml v1.6.1-0.20260415155305-2e90ced6a6c2 h1:DjmkGDRe2feqOm22rok5Y79pXRQYvZ9YaNnC+FWYx4U=
+github.com/BurntSushi/toml v1.6.1-0.20260415155305-2e90ced6a6c2/go.mod h1:ukJfTF/6rtPPRCnwkur4qwRxa8vTRFBF0uk2lLoLwho=
 github.com/flosch/pongo2/v7 v7.0.0 h1:va8X9NLUbOQDYbpn88cvTxN5f9iIv1t+rtwZ8aKjBbc=
 github.com/flosch/pongo2/v7 v7.0.0/go.mod h1:Xocyxk4qJzjwNe3g/ObS/JzWgtJ1522/vPF2dXc02Eo=
 go.yaml.in/yaml/v3 v3.0.6 h1:zcDfvjXEqTQmpjniUBLc91xYJMB2c4QOFxEF/LCEckM=

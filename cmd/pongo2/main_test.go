@@ -267,6 +267,20 @@ func TestExitStatus(t *testing.T) {
 			wantErr:  "d.toml: toml: line 1",
 		},
 		{
+			name:     "toml inline tables nested too deeply",
+			files:    map[string]string{"t": "", "d.toml": "r = " + strings.Repeat("{a = ", 200) + "1" + strings.Repeat("}", 200)},
+			args:     []string{"t", "d.toml"},
+			wantCode: 1,
+			wantErr:  "d.toml: toml: line 1: too many nested tables",
+		},
+		{
+			name:     "toml dotted key with too many parts",
+			files:    map[string]string{"t": "", "d.toml": "r" + strings.Repeat(".a", 200) + " = 1"},
+			args:     []string{"t", "d.toml"},
+			wantCode: 1,
+			wantErr:  "d.toml: toml: line 1: too many nested tables",
+		},
+		{
 			name:     "broken xml",
 			files:    map[string]string{"t": "", "d.xml": "<a><b></a>"},
 			args:     []string{"t", "d.xml"},
