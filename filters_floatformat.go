@@ -59,7 +59,9 @@ func filterFloatformat(in *Value, param *Value) (*Value, error) {
 	if !ok {
 		return AsValue(""), nil
 	}
-	if !argOK || dec.special || len(dec.digits)+absInt(dec.exp) > maxFloatFormatDigits {
+	if !argOK || dec.special || len(dec.digits) > maxFloatFormatDigits ||
+		dec.exp > maxFloatFormatDigits || dec.exp < -maxFloatFormatDigits ||
+		len(dec.digits)+absInt(dec.exp) > maxFloatFormatDigits {
 		return AsValue(text), nil
 	}
 
@@ -223,7 +225,11 @@ func parsePyDecimal(s string) (pyDecimal, bool) {
 	if d.digits == "" {
 		d.digits = "0"
 	}
-	d.exp = exp - len(fracPart)
+	if exp < math.MinInt+len(fracPart) {
+		d.exp = math.MinInt
+	} else {
+		d.exp = exp - len(fracPart)
+	}
 	return d, true
 }
 
@@ -349,8 +355,12 @@ func groupThousands(s string) string {
 	return b.String()
 }
 
-// absInt returns the absolute value of n.
+// absInt returns the absolute value of n, clamping math.MinInt to math.MaxInt
+// so the result is never negative.
 func absInt(n int) int {
+	if n == math.MinInt {
+		return math.MaxInt
+	}
 	if n < 0 {
 		return -n
 	}

@@ -1729,6 +1729,20 @@ func TestFilterFloatformatExtremeDecimals(t *testing.T) {
 			}
 		})
 	}
+	for _, input := range []string{"0.1e-2147483647", "0.01e-2147483647", "11e2147483647"} {
+		t.Run("extreme-exp/"+input, func(t *testing.T) {
+			result, err := filterFloatformat(AsValue(input), AsValue(2))
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if result.String() != input {
+				t.Errorf("got %q, want unchanged %q", result.String(), input)
+			}
+		})
+	}
+	if got := absInt(math.MinInt); got < 0 {
+		t.Errorf("absInt(math.MinInt) = %d, want non-negative", got)
+	}
 }
 
 // TestFilterFloatformatEdgeCases tests various edge cases
