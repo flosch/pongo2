@@ -102,7 +102,7 @@ set.SetAutoescape(false)  // Disable for this set only
    var data = "{{ user_input|escapejs }}";
    </script>
    ```
-4. **Validate and sanitize** user input before it reaches templates
+4. **Validate and sanitize** user input before it reaches templates (note: `striptags` and `removetags` are convenience HTML-stripping filters, not XSS sanitizers)
 
 ## Sandbox Features
 
@@ -311,13 +311,14 @@ set := pongo2.NewSet("app", pongo2.NewFSLoader(root.FS()))
 For additional restrictions, implement a custom loader on top of `os.Root`:
 
 ```go
-// SecureLoader serves only files inside its root directory that have an allowed extension.
+// SecureLoader serves only regular files inside its root directory that have
+// an allowed extension.
 type SecureLoader struct {
     root       *os.Root
     allowedExt []string
 }
 
-// NewSecureLoader confines all template lookups to baseDir.
+// NewSecureLoader confines all template lookups to baseDir. Call Close when done.
 func NewSecureLoader(baseDir string, allowedExt ...string) (*SecureLoader, error) {
     root, err := os.OpenRoot(baseDir)
     if err != nil {
@@ -326,18 +327,36 @@ func NewSecureLoader(baseDir string, allowedExt ...string) (*SecureLoader, error
     return &SecureLoader{root: root, allowedExt: allowedExt}, nil
 }
 
+// Close releases the underlying os.Root directory handle.
+func (l *SecureLoader) Close() error {
+    return l.root.Close()
+}
+
 // Abs resolves name relative to the including template; it is not a security check.
 func (l *SecureLoader) Abs(base, name string) string {
     return filepath.Join(filepath.Dir(base), name)
 }
 
-// Get opens path inside the root after checking its extension.
+// Get opens path inside the root after checking its extension and rejecting symlinks.
 func (l *SecureLoader) Get(path string) (io.Reader, error) {
     if ext := filepath.Ext(path); !slices.Contains(l.allowedExt, ext) {
         return nil, fmt.Errorf("file extension not allowed: %s", ext)
     }
+    // Reject symlinks so an in-root link like "ok.html -> secrets.json" cannot
+    // bypass the extension check.
+    info, err := l.root.Lstat(path)
+    if err != nil {
+        return nil, err
+    }
+    if !info.Mode().IsRegular() {
+        return nil, fmt.Errorf("not a regular file: %s", path)
+    }
     // os.Root rejects paths that leave the root; pongo2 closes the returned file.
-    return l.root.Open(path)
+    f, err := l.root.Open(path)
+    if err != nil {
+        return nil, err
+    }
+    return f, nil
 }
 ```
 

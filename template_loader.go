@@ -33,7 +33,7 @@ func (l *FSLoader) Abs(base, name string) string {
 	// If base came from another loader (such as an OS absolute path from LocalFilesystemLoader),
 	// it is not a valid fs.FS path; resolve name relative to the root instead.
 	if base != "" && !fs.ValidPath(base) {
-		return path.Clean(strings.TrimPrefix(name, "/"))
+		return path.Clean(strings.TrimLeft(name, "/"))
 	}
 	return path.Join(path.Dir(base), name)
 }

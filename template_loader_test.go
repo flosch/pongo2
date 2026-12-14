@@ -219,6 +219,13 @@ func TestLocalFilesystemLoaderCleanAbsAndFSFallback(t *testing.T) {
 			t.Errorf("got %q, %v; want %q", out, err, "BASE:CHILD")
 		}
 	})
+
+	t.Run("FSLoader.Abs strips multiple leading slashes on OS base fallback", func(t *testing.T) {
+		loader := NewFSLoader(fstest.MapFS{})
+		if got := loader.Abs("/var/templates/page.html", "//base.html"); got != "base.html" {
+			t.Errorf("Abs = %q, want %q", got, "base.html")
+		}
+	})
 }
 
 func TestSSILimitsDepthAndArgValidation(t *testing.T) {
