@@ -9,7 +9,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/flosch/pongo2/v7"
+	"github.com/flosch/pongo2/v8"
 )
 
 // limitedSet returns a template set over fsys with limits applied.

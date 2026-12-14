@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/flosch/pongo2/v7"
+	"github.com/flosch/pongo2/v8"
 )
 
 // TestRangeExtremeBounds checks that range counts its numbers without

@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/flosch/pongo2/v7"
+	"github.com/flosch/pongo2/v8"
 )
 
 type stringerValueType int

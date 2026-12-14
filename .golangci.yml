@@ -33,9 +33,9 @@ linters:
         - generic
         - stdlib
         # The parser builds a polymorphic AST from these interfaces.
-        - ^github\.com/flosch/pongo2/v7\.(INode|INodeTag|IEvaluator|TemplateLoader)$
+        - ^github\.com/flosch/pongo2/v8\.(INode|INodeTag|IEvaluator|TemplateLoader)$
         # Render limits wrap the output writer and unwrap it again.
-        - ^github\.com/flosch/pongo2/v7\.TemplateWriter$
+        - ^github\.com/flosch/pongo2/v8\.TemplateWriter$
     nolintlint:
       require-explanation: true
       require-specific: true
@@ -48,7 +48,7 @@ linters:
     wrapcheck:
       ignore-sig-regexps:
         # Errors from pongo2's own types already carry the template position.
-        - ^func \(github\.com/flosch/pongo2/v7\.
+        - ^func \(github\.com/flosch/pongo2/v8\.
 
 formatters:
   enable:
@@ -59,5 +59,5 @@ formatters:
       sections:
         - standard
         - default
-        - prefix(github.com/flosch/pongo2/v7)
+        - prefix(github.com/flosch/pongo2/v8)
       custom-order: true

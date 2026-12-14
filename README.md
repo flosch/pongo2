@@ -1,6 +1,6 @@
 # [pongo](https://en.wikipedia.org/wiki/Pongo_%28genus%29)2
 
-[![PkgGoDev](https://pkg.go.dev/badge/github.com/flosch/pongo2/v7)](https://pkg.go.dev/github.com/flosch/pongo2/v7)
+[![PkgGoDev](https://pkg.go.dev/badge/github.com/flosch/pongo2/v8)](https://pkg.go.dev/github.com/flosch/pongo2/v8)
 [![Run on Repl.it](https://repl.it/badge/github/flosch/pongo2)](https://repl.it/github/flosch/pongo2)
 
 pongo2 is a Django-syntax like templating-language ([official website](https://pongo2.dev/)).
@@ -8,7 +8,7 @@ pongo2 is a Django-syntax like templating-language ([official website](https://p
 Install/update using `go get` (no 3rd party dependencies required):
 
 ```sh
-go get -u github.com/flosch/pongo2/v7
+go get -u github.com/flosch/pongo2/v8
 ```
 
 Please use the [issue tracker](https://github.com/flosch/pongo2/issues) if you're encountering any problems with pongo2 or if you need help with implementing tags or filters ([create a ticket!](https://github.com/flosch/pongo2/issues/new)).
@@ -79,10 +79,10 @@ Please use the [issue tracker](https://github.com/flosch/pongo2/issues) if you'r
 - Syntax- and feature-set-compatible with [Django templates](https://docs.djangoproject.com/en/stable/topics/templates/)
 - [Advanced C-like expressions](https://github.com/flosch/pongo2/blob/master/template_tests/expressions.tpl).
 - [Complex function calls within expressions](https://github.com/flosch/pongo2/blob/master/template_tests/function_calls_wrapper.tpl).
-- [Easy API to create new filters and tags](https://pkg.go.dev/github.com/flosch/pongo2/v7#RegisterFilter) ([including parsing arguments](https://pkg.go.dev/github.com/flosch/pongo2/v7#Parser))
+- [Easy API to create new filters and tags](https://pkg.go.dev/github.com/flosch/pongo2/v8#RegisterFilter) ([including parsing arguments](https://pkg.go.dev/github.com/flosch/pongo2/v8#Parser))
 - Additional features:
   - Macros including importing macros from other files (see [template_tests/macro.tpl](https://github.com/flosch/pongo2/blob/master/template_tests/macro.tpl))
-  - Restrict the template surface by banning specific tags and/or filters per [`TemplateSet`](https://pkg.go.dev/github.com/flosch/pongo2/v7#TemplateSet) (note: this is **not** a real sandbox — it does not isolate Go execution, restrict filesystem access, or contain malicious templates; it only refuses to compile templates that use the banned names)
+  - Restrict the template surface by banning specific tags and/or filters per [`TemplateSet`](https://pkg.go.dev/github.com/flosch/pongo2/v8#TemplateSet) (note: this is **not** a real sandbox — it does not isolate Go execution, restrict filesystem access, or contain malicious templates; it only refuses to compile templates that use the banned names)
 
 ## Security
 
@@ -181,7 +181,7 @@ fmt.Println(out) // Output: Hello Florian!
 package main
 
 import (
-    "github.com/flosch/pongo2/v7"
+    "github.com/flosch/pongo2/v8"
     "net/http"
 )
 

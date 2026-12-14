@@ -14,7 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/flosch/pongo2/v7"
+	"github.com/flosch/pongo2/v8"
 )
 
 func TestIssue151(t *testing.T) {

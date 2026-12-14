@@ -416,7 +416,7 @@ import (
     "net/http"
     "time"
 
-    "github.com/flosch/pongo2/v7"
+    "github.com/flosch/pongo2/v8"
 )
 
 var templates *pongo2.TemplateSet

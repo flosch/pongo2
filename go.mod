@@ -1,4 +1,4 @@
-module github.com/flosch/pongo2/v7
+module github.com/flosch/pongo2/v8
 
 go 1.27.0
 

@@ -485,7 +485,7 @@ package main
 import (
     "time"
 
-    "github.com/flosch/pongo2/v7"
+    "github.com/flosch/pongo2/v8"
 )
 
 type tagNowNode struct {
@@ -539,7 +539,7 @@ import (
     "bytes"
     "strings"
 
-    "github.com/flosch/pongo2/v7"
+    "github.com/flosch/pongo2/v8"
 )
 
 type tagUppercaseNode struct {
@@ -600,7 +600,7 @@ A tag that repeats content a variable number of times:
 package main
 
 import (
-    "github.com/flosch/pongo2/v7"
+    "github.com/flosch/pongo2/v8"
 )
 
 type tagRepeatNode struct {
@@ -682,7 +682,7 @@ A tag that iterates with access to loop metadata:
 package main
 
 import (
-    "github.com/flosch/pongo2/v7"
+    "github.com/flosch/pongo2/v8"
 )
 
 type eachLoop struct {
@@ -800,7 +800,7 @@ package main
 import (
     "fmt"
 
-    "github.com/flosch/pongo2/v7"
+    "github.com/flosch/pongo2/v8"
 )
 
 type tagWidgetNode struct {
@@ -903,7 +903,7 @@ A tag with multiple conditional branches:
 package main
 
 import (
-    "github.com/flosch/pongo2/v7"
+    "github.com/flosch/pongo2/v8"
 )
 
 type switchCase struct {
@@ -1038,7 +1038,7 @@ import (
     "sync"
     "time"
 
-    "github.com/flosch/pongo2/v7"
+    "github.com/flosch/pongo2/v8"
 )
 
 var (
