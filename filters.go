@@ -91,10 +91,18 @@ type filterCall struct {
 	parameter IEvaluator
 
 	filterFunc     FilterFunction
+	unescapedFunc  FilterFunction
 	valFilter      valFilterFunction
 	strFilter      strFilterFunction
 	isEscape       bool
 	isAutoescaping bool
+}
+
+// unescapedFilters are the variants of builtin filters that escape parts of
+// their output themselves, for use while autoescape is off (like Django's
+// needs_autoescape).
+var unescapedFilters = map[string]FilterFunction{
+	"join": filterJoinUnescaped,
 }
 
 // autoescapingFilters are builtin filters that HTML-escape unsafe input
@@ -119,6 +127,8 @@ func (fc *filterCall) Execute(v *Value, ctx *ExecutionContext) (*Value, error) {
 		if latest, ok := ctx.template.set.getFilter(fc.name); ok {
 			fn = latest
 		}
+	} else if !ctx.Autoescape && fc.unescapedFunc != nil {
+		fn = fc.unescapedFunc
 	}
 
 	// With autoescape off, built-in escaping filters must treat their input as trusted.
@@ -149,7 +159,8 @@ func (fc *filterCall) executeVal(val Value, ctx *ExecutionContext) (Value, error
 		// Only Execute checks the size of the value a filter creates.
 		return fc.executeSlow(val, ctx)
 	}
-	if fc.valFilter != nil && !ctx.template.set.isFilterReplaced(fc.name) {
+	// The fast path is the variant for use while autoescape is on.
+	if fc.valFilter != nil && (ctx.Autoescape || fc.unescapedFunc == nil) && !ctx.template.set.isFilterReplaced(fc.name) {
 		if !ctx.Autoescape && fc.isAutoescaping {
 			val.safe = true
 		}
@@ -237,6 +248,7 @@ func (p *Parser) parseFilter() (*filterCall, error) {
 
 	filter.filterFunc = filterFn
 	if !p.template.set.isFilterReplaced(identToken.Val) {
+		filter.unescapedFunc = unescapedFilters[identToken.Val]
 		filter.valFilter = builtinValFilters[identToken.Val]
 		filter.strFilter = builtinStrFilters[identToken.Val]
 		filter.isEscape = identToken.Val == "escape" || identToken.Val == "e"

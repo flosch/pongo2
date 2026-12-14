@@ -138,13 +138,14 @@ func addValueBytes(size int, v reflect.Value, limit, depth int) int {
 
 // filterOutputEstimates estimates the output size of filters whose output can
 // be a multiple of their input, to reject it before it is allocated.
-var filterOutputEstimates = map[string]func(in, param *Value) int{
+var filterOutputEstimates = map[string]func(in, param *Value, autoescape bool) int{
 	"join": joinOutputBytes,
 	"add":  addOutputBytes,
 }
 
-// joinOutputBytes returns a lower-bound byte estimate for a join output.
-func joinOutputBytes(in, param *Value) int {
+// joinOutputBytes returns a lower-bound byte estimate for a join output, with
+// the separator escaped as join escapes it under autoescape.
+func joinOutputBytes(in, param *Value, autoescape bool) int {
 	if !in.CanSlice() {
 		return 0
 	}
@@ -156,7 +157,11 @@ func joinOutputBytes(in, param *Value) int {
 	if in.IsString() {
 		base = len(in.String())
 	}
-	sep := len(param.String())
+	s := param.String()
+	if autoescape && !param.isMarkedSafe() {
+		s = htmlEscapeReplacer.Replace(s)
+	}
+	sep := len(s)
 	if n == 1 || sep == 0 {
 		return base
 	}
@@ -168,7 +173,7 @@ func joinOutputBytes(in, param *Value) int {
 }
 
 // addOutputBytes estimates the output size of the add filter for strings and slices.
-func addOutputBytes(in, param *Value) int {
+func addOutputBytes(in, param *Value, _ bool) int {
 	if in.IsString() && param.IsString() {
 		a, b := len(in.String()), len(param.String())
 		if a > math.MaxInt-b {
@@ -193,7 +198,7 @@ func (ctx *ExecutionContext) applyFilter(name string, fn FilterFunction, in, par
 		return fn(in, param)
 	}
 	if estimate, ok := filterOutputEstimates[name]; ok {
-		if err := ctx.checkValueBytes(estimate(in, param), token); err != nil {
+		if err := ctx.checkValueBytes(estimate(in, param, ctx.Autoescape), token); err != nil {
 			return nil, err
 		}
 	}

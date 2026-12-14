@@ -288,8 +288,8 @@ func init() {
 	mustRegisterFilter("floatformat", preserveSafety(filterFloatformat))
 	mustRegisterFilter("get_digit", filterGetdigit)
 	mustRegisterFilter("iriencode", preserveSafety(filterIriencode))
-	// Not preserveSafety: Django escapes join's separator under autoescape, which
-	// pongo2 filters can't do, so a safe list must not make the separator safe.
+	// Not preserveSafety: like Django, join escapes its separator and unsafe
+	// items itself and marks its result safe (see unescapedFilters).
 	mustRegisterFilter("join", filterJoin)
 	mustRegisterFilter("last", filterLast)
 	mustRegisterFilter("length", filterLength)
@@ -1380,8 +1380,69 @@ func filterIriencode(in *Value, param *Value) (*Value, error) {
 	return AsValue(b.String()), nil
 }
 
+// filterJoinCore joins the items of in, or the runes of a string, with param,
+// HTML-escaping the separator and every item not marked safe if autoescape is
+// set; it reports false if in cannot be joined.
+func filterJoinCore(in Value, param Value, autoescape bool) (string, bool) {
+	if !in.CanSlice() {
+		return "", false
+	}
+	sep := param.String()
+	if autoescape && !param.isMarkedSafe() {
+		sep = htmlEscapeReplacer.Replace(sep)
+	}
+
+	var b strings.Builder
+	if in.IsString() {
+		s := in.String()
+		// The runes of a string are as safe as the string.
+		escape := autoescape && !in.isMarkedSafe()
+		if sep == "" {
+			// Joining the runes of a string without a separator yields the string.
+			if escape {
+				return htmlEscapeReplacer.Replace(s), true
+			}
+			return s, true
+		}
+		gaps := max(utf8.RuneCountInString(s)-1, 0)
+		if gaps <= (math.MaxInt-len(s))/len(sep) {
+			grow := len(s) + gaps*len(sep)
+			if grow <= 1<<20 {
+				b.Grow(grow)
+			}
+		}
+		for i, r := range s {
+			if i > 0 {
+				b.WriteString(sep)
+			}
+			if escape && r < utf8.RuneSelf {
+				_ = writeEscapedHTML(&b, s[i:i+1])
+			} else {
+				b.WriteRune(r)
+			}
+		}
+		return b.String(), true
+	}
+
+	rv := in.getResolvedValue()
+	for i := range rv.Len() {
+		if i > 0 {
+			b.WriteString(sep)
+		}
+		item := valueFromReflect(rv.Index(i))
+		if autoescape && !item.isMarkedSafe() {
+			_ = writeEscapedHTML(&b, item.String())
+		} else {
+			b.WriteString(item.String())
+		}
+	}
+	return b.String(), true
+}
+
 // filterJoin joins a list with the given separator string. For strings, each
-// character is joined with the separator.
+// character is joined with the separator. Like Django under autoescape, it
+// escapes the separator and every item not marked safe and marks the result
+// safe; templates use filterJoinUnescaped while autoescape is off.
 //
 // Usage with list:
 //
@@ -1394,90 +1455,33 @@ func filterIriencode(in *Value, param *Value) (*Value, error) {
 //	{{ "abc"|join:"-" }}
 //
 // Output: "a-b-c"
-func filterJoinCore(in Value, param Value) (out string, safe bool, ok bool) {
-	if !in.CanSlice() {
-		return "", false, false
-	}
-	sep := param.String()
-	if sep == "" && in.IsString() {
-		// Joining the runes of a string without a separator yields the string.
-		return in.String(), in.isMarkedSafe(), true
-	}
-
-	var b strings.Builder
-	if in.IsString() {
-		s := in.String()
-		gaps := max(utf8.RuneCountInString(s)-1, 0)
-		if len(sep) == 0 || gaps <= (math.MaxInt-len(s))/len(sep) {
-			grow := len(s) + gaps*len(sep)
-			if grow <= 1<<20 {
-				b.Grow(grow)
-			}
-		}
-		first := true
-		for _, r := range s {
-			if !first {
-				b.WriteString(sep)
-			}
-			first = false
-			b.WriteRune(r)
-		}
-		return b.String(), false, true
-	}
-
-	rv := in.getResolvedValue()
-	n := rv.Len()
-	if n == 0 {
-		return "", false, true
-	}
-
-	// If every item in the sequence is marked safe (e.g. from safeseq or escapeseq),
-	// preserve safety on the joined output while escaping an unsafe separator.
-	allSafe := true
-	items := make([]Value, n)
-	for i := range n {
-		items[i] = valueFromReflect(rv.Index(i))
-		if !items[i].isMarkedSafe() {
-			allSafe = false
-		}
-	}
-
-	joinSep := sep
-	if allSafe && !param.isMarkedSafe() {
-		joinSep = htmlEscapeReplacer.Replace(sep)
-	}
-	for i := range n {
-		if i > 0 {
-			b.WriteString(joinSep)
-		}
-		b.WriteString(items[i].String())
-	}
-	return b.String(), allSafe, true
-}
-
 func filterJoin(in *Value, param *Value) (*Value, error) {
-	s, safe, ok := filterJoinCore(*in, *param)
+	s, ok := filterJoinCore(*in, *param, true)
 	if !ok {
 		return in, nil
 	}
-	if safe {
-		return AsSafeValue(s), nil
+	return AsSafeValue(s), nil
+}
+
+// filterJoinUnescaped joins like filterJoin without escaping anything, for use while autoescape is off.
+func filterJoinUnescaped(in *Value, param *Value) (*Value, error) {
+	s, ok := filterJoinCore(*in, *param, false)
+	if !ok {
+		return in, nil
 	}
 	return AsValue(s), nil
 }
 
+// filterJoinVal is the value-based fast path of filterJoin.
 func filterJoinVal(in Value, param Value) (Value, error) {
-	s, safe, ok := filterJoinCore(in, param)
+	s, ok := filterJoinCore(in, param, true)
 	if !ok {
 		return in, nil
 	}
 	if s == "" {
-		if safe {
-			return *valueSafeEmpty, nil
-		}
-		return *valueEmpty, nil
+		return *valueSafeEmpty, nil
 	}
-	return Value{val: reflect.ValueOf(s), safe: safe}, nil
+	return Value{val: reflect.ValueOf(s), safe: true}, nil
 }
 
 // filterLast returns the last element of a slice/array or the last character

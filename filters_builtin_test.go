@@ -2607,6 +2607,29 @@ func TestFilterJoinEmptySeparator(t *testing.T) {
 	}
 }
 
+// TestJoinOutputBytesCountsEscapedSeparator checks that the value size limit
+// counts join's separator escaped whenever join escapes it, so an escaped
+// result is rejected before it is built.
+func TestJoinOutputBytesCountsEscapedSeparator(t *testing.T) {
+	// The estimate counts one byte per item and the separator once per gap.
+	list := AsValue([]string{"a", "b"})
+	tests := []struct {
+		name       string
+		sep        *Value
+		autoescape bool
+		want       int
+	}{
+		{name: "escaped separator", sep: AsValue(`"`), autoescape: true, want: 2 + len("&quot;")},
+		{name: "autoescape off", sep: AsValue(`"`), autoescape: false, want: 2 + len(`"`)},
+		{name: "safe separator", sep: AsSafeValue(`"`), autoescape: true, want: 2 + len(`"`)},
+	}
+	for _, tt := range tests {
+		if got := joinOutputBytes(list, tt.sep, tt.autoescape); got != tt.want {
+			t.Errorf("%s: joinOutputBytes = %d, want %d", tt.name, got, tt.want)
+		}
+	}
+}
+
 // TestFilterRandomEmptyInput tests random with empty input
 func TestFilterRandomEmptyInput(t *testing.T) {
 	result, err := filterRandom(AsValue([]int{}), nil)

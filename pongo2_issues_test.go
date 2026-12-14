@@ -2995,10 +2995,92 @@ func TestBugEscapeseqDoubleEscape(t *testing.T) {
 	}
 }
 
+// TestBugJoinEscapesOnlyUnsafeItems tests that join escapes only the separator
+// and the items not marked safe under autoescape, like Django, and nothing
+// while autoescape is off.
+// Bug: join escaped its whole result, so {{ l|escapeseq|join:", " }}
+// double-escaped and {{ l|safeseq|join:", " }} escaped safe items.
+func TestBugJoinEscapesOnlyUnsafeItems(t *testing.T) {
+	tests := []struct {
+		name     string
+		template string
+		expected string
+	}{
+		{name: "unsafe items", template: `{{ l|join:", " }}`, expected: "&lt;b&gt;, &amp;"},
+		{name: "escapeseq", template: `{{ l|escapeseq|join:", " }}`, expected: "&lt;b&gt;, &amp;"},
+		{name: "safeseq", template: `{{ l|safeseq|join:", " }}`, expected: "<b>, &"},
+		{name: "safe and unsafe items", template: `{{ mixed|join:", " }}`, expected: "<i>x</i>, &lt;y&gt;"},
+		{name: "list literal", template: `{{ [x, "y"]|join:", " }}`, expected: "&lt;x&gt;, y"},
+		{name: "unsafe separator", template: `{{ l|safeseq|join:sep }}`, expected: "<b>&lt;br&gt;&"},
+		{name: "safe separator", template: `{{ l|join:safesep }}`, expected: "&lt;b&gt;<br>&amp;"},
+		{name: "unsafe string", template: `{{ x|join:"&" }}`, expected: "&lt;&amp;x&amp;&gt;"},
+		{name: "safe string", template: `{{ x|safe|join:"," }}`, expected: "<,x,>"},
+		{name: "autoescape off", template: `{% autoescape off %}{{ l|join:sep }}{% endautoescape %}`, expected: "<b><br>&"},
+		{name: "filter tag", template: `{% filter join:"," %}<b>{% endfilter %}`, expected: "<,b,>"},
+		{name: "filter tag with autoescape off", template: `{% autoescape off %}{% filter join:"<" %}ab{% endfilter %}{% endautoescape %}`, expected: "a<b"},
+	}
+	ctx := pongo2.Context{
+		"l":       []string{"<b>", "&"},
+		"mixed":   []any{pongo2.AsSafeValue("<i>x</i>"), "<y>"},
+		"x":       "<x>",
+		"sep":     "<br>",
+		"safesep": pongo2.AsSafeValue("<br>"),
+	}
+
+	// A value size limit makes templates skip the filter fast paths.
+	limited := pongo2.NewSet("join-limited", &pongo2.DummyLoader{})
+	if err := limited.SetLimits(pongo2.Limits{MaxValueBytes: 1 << 20}); err != nil {
+		t.Fatalf("SetLimits: %v", err)
+	}
+	sets := map[string]*pongo2.TemplateSet{
+		"fast path": pongo2.NewSet("join-fast", &pongo2.DummyLoader{}),
+		"limited":   limited,
+	}
+
+	for setName, set := range sets {
+		for _, tt := range tests {
+			t.Run(setName+"/"+tt.name, func(t *testing.T) {
+				tpl, err := set.FromString(tt.template)
+				if err != nil {
+					t.Fatalf("parse error: %v", err)
+				}
+				result, err := tpl.Execute(ctx)
+				if err != nil {
+					t.Fatalf("execute error: %v", err)
+				}
+				if result != tt.expected {
+					t.Errorf("got %q, want %q", result, tt.expected)
+				}
+			})
+		}
+	}
+
+	t.Run("replaced join with autoescape off", func(t *testing.T) {
+		set := pongo2.NewSet("join-replaced", &pongo2.DummyLoader{})
+		if err := set.ReplaceFilter("join", func(in, param *pongo2.Value) (*pongo2.Value, error) {
+			return pongo2.AsValue("custom"), nil
+		}); err != nil {
+			t.Fatalf("ReplaceFilter: %v", err)
+		}
+		tpl, err := set.FromString(`{% autoescape off %}{{ l|join:"," }}|{% filter join:"," %}ab{% endfilter %}{% endautoescape %}`)
+		if err != nil {
+			t.Fatalf("parse error: %v", err)
+		}
+		result, err := tpl.Execute(ctx)
+		if err != nil {
+			t.Fatalf("execute error: %v", err)
+		}
+		if result != "custom|custom" {
+			t.Errorf("got %q, want %q", result, "custom|custom")
+		}
+	})
+}
+
 // TestBugSafeFilterChainLikeDjango tests that autoescaping depends on whether
 // the final value is marked safe, like Django: filters keep the safe marking
 // only if Django declares them is_safe=True (or they return their input);
-// join and stringformat never do, since their parameter ends up in the output.
+// stringformat never does, since its format ends up in the output, and join
+// escapes its separator itself under autoescape, so |safe after it is too late.
 // Bug: |safe anywhere in a filter chain disabled escaping for the whole
 // expression, so {{ x|safe|upper }} or a custom filter after |safe rendered
 // unescaped although Django escapes it.
@@ -3025,7 +3107,7 @@ func TestBugSafeFilterChainLikeDjango(t *testing.T) {
 		{name: "concatenation of safe values", template: `{{ x|safe + y|safe }}`, expected: "<b>a</b><i>"},
 		{name: "concatenation with unsafe value", template: `{{ x|safe + y }}`, expected: "&lt;b&gt;a&lt;/b&gt;&lt;i&gt;"},
 		{name: "join does not keep safe with unsafe separator", template: `{{ l|safe|join:y }}`, expected: "a&lt;i&gt;b"},
-		{name: "join marked safe afterwards", template: `{{ l|join:y|safe }}`, expected: "a<i>b"},
+		{name: "join escapes its separator before a later safe", template: `{{ l|join:y|safe }}`, expected: "a&lt;i&gt;b"},
 		{name: "stringformat does not keep safe with unsafe format", template: `{{ x|safe|stringformat:f }}`, expected: "&lt;b&gt;a&lt;/b&gt;&lt;i&gt;"},
 	}
 

@@ -193,7 +193,7 @@ Marks a value as safe (not requiring HTML escaping).
 {{ trusted_html|safe }}
 ```
 
-Like Django, autoescaping depends on the final value of a filter chain. Filters applied after `safe` keep the marking only if Django declares them `is_safe` (e.g. `lower`, `truncatechars`, `striptags`); others such as `upper`, `add` or your own filters return an unsafe value, which is escaped. Unlike Django, `join` and `stringformat` never keep the marking, because their parameter (separator, format string) ends up in the output unescaped. Put `safe` last, or return `pongo2.AsSafeValue(...)` from a custom filter.
+Like Django, autoescaping depends on the final value of a filter chain. Filters applied after `safe` keep the marking only if Django declares them `is_safe` (e.g. `lower`, `truncatechars`, `striptags`); others such as `upper`, `add` or your own filters return an unsafe value, which is escaped. Unlike Django, `stringformat` never keeps the marking, because its format string ends up in the output unescaped. `join` escapes its separator and unsafe items itself (see [join](#join)), so `safe` after `join` cannot unescape them. Put `safe` last, or return `pongo2.AsSafeValue(...)` from a custom filter.
 
 ```django
 {{ trusted_html|safe|lower }}  {# not escaped #}
@@ -400,6 +400,13 @@ Joins list elements with a string.
 
 ```django
 {{ items|join:", " }}  {# apple, banana, cherry #}
+```
+
+Like Django, `join` escapes the separator and every item not marked safe under autoescape, and keeps safe items, such as those of `safeseq` or `escapeseq`, as they are. Unlike Django, pongo2 does not mark string literals safe, so a literal separator such as `"<br>"` is escaped; pass a separator marked safe (`pongo2.AsSafeValue("<br>")`) or use `{% autoescape off %}`.
+
+```django
+{{ items|safeseq|join:", " }}    {# items not escaped #}
+{{ items|escapeseq|join:", " }}  {# items escaped once #}
 ```
 
 ### slice
