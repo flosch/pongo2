@@ -1,6 +1,8 @@
 package pongo2
 
 import (
+	"errors"
+	"strings"
 	"testing"
 	"testing/fstest"
 )
@@ -819,4 +821,33 @@ func TestTagSSI(t *testing.T) {
 			t.Errorf("Got %q, want %q", result, expected)
 		}
 	})
+}
+
+// errWriter is an io.Writer whose writes always fail with err.
+type errWriter struct{ err error }
+
+// Write fails with the writer's error.
+func (w errWriter) Write([]byte) (int, error) { return 0, w.err }
+
+// TestIncludeWriterErrorWrappedOnce checks that a failed write of an included
+// template names the output step once and still wraps the writer's error.
+func TestIncludeWriterErrorWrappedOnce(t *testing.T) {
+	memFS := fstest.MapFS{
+		"main.tpl": &fstest.MapFile{Data: []byte(`{% include "part.tpl" %}`)},
+		"part.tpl": &fstest.MapFile{Data: []byte("part")},
+	}
+	set := NewSet("include-write-error", NewFSLoader(memFS))
+	tpl, err := set.FromFile("main.tpl")
+	if err != nil {
+		t.Fatalf("FromFile: %v", err)
+	}
+
+	errBroken := errors.New("broken pipe")
+	err = tpl.ExecuteWriterUnbuffered(nil, errWriter{err: errBroken})
+	if !errors.Is(err, errBroken) {
+		t.Fatalf("got %v, want an error wrapping %v", err, errBroken)
+	}
+	if n := strings.Count(err.Error(), "write template output"); n != 1 {
+		t.Errorf("error %q names the output step %d times, want once", err, n)
+	}
 }
