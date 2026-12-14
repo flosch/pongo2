@@ -2,7 +2,40 @@
 
 ## v7.0.0-alpha.2
 
-This release brings pongo2 significantly closer to Django template behavior.
+pongo2 v7 is the first stable release since v6.1.0. It brings pongo2 significantly closer to Django template behavior, closes XSS and denial-of-service holes for untrusted templates, and renders considerably faster. This section lists the changes since v7.0.0-alpha.1; the changes of v7.0.0-alpha.1 further below are part of this release as well.
+
+### Upgrading from v6
+
+- Import the module as `github.com/flosch/pongo2/v7`. Go 1.27 is the minimum required Go version.
+- Register custom filters and tags on every `TemplateSet` that uses them (package-level registration only affects `DefaultSet`), and return `error` instead of `*pongo2.Error` from them; see Breaking Changes in v7.0.0-alpha.1.
+- Read the backwards-incompatible changes in this section and in v7.0.0-alpha.1. Most of them make the output match Django or escape values that were rendered unescaped before: trusted HTML may now need `|safe` as the last filter of a chain, or `AsSafeValue`.
+- All fixes of v6.1.0 are included, with two differences: `widthratio` renders `0` when the maximum is 0 (like Django; v6.1.0 renders an empty string), and errors for banned tags and filters end with "(sandbox restriction active)" instead of v6.1.0's "(tag is banned for this template set)".
+- Templates from untrusted sources need more than banned tags and filters; see the new `SetLimits` and `BanMethodCalls` below and [Security and Sandboxing](docs/security-sandboxing.md).
+
+### Features
+
+- **`TemplateSet.SetLimits`**: Bound every render of a template set, including its includes, parsed `ssi` files and macro calls, with `Limits{MaxSteps, MaxOutputBytes, MaxValueBytes}`: executed nodes and loop iterations, written bytes, and the size of strings and lists created while rendering. Limits are off by default and must be set before the first template is added.
+- **`TemplateSet.BanMethodCalls`**: Make templates fail with a sandbox restriction error when they call a method of a context value, which they could do even without parentheses (`{{ user.Delete }}`). Fields, functions put into the context, and `block.Super` keep working.
+
+### Security
+
+- **[Backwards-Incompatible]** **Autoescape**: Escape values implementing `fmt.Stringer`. Before, only string-kinded values were escaped, so custom types, `*bytes.Buffer` or `*strings.Builder` rendered unescaped (XSS).
+- **[Backwards-Incompatible]** **Autoescape**: Decide escaping by whether the final value is marked safe, like Django. Filters applied after `|safe` that Django does not mark safe (e.g. `upper`, `add`, `date`, custom filters) now produce escaped output; put `|safe` last or return `AsSafeValue` from custom filters.
+- **[Backwards-Incompatible]** **`linebreaks`/`linebreaksbr`**: Escape untrusted input under autoescape instead of rendering it verbatim (XSS).
+- **[Backwards-Incompatible]** **`urlize`/`urlizetrunc`**: Escape all text outside of URLs under autoescape (XSS). Email addresses are no longer linked inside generated links.
+- **[Backwards-Incompatible]** **`truncatechars_html`/`truncatewords_html`**: Mark the output safe only if the input was (XSS).
+- **`join`/`stringformat`**: Do not keep a safe marking, so an untrusted separator or format string is escaped (XSS).
+- **`safe`**: Mark only strings safe and turn `fmt.Stringer` values into a safe string. Before, `{% set u = user|safe %}` disabled escaping for every field of `u`.
+- **[Backwards-Incompatible]** **Struct fields**: Unexported struct fields can no longer be read from templates and render empty. `stringformat` formats structs, maps and slices via their string representation instead of fmt's `%v` output.
+- **[Backwards-Incompatible]** **`Error.RawLine`**: Read source lines only through the template set's loaders, never directly from disk; errors without a template return no line.
+- **Context errors**: Name only the offending key in errors for invalid context keys instead of printing its value, which could leak credentials into logs.
+- **`{% filter %}`**: Enforce `BanFilter` for the filters of the tag (also fixed in v6.1.0).
+- **`{% ssi %}`**: Resolve the filename of a plain `ssi` in templates created from strings through the loader's `Abs`, so loaders that restrict names there cannot be bypassed.
+- **Denial of service**: Return an error instead of crashing the process with a stack overflow for templates that nest more than 1000 levels deep while parsing, that include themselves or call imported macros recursively (one shared nesting limit of 1000), or that extend, import or `ssi … parsed` themselves.
+- **Denial of service**: Stop an endless loop on self-referencing `cycle` values, and make `truncatechars_html`/`truncatewords_html` run in linear time (about 160 KB of HTML took 7 seconds before).
+- **[Backwards-Incompatible]** **`rjust`/`stringformat`**: Bound the output size. `rjust` with a negative width leaves the value unchanged; `stringformat` rejects formats with argument indexes, `*`, or a width or precision above 10000.
+- **Function calls**: Return an error instead of panicking when a template passes an argument that does not fit an interface parameter, or when a function returns a nil `*Value`.
+- **Dependencies**: Update `golang.org/x/text` to v0.41.0 (GO-2026-5970, reachable through `slugify`).
 
 ### Backwards-Incompatible Fixes
 
@@ -16,10 +49,13 @@ This release brings pongo2 significantly closer to Django template behavior.
 - **`wordwrap`**: Wraps at character width instead of word count; normalize `\r\n` and `\r` to `\n` before wrapping.
 - **`truncatewords`/`truncatewords_html`**: Use unicode ellipsis (\u2026) instead of three dots.
 - **`TrimBlocks`/`LStripBlocks`**: Also applied to parent templates of an `{% extends %}` chain and to macros imported with `{% import %}`, not only to the executed template (#386).
+- **Operators**: `and` binds tighter than `or`, like Python and Django (`false and true or true` is now true).
+- **`truncatechars_html`/`truncatewords_html`**: Close tags like Django: misnested HTML keeps its tags open (`<a><p>Hi </a>there` ends with `</p></a>`), void elements such as `<br>` are never closed, self-closing tags are closed immediately, and end tags are written in lower case.
+- **`{% include %}` with a variable**: Resolve relative names against the template that contains the tag, like static includes. Before, blocks rendered by a base template and imported macros resolved them against the rendering or importing template.
 
 ### Bug Fixes
 
-- **`widthratio`**: Handle division by zero (return "0") and use banker's rounding (`math.RoundToEven`).
+- **`widthratio`**: Render `0` when the maximum is 0 and round like Django (banker's rounding).
 - **`truncatechars_html`**: Use rune count instead of byte length for multi-byte character support.
 - **`slugify`**: Apply NFKD normalization for accented characters; preserve underscores.
 - **`dictsort`**: Use numeric comparison for numeric fields instead of string comparison.
@@ -52,10 +88,18 @@ This release brings pongo2 significantly closer to Django template behavior.
 - Fix autoescape state restoration on error.
 - Fix lexer column tracking by character count instead of byte width.
 - Fix `Negate()` return value and `Index()` log message.
-- Fix `widthratio` to use `math.Round` for correct ratio calculation.
 - Fix `ifnotequal` error message to say "ifnotequal" instead of "ifequal".
 - Fix `cycle` and `ifchanged` tags to use per-execution state instead of shared AST node state (fixes race conditions).
 - Fix `FSLoader` resolving templates with OS-specific separators, which broke `embed.FS` and other `fs.FS` loaders on Windows (#373).
+- **Multiple loaders**: `FromCache`, `include`, `extends`, `import` and `ssi … parsed` try every loader with the requested name, so templates that only a fallback loader (e.g. an `embed.FS`) provides can be loaded and can include each other (#313).
+- **`ExecuteBlocks`**: Render blocks that are only defined in parent templates.
+- **`ExecutionContext.Shared`**: Initialize the map, so custom tags can write to it without panicking.
+- **Subscripts**: Allow access after a subscript, e.g. `{{ a[0].b }}`, `{{ a[0][1] }}` or `{{ fns[0](1) }}`, and dereference pointer keys in map subscripts.
+- **`slice`**: Slice arrays passed by value without panicking (#389).
+- **`safe`**: Keep the safe marking when the value is stored with `{% set %}` or `{% with %}` or passed to a macro.
+- **`firstof`**: Do not escape values that are already marked safe.
+- **`escapeseq`**: Return safe items, so they are not escaped twice.
+- **`Error.RawLine`**: Find the line for templates in subdirectories of an `fs.FS` and for errors in base templates or imported macros.
 
 ### Performance
 
@@ -76,17 +120,23 @@ This release brings pongo2 significantly closer to Django template behavior.
 
 - Fix inaccurate filter examples in code comments and docs (ellipsis characters, float rendering format, boolean capitalization, `floatformat` default, `json_script` spacing, `urlizetrunc` output).
 - Fix API signatures in extension guides: `*Error` → `error` return types, `TagExists` → `BuiltinTagExists`, `INodeTag.Execute` return type, TokenType enum ordering.
-- Update version to 7.0.0-alpha.2, move built-in filters out of addons list, update godoc links to `/v7`.
+- Move built-in filters out of the add-ons list and point godoc links to `/v7`.
+- Clarify that banning tags and filters is not a real sandbox, document that template loaders do not confine names to their base directory, show loaders confined with `os.Root`, and complete the sandbox recipes (also ban `autoescape` and `safeseq`).
+- Document all exported identifiers.
+- Remove `LLM.txt`.
 
 ### Other
 
 - Go 1.27 is now the minimum required Go version.
+- Errors from the writer, the template loaders, the base directory checks, `Error.RawLine` and closing templates name the failed step and wrap the original error, so `errors.Is` and `errors.As` work.
 
 ## v7.0.0-alpha.1
 
 ### Features
 
-- New filters: `json_script`, `safeseq`, `escapeseq`, `dictsort`, `unordered_list`, `slugify`, `filesizeformat`, `timesince`, `timeuntil`.
+- New filters: `json_script`, `safeseq`, `escapeseq`, `dictsort`, `dictsortreversed`, `unordered_list`, `slugify`, `filesizeformat`, `timesince`, `timeuntil`.
+- **`TemplateSet`**: Filters, tags and autoescape can be configured per template set with `RegisterFilter`, `ReplaceFilter`, `RegisterTag`, `ReplaceTag`, `SetAutoescape`, `FilterExists`, `TagExists`, `ApplyFilter` and `MustApplyFilter` (see Breaking Changes).
+- New `Value` methods: `IsSliceOrArray`, `IsMap`, `IsStruct` and `GetItem`.
 - **[Backwards-Incompatible]** Improved `escapejs` filter to match Django behavior.
 - **[Backwards-Incompatible]** Improved `striptags` and `removetags` filters with better security (recursive stripping, iteration limits).
 - **[Backwards-Incompatible]** Use proper ellipsis character (…) in `truncatechars`, `truncatechars_html`, and `urlizetrunc` filters.
@@ -95,7 +145,7 @@ This release brings pongo2 significantly closer to Django template behavior.
 - Support for negative number literals in arguments.
 - Support for escape sequences in string literals (`\n`, `\t`, etc.).
 - Support for sorted and reversed iteration over strings.
-- Inline variable definitions (`{% set foo = "bar" %}`).
+- List literals in expressions, e.g. `{% set items = [1, "two", var] %}` (#311).
 - Expand `urlize` filter to support more TLDs.
 
 ### Bug Fixes
@@ -108,15 +158,19 @@ This release brings pongo2 significantly closer to Django template behavior.
 - Fix `ifchanged` tag to only evaluate else block if it exists.
 - Fix `in` operator type compatibility for maps.
 - Fix `Contains` method to support all map key types (float64, bool, etc.).
-- Fix array parser panic introduced by subscript feature.
 - Support virtual filesystems in `ssi` tag plaintext mode and `Error.RawLine()`.
 - Prevent memory exhaustion by limiting `lorem` tag generation.
 - Prevent infinite loop in unclosed parameterized tag situations.
 - Prevent stack overflow by limiting macro call depth.
-- Prevent DoS via huge parameters in certain filters.
-- Prevent panic from integer divide by zero.
-- Fix string indexing to return character instead of byte (Django compatibility).
+- Prevent DoS via huge parameters: `floatformat` returns an error for more than 1000 decimals, `center`, `ljust` and `rjust` for more than 10000 padding characters.
+- **[Backwards-Incompatible]** Division and modulo by zero return an execution error. Integer division panicked before, and float division by zero rendered `+Inf`.
+- **[Backwards-Incompatible]** Fix string indexing to return the character instead of the byte value, e.g. `{{ "hello".0 }}` renders `h` instead of `104` (Django compatibility).
 - Fix `NewSet` to validate that loaders are not nil.
+- Return errors from the template writer from `Execute*` instead of ignoring them.
+- Fix a data race when creating templates concurrently from one template set (#322).
+- Fix `{% include %}` inside `{% for key in map %}` failing with an invalid empty context key (#338).
+- Fix `wordwrap` producing extra empty lines (#297).
+- Fix panic in `truncatechars` with a negative length.
 
 ### Performance
 
@@ -128,21 +182,50 @@ This release brings pongo2 significantly closer to Django template behavior.
 
 ### Deprecations
 
-- `ifequal` and `ifnotequal` tags now emit deprecation warnings (use `{% if %}` instead).
+- `ifequal` and `ifnotequal` tags are deprecated (use `{% if %}` instead).
 - `ssi` tag is deprecated.
 
 ### Breaking Changes
 
+- **[Backwards-Incompatible]** The module path is now `github.com/flosch/pongo2/v7`.
+- **[Backwards-Incompatible]** Filters, tags and autoescape belong to each template set. The package-level `RegisterFilter`, `ReplaceFilter`, `RegisterTag`, `ReplaceTag` and `SetAutoescape` only affect `DefaultSet`; sets created with `NewSet` need their own registrations via the new `TemplateSet` methods. `FilterExists` is replaced by `BuiltinFilterExists` and `TemplateSet.FilterExists`, and the package-level `ApplyFilter`/`MustApplyFilter` only apply built-in filters.
+- **[Backwards-Incompatible]** Filters, tags and parser/execution helpers return the `error` interface instead of `*pongo2.Error` (`FilterFunction`, `TagParser`, `INode.Execute`, `IEvaluator.Evaluate`, `ExecutionContext.Error`/`OrigError`, `ApplyFilter`, `Parser.ParseExpression`, `Parser.WrapUntilTag`/`SkipUntilTag`, `NodeWrapper.Execute`). `*Error` implements `Unwrap()` for `errors.Is`/`errors.As`.
 - **[Backwards-Incompatible]** Remove `HttpFilesystemLoader`. Use `FSLoader` with `NewFSLoader()` instead, which supports Go's `fs.FS` interface including `os.DirFS()` and `embed.FS`.
 - **[Backwards-Incompatible]** Remove incomplete `SandboxedFilesystemLoader`. For sandboxing, use `BanTag()` to restrict `include`/`import`/`ssi`/`extends` tags.
 
 ### Other
 
 - Go 1.25 is now the minimum required Go version.
+- New dependency `golang.org/x/text`; the `gopkg.in/check.v1` test dependency was removed.
 - Added comprehensive fuzz testing infrastructure.
 - Comprehensive documentation overhaul with new guides for getting started, template syntax, security, and custom extensions.
 
 Thanks to all contributors.
+
+## v6.1.0
+
+Released from the `release/v6` branch. This release is primarily a security and bug-fix update; all v6 users are encouraged to update. Its fixes are part of v7.0.0 as well.
+
+### Bug Fixes
+
+- **`removetags`**: Tag names containing regex metacharacters no longer panic the renderer.
+- **`cycle`**: Track the cycle index per template execution instead of on the parsed template, so concurrent renders of a cached template no longer race and sequential renders no longer leak state.
+- **`ifchanged`**: Track the last values and content per template execution instead of on the parsed template, fixing a data race and state leaking between renders of a cached template.
+- **`ifchanged`**: Rendering an `{% ifchanged %}` block without `{% else %}` no longer crashes when the watched value is unchanged; it produces no output, like Django.
+- **`{% filter %}`**: Enforce `BanFilter` inside `{% filter %}` blocks.
+- **`BanTag`/`BanFilter`**: No longer race with templates created concurrently, which could drop a ban silently.
+- **`widthratio`**: Render an empty string when the maximum is zero.
+
+### Changes
+
+- **`ssi`**: Plaintext mode reads the included file through the configured template loaders instead of directly from disk, so non-filesystem loaders can serve SSI content.
+- **`Error.RawLine`**: Read source lines through the template's loaders instead of opening files directly.
+- **[Backwards-Incompatible]** Remove the unused, never enforced `SandboxedFilesystemLoader` and `NewSandboxedFilesystemLoader`. Use `LocalFilesystemLoader` directly, or a custom `TemplateLoader` for restrictions.
+
+### Documentation
+
+- Clarify that pongo2 does not provide a real sandbox: `BanTag` and `BanFilter` only refuse to compile templates that use banned names. Error messages for banned tags and filters now say "(tag is banned for this template set)" and "(filter is banned for this template set)".
+- Document that template loaders do not confine paths to a base directory and that template filenames must be treated as trusted input.
 
 ## v6.0.0
 
