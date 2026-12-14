@@ -2,7 +2,7 @@
 
 ## v8.0.0
 
-pongo2 v8 adds Jinja2-style conveniences (the `range` function, named macro arguments and filters on parenthesized expressions), further hardens autoescaping and resource limits for untrusted templates, and fixes many bugs. It is a new major version because some fixes are backwards-incompatible: string comparisons and the `add`, `floatformat` and `join` filters now behave like Django; see the entries marked **[Backwards-Incompatible]**.
+pongo2 v8 adds a `pongo2` command-line tool and Jinja2-style conveniences (the `range` function, named macro arguments and filters on parenthesized expressions), further hardens autoescaping and resource limits for untrusted templates, and fixes many bugs. It is a new major version because some fixes are backwards-incompatible: string comparisons and the `add`, `floatformat` and `join` filters now behave like Django; see the entries marked **[Backwards-Incompatible]**.
 
 ### Upgrading from v7
 
@@ -12,6 +12,7 @@ pongo2 v8 adds Jinja2-style conveniences (the `range` function, named macro argu
 
 ### Features
 
+- **`pongo2` command**: Render a template from a file or stdin with data from JSON, YAML, TOML, XML or `.env` files, stdin, or `-D key=value` arguments; data files are merged in order, and values are not HTML-escaped unless `-autoescape` is given (#369). The command is a separate module, so the library keeps no third-party dependencies: `go install github.com/flosch/pongo2/cmd/pongo2@latest`.
 - **`range` function**: `range([start,] stop[, step])` returns a list of integers like in Jinja2, e.g. `{% for i in range(5) %}`. A range may have at most 100,000 numbers, and its numbers count towards `MaxValueBytes`. Context variables named `range` take precedence.
 - **Named macro arguments**: Call macros with `name=value` arguments after the positional ones, like in Jinja2, e.g. `{{ input("pw", type="password") }}`. Before, this was a parse error (#260).
 - **Time strings**: `date`, `time`, `timesince` and `timeuntil` accept RFC 3339 strings such as `2021-06-15T09:05:36Z` and `YYYY-MM-DD` strings, e.g. times decoded from JSON. Before, `date` and `time` reported an error and `timesince` and `timeuntil` rendered an empty string for them (#265).
