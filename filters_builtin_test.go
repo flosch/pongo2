@@ -1705,6 +1705,19 @@ func TestFilterFloatformatMaxDecimals(t *testing.T) {
 	}
 }
 
+// TestFilterFloatformatExtremeDecimals checks that arguments at the bounds of
+// int are rejected like other huge ones instead of overflowing.
+func TestFilterFloatformatExtremeDecimals(t *testing.T) {
+	for _, param := range []any{math.MinInt, math.MaxInt, "-9223372036854775808", -1001} {
+		t.Run(fmt.Sprint(param), func(t *testing.T) {
+			result, err := filterFloatformat(AsValue(3.14), AsValue(param))
+			if err == nil {
+				t.Fatalf("expected error, got %q", result.String())
+			}
+		})
+	}
+}
+
 // TestFilterFloatformatEdgeCases tests various edge cases
 func TestFilterFloatformatEdgeCases(t *testing.T) {
 	tests := []struct {

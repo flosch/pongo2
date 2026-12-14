@@ -63,13 +63,14 @@ func filterFloatformat(in *Value, param *Value) (*Value, error) {
 		return AsValue(text), nil
 	}
 
-	places := absInt(arg.places)
-	if places > maxFloatFormatDecimals {
+	// Check the signed value: the absolute value of math.MinInt overflows.
+	if arg.places > maxFloatFormatDecimals || arg.places < -maxFloatFormatDecimals {
 		return nil, &Error{
 			Sender:    "filter:floatformat",
 			OrigError: fmt.Errorf("filter floatformat doesn't support more than %v decimals", maxFloatFormatDecimals),
 		}
 	}
+	places := absInt(arg.places)
 	if arg.places <= 0 && dec.isIntegral() {
 		places = 0
 	}

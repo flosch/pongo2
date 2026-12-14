@@ -447,6 +447,8 @@ func FuzzFilterFloatformat(f *testing.F) {
 	f.Add("3.14159", "1001")
 	f.Add("3.14159", "-999")
 	f.Add("3.14159", "-1000")
+	f.Add("3.14159", "-9223372036854775808")
+	f.Add("3.14159", "9223372036854775807")
 
 	// Rounding edge cases
 	f.Add("1.5", "0")
