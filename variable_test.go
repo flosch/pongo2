@@ -807,3 +807,83 @@ func TestFunctionCallArgumentsDoNotPanic(t *testing.T) {
 		})
 	}
 }
+
+type testValReceiverStruct struct{ V int }
+
+func (s testValReceiverStruct) ValMethod() int { return s.V }
+
+type testPtrReceiverStruct struct{ V int }
+
+func (s *testPtrReceiverStruct) PtrMethod() string {
+	if s == nil {
+		return "nil-ok"
+	}
+	return "non-nil"
+}
+
+func TestVariableSafetyAndEdgeCases(t *testing.T) {
+	type MyKey string
+
+	ctx := Context{
+		"nilFunc":      (func() string)(nil),
+		"nilValueFunc": (func(...*Value) (*Value, error))(nil),
+		"intMap":       map[int]string{1: "one"},
+		"namedMap":     map[MyKey]string{"foo": "bar"},
+		"anyMap":       map[any]any{"a": 1},
+		"nilValStruct": (*testValReceiverStruct)(nil),
+		"nilPtrStruct": (*testPtrReceiverStruct)(nil),
+		"makeAdder": func(a int) func(int) int {
+			return func(b int) int { return a + b }
+		},
+		"addTwo": func(a, b int) int { return a + b },
+		"acceptPtr": func(p *testValReceiverStruct) string {
+			if p == nil {
+				return "got-nil"
+			}
+			return "got-ptr"
+		},
+	}
+
+	cases := []struct {
+		name     string
+		tpl      string
+		expected string
+		wantErr  bool
+	}{
+		{name: "nil func does not panic", tpl: "{{ nilFunc }}", expected: ""},
+		{name: "nil func call does not panic", tpl: "{{ nilFunc() }}", expected: ""},
+		{name: "nil Value func call does not panic", tpl: "{{ nilValueFunc() }}", expected: ""},
+		{name: "ident access on int map does not panic", tpl: "{{ intMap.foo }}", expected: ""},
+		{name: "ident access on named string map works", tpl: "{{ namedMap.foo }}", expected: "bar"},
+		{name: "unhashable subscript on any map does not panic", tpl: "{{ anyMap[[1, 2]] }}", expected: ""},
+		{name: "value-receiver method on nil ptr does not panic", tpl: "{{ nilValStruct.ValMethod }}", expected: ""},
+		{name: "pointer-receiver method on nil ptr still works", tpl: "{{ nilPtrStruct.PtrMethod }}", expected: "nil-ok"},
+		{name: "empty array literal is not nil", tpl: `{{ []|default_if_none:"nil"|length }}|{{ []|add:[1, 2]|length }}`, expected: `0|2`},
+		{name: "chained function call", tpl: "{{ makeAdder(10)(5) }}", expected: "15"},
+		{name: "chained call on non-func errors instead of merging args", tpl: "{{ addTwo(1)(2) }}", wantErr: true},
+		{name: "typed nil pointer argument accepted", tpl: "{{ acceptPtr(nilValStruct) }}", expected: "got-nil"},
+		{name: "min int64 negative literal parses", tpl: "{{ 0|add:-9223372036854775808 }}", expected: "-9223372036854775808"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tpl, err := NewSet("var-edge", &DummyLoader{}).FromString(tc.tpl)
+			if err != nil {
+				t.Fatalf("parse error: %v", err)
+			}
+			out, err := tpl.Execute(ctx)
+			if tc.wantErr {
+				if err == nil {
+					t.Errorf("got %q, want error", out)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("execute error: %v", err)
+			}
+			if out != tc.expected {
+				t.Errorf("got %q, want %q", out, tc.expected)
+			}
+		})
+	}
+}

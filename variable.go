@@ -14,6 +14,7 @@ const (
 	varTypeSubscript
 	varTypeArray
 	varTypeNil
+	varTypeCall
 )
 
 var (
@@ -23,12 +24,13 @@ var (
 )
 
 type identLookupCache struct {
-	typ         reflect.Type
-	methodIndex int
-	directField int
-	fieldIndex  []int
-	deref       bool
-	missing     bool
+	typ           reflect.Type
+	methodIndex   int
+	directField   int
+	fieldIndex    []int
+	deref         bool
+	missing       bool
+	isValueMethod bool
 }
 
 type variablePart struct {
@@ -56,6 +58,8 @@ func (p *variablePart) String() string {
 		return "[subscript]"
 	case varTypeArray:
 		return "[array]"
+	case varTypeCall:
+		return "()"
 	}
 
 	panic("unimplemented")
@@ -125,7 +129,8 @@ type boolResolver struct {
 type variableResolver struct {
 	locationToken *Token
 
-	parts []*variablePart
+	parts   []*variablePart
+	isArray bool
 }
 
 type nodeFilteredVariable struct {
@@ -319,7 +324,7 @@ func (vr *variableResolver) resolve(ctx *ExecutionContext) (*Value, error) {
 
 func (vr *variableResolver) resolveVal(ctx *ExecutionContext) (Value, error) {
 	// Handle in-template array definition
-	if len(vr.parts) > 0 && vr.parts[0].typ == varTypeArray {
+	if vr.isArray {
 		v, err := vr.resolveArrayDefinition(ctx)
 		if err != nil {
 			return Value{}, err
@@ -334,7 +339,7 @@ func (vr *variableResolver) resolveVal(ctx *ExecutionContext) (Value, error) {
 		var isBoundMethod bool
 		if idx == 0 {
 			current, isSafe = vr.lookupInitialValue(ctx)
-		} else {
+		} else if part.typ != varTypeCall {
 			var isNil bool
 			var err error
 			current, isBoundMethod, isNil, err = vr.resolveNextPart(ctx, current, part)
@@ -443,6 +448,33 @@ func safeFieldByIndex(v reflect.Value, index []int) reflect.Value {
 	return v
 }
 
+// resolveCachedIdent resolves a struct field or method using a cached lookup entry.
+func resolveCachedIdent(current reflect.Value, c *identLookupCache) (reflect.Value, bool, bool) {
+	if c.methodIndex >= 0 {
+		if c.isValueMethod && current.Kind() == reflect.Pointer && current.IsNil() {
+			return reflect.Value{}, false, true
+		}
+		return current.Method(c.methodIndex), true, false
+	}
+	if c.missing {
+		return reflect.Value{}, false, true
+	}
+	if c.deref {
+		if current.IsNil() {
+			return reflect.Value{}, false, true
+		}
+		current = current.Elem()
+	}
+	if c.directField >= 0 {
+		f := current.Field(c.directField)
+		if !f.CanInterface() {
+			return reflect.Value{}, false, true
+		}
+		return f, false, false
+	}
+	return safeFieldByIndex(current, c.fieldIndex), false, false
+}
+
 // resolveNextPart resolves the next part of a variable path from the current value.
 // Returns (resolved value, isBoundMethod, isNil, error).
 func (vr *variableResolver) resolveNextPart(
@@ -453,26 +485,8 @@ func (vr *variableResolver) resolveNextPart(
 	if part.typ == varTypeIdent {
 		origType := current.Type()
 		if c := part.cache.Load(); c != nil && c.typ == origType {
-			if c.methodIndex >= 0 {
-				return current.Method(c.methodIndex), true, false, nil
-			}
-			if c.missing {
-				return reflect.Value{}, false, true, nil
-			}
-			if c.deref {
-				if current.IsNil() {
-					return reflect.Value{}, false, true, nil
-				}
-				current = current.Elem()
-			}
-			if c.directField >= 0 {
-				f := current.Field(c.directField)
-				if !f.CanInterface() {
-					return reflect.Value{}, false, true, nil
-				}
-				return f, false, false, nil
-			}
-			return safeFieldByIndex(current, c.fieldIndex), false, false, nil
+			res, bound, isNil := resolveCachedIdent(current, c)
+			return res, bound, isNil, nil
 		}
 
 		// Check for method call first; in a set with method calls banned only
@@ -483,11 +497,19 @@ func (vr *variableResolver) resolveNextPart(
 				if ctx.template.set.methodCallsBanned && origType != typeOfBlockInformation {
 					return reflect.Value{}, false, false, fmt.Errorf("calling method '%s' is not allowed (sandbox restriction active)", part.s)
 				}
+				isValueMethod := false
+				if origType.Kind() == reflect.Pointer {
+					_, isValueMethod = origType.Elem().MethodByName(part.s)
+				}
 				part.cache.Store(&identLookupCache{
-					typ:         origType,
-					methodIndex: m.Index,
-					directField: -1,
+					typ:           origType,
+					methodIndex:   m.Index,
+					directField:   -1,
+					isValueMethod: isValueMethod,
 				})
+				if isValueMethod && current.IsNil() {
+					return reflect.Value{}, false, true, nil
+				}
 				return current.Method(m.Index), true, false, nil
 			}
 		}
@@ -613,10 +635,20 @@ func (vr *variableResolver) resolveIdentifier(current reflect.Value, part *varia
 			default:
 			}
 		}
-		if part.sVal.IsValid() {
-			return current.MapIndex(part.sVal), false, nil
+		keyType := current.Type().Key()
+		if keyType.Kind() == reflect.String {
+			if part.sVal.IsValid() && part.sVal.Type() == keyType {
+				return current.MapIndex(part.sVal), false, nil
+			}
+			return current.MapIndex(reflect.ValueOf(part.s).Convert(keyType)), false, nil
 		}
-		return current.MapIndex(reflect.ValueOf(part.s)), false, nil
+		if keyType.Kind() == reflect.Interface && reflect.TypeFor[string]().Implements(keyType) {
+			if part.sVal.IsValid() {
+				return current.MapIndex(part.sVal), false, nil
+			}
+			return current.MapIndex(reflect.ValueOf(part.s)), false, nil
+		}
+		return reflect.Value{}, true, nil
 	default:
 		return reflect.Value{}, false, fmt.Errorf("can't access a field by name on type %s (variable %s)",
 			current.Kind().String(), vr.String())
@@ -656,8 +688,14 @@ func (vr *variableResolver) resolveSubscript(
 			return reflect.Value{}, true, nil
 		}
 		svResolved := sv.getResolvedValue()
-		if svResolved.IsValid() && svResolved.Type().AssignableTo(current.Type().Key()) {
-			return current.MapIndex(svResolved), false, nil
+		keyType := current.Type().Key()
+		if svResolved.IsValid() && svResolved.Comparable() {
+			if svResolved.Type().AssignableTo(keyType) {
+				return current.MapIndex(svResolved), false, nil
+			}
+			if keyType.Kind() == reflect.String && svResolved.Kind() == reflect.String {
+				return current.MapIndex(svResolved.Convert(keyType)), false, nil
+			}
 		}
 		return reflect.Value{}, true, nil
 	default:
@@ -675,6 +713,9 @@ func (vr *variableResolver) handleFunctionCall(
 ) (reflect.Value, bool, error) {
 	if current.Kind() != reflect.Func {
 		return reflect.Value{}, false, fmt.Errorf("'%s' is not a function (it is %s)", vr.String(), current.Kind().String())
+	}
+	if current.IsNil() {
+		return reflect.Value{}, false, nil
 	}
 
 	if !isBoundMethod && current.CanInterface() {
@@ -867,6 +908,11 @@ func (vr *variableResolver) getFnArgType(t reflect.Type, idx, numArgs int, isVar
 
 // convertArgToParam converts an evaluated Value to a reflect.Value suitable for function call.
 func (vr *variableResolver) convertArgToParam(pv Value, fnArg reflect.Type, idx int, isVariadic bool) (reflect.Value, error) {
+	ut := pv.unpackedValue()
+	if ut.IsValid() && ut.Type() == fnArg {
+		return ut, nil
+	}
+
 	// A nil argument becomes the zero value of an interface parameter.
 	if pv.IsNil() {
 		if fnArg.Kind() == reflect.Interface {
@@ -880,8 +926,7 @@ func (vr *variableResolver) convertArgToParam(pv Value, fnArg reflect.Type, idx 
 			idx, vr.String(), fnArg.String(), nil)
 	}
 
-	ut := pv.unpackedValue()
-	if ut.IsValid() && (ut.Type() == fnArg || (fnArg.Kind() == reflect.Interface && ut.Type().Implements(fnArg))) {
+	if ut.IsValid() && fnArg.Kind() == reflect.Interface && ut.Type().Implements(fnArg) {
 		return ut, nil
 	}
 
@@ -1039,6 +1084,7 @@ func (v *nodeFilteredVariable) writeTo(ctx *ExecutionContext, writer TemplateWri
 func (p *Parser) parseArray() (IEvaluator, error) {
 	resolver := &variableResolver{
 		locationToken: p.Current(),
+		isArray:       true,
 	}
 	p.Consume() // We consume '['
 
@@ -1095,12 +1141,15 @@ func (p *Parser) parseNumberLiteral(sign int, numToken *Token, locToken *Token) 
 		val := float64(sign) * f
 		return &floatResolver{locationToken: locToken, val: val, cachedVal: AsValue(val)}, nil
 	}
-	i, err := strconv.Atoi(numToken.Val)
+	numStr := numToken.Val
+	if sign < 0 {
+		numStr = "-" + numStr
+	}
+	i, err := strconv.Atoi(numStr)
 	if err != nil {
 		return nil, p.Error(err.Error(), numToken)
 	}
-	val := sign * i
-	return &intResolver{locationToken: locToken, val: val, cachedVal: asIntValue(val)}, nil
+	return &intResolver{locationToken: locToken, val: i, cachedVal: asIntValue(i)}, nil
 }
 
 // IDENT | IDENT.(IDENT|NUMBER)... | IDENT[expr]... | "[" [ expr {, expr}] "]"
@@ -1238,7 +1287,15 @@ variableLoop:
 			// Function call
 			// FunctionName '(' Comma-separated list of expressions ')'
 			part := resolver.parts[len(resolver.parts)-1]
-			part.isFunctionCall = true
+			if part.isFunctionCall {
+				part = &variablePart{
+					typ:            varTypeCall,
+					isFunctionCall: true,
+				}
+				resolver.parts = append(resolver.parts, part)
+			} else {
+				part.isFunctionCall = true
+			}
 			if err := p.parseCallArguments(part); err != nil {
 				return nil, err
 			}
