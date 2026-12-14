@@ -10,7 +10,7 @@ blocks:
       jobs:
         - name: go test
           commands:
-            - sem-version go 1.25
+            - sem-version go 1.27
             - export GOPATH=~/go
             - "export PATH=/home/semaphore/go/bin:$PATH"
             - checkout

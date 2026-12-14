@@ -6,7 +6,7 @@
 ## Project Overview
 
 - **Repository**: github.com/flosch/pongo2
-- **Language**: Go (minimum Go 1.25 for v7)
+- **Language**: Go (minimum Go 1.27 for v7)
 - **License**: MIT
 - **Documentation**: https://pkg.go.dev/github.com/flosch/pongo2
 

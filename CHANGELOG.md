@@ -78,6 +78,10 @@ This release brings pongo2 significantly closer to Django template behavior.
 - Fix API signatures in extension guides: `*Error` → `error` return types, `TagExists` → `BuiltinTagExists`, `INodeTag.Execute` return type, TokenType enum ordering.
 - Update version to 7.0.0-alpha.2, move built-in filters out of addons list, update godoc links to `/v7`.
 
+### Other
+
+- Go 1.27 is now the minimum required Go version.
+
 ## v7.0.0-alpha.1
 
 ### Features
