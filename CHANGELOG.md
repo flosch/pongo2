@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## v8.0.1
+
+pongo2 v8.0.1 is a security release: `urlize` and `urlizetrunc` link URLs without a scheme to `https://`. This changes their output, so the entry is marked **[Backwards-Incompatible]**, but it ships as a patch release so that v8 users get it without changing their import path.
 
 ### Security
 
