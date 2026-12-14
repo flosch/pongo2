@@ -57,8 +57,12 @@ func builtinRange(ctx *ExecutionContext, args ...*Value) ([]int, error) {
 	if n > maxRangeItems {
 		return nil, fmt.Errorf("range of %d numbers is too large (max is %d)", n, maxRangeItems)
 	}
-	// Like a list literal, each number counts as one byte of the value limit.
+	// Like a list literal, each number counts as one byte of the value limit,
+	// and materializing n numbers counts towards the step limit.
 	if err := ctx.checkValueBytes(int(n), nil); err != nil {
+		return nil, err
+	}
+	if err := ctx.countSteps(int(n)); err != nil {
 		return nil, err
 	}
 	items := make([]int, n)

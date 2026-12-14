@@ -270,10 +270,17 @@ func evalRelOp(ctx *ExecutionContext, op relOp, opToken *Token, v1, v2 *Value) (
 		return v1.EqualValueTo(v2), nil
 	case opRelNe:
 		return !v1.EqualValueTo(v2), nil
-	case opRelIn:
-		return v2.Contains(v1), nil
-	case opRelNotIn:
-		return !v2.Contains(v1), nil
+	case opRelIn, opRelNotIn:
+		if v2.IsSliceOrArray() {
+			if err := ctx.countSteps(v2.Len()); err != nil {
+				return false, err
+			}
+		}
+		found := v2.Contains(v1)
+		if op == opRelNotIn {
+			return !found, nil
+		}
+		return found, nil
 	default:
 		return false, ctx.Error(fmt.Sprintf("unimplemented: %s", opToken.Val), opToken)
 	}

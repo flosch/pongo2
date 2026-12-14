@@ -43,6 +43,8 @@ func TestLimitsStopResourceExhaustion(t *testing.T) {
 		"escapeseq amplification":   `{{ angles|escapeseq }}`,
 		"make_list amplification":   `{{ bigstr|make_list }}`,
 		"join large strings empty":  `{{ biglist|join:"" }}`,
+		"repeated range allocation": `{% for i in "` + strings.Repeat("x", 50) + `" %}{% set r = range(5000) %}{% endfor %}`,
+		"repeated slice in scan":    `{% set r = range(10000) %}{% for i in "` + strings.Repeat("x", 20) + `" %}{% if -1 in r %}x{% endif %}{% endfor %}`,
 	}
 	limits := pongo2.Limits{MaxSteps: 100000, MaxOutputBytes: 1 << 20, MaxValueBytes: 1 << 16}
 	pStr := strings.Repeat("p", 1000)
