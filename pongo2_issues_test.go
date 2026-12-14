@@ -3969,3 +3969,66 @@ func TestIssue342AddLikeDjango(t *testing.T) {
 		})
 	}
 }
+
+func TestIssue330ImportedMacrosCallTheirSiblings(t *testing.T) {
+	memFS := fstest.MapFS{
+		"macros.j2": {Data: []byte(`{% macro child() %}Child{% endmacro %}` +
+			`{% macro main() export %}Main calls {{ child() }}{% endmacro %}`)},
+		"form.j2": {Data: []byte(`{% macro form_field(name, label="L") export %}[{{ name }}|{{ label }}]{% endmacro %}` +
+			`{% macro text_input(name) export %}some {{ form_field(name, "x") }}{% endmacro %}`)},
+		"chain.j2": {Data: []byte(`{% macro c() %}C{% endmacro %}{% macro b() %}B{{ c() }}{% endmacro %}` +
+			`{% macro a() export %}A{{ b() }}{% endmacro %}`)},
+		"helper.j2": {Data: []byte(`{% macro h() export %}H{% endmacro %}`)},
+		"nested.j2": {Data: []byte(`{% import "helper.j2" h %}{% macro n() export %}N{{ h() }}{% endmacro %}`)},
+		"tree.j2":   {Data: []byte(`{% macro tree(n) export %}{{ n.ID }}{% for c in n.Children %}({{ tree(c) }}){% endfor %}{% endmacro %}`)},
+		"args.j2":   {Data: []byte(`{% macro child() %}macro{% endmacro %}{% macro main(child) export %}{{ child }}{% endmacro %}`)},
+		"base.j2":   {Data: []byte(`[{% block content %}{% endblock %}]`)},
+
+		"test1.j2":       {Data: []byte(`{% import "macros.j2" main %}{{ main() }}`)},
+		"form_page.j2":   {Data: []byte(`{% import "form.j2" text_input %}{{ text_input("n") }}`)},
+		"chain_page.j2":  {Data: []byte(`{% import "chain.j2" a %}{{ a() }}`)},
+		"nested_page.j2": {Data: []byte(`{% import "nested.j2" n %}{{ n() }}`)},
+		"tree_page.j2":   {Data: []byte(`{% import "tree.j2" tree as t %}{{ t(root) }}`)},
+		"args_page.j2":   {Data: []byte(`{% import "args.j2" main %}{{ main("arg") }}`)},
+		"own_page.j2":    {Data: []byte(`{% macro child() %}caller{% endmacro %}{% import "macros.j2" main %}{{ main() }} {{ child() }}`)},
+		"child_page.j2":  {Data: []byte(`{% extends "base.j2" %}{% import "macros.j2" main %}{% block content %}{{ main() }}{% endblock %}`)},
+	}
+	tests := []struct {
+		file string
+		want string
+	}{
+		{"test1.j2", "Main calls Child"},
+		{"form_page.j2", "some [n|x]"},
+		{"chain_page.j2", "ABC"},
+		{"nested_page.j2", "NH"},
+		{"tree_page.j2", "1(2(3))(4)"},
+		{"args_page.j2", "arg"},
+		{"own_page.j2", "Main calls Child caller"},
+		{"child_page.j2", "[Main calls Child]"},
+	}
+	ctx := pongo2.Context{"root": &issue330Node{ID: 1, Children: []*issue330Node{
+		{ID: 2, Children: []*issue330Node{{ID: 3}}}, {ID: 4},
+	}}}
+	for _, tt := range tests {
+		t.Run(tt.file, func(t *testing.T) {
+			set := pongo2.NewSet("issue-330-"+tt.file, pongo2.NewFSLoader(memFS))
+			tpl, err := set.FromFile(tt.file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := tpl.Execute(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tt.want {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// issue330Node is a tree node for the recursive macro test of issue 330.
+type issue330Node struct {
+	ID       int
+	Children []*issue330Node
+}

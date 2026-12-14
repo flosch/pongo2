@@ -124,6 +124,10 @@ type Template struct {
 	// template's top level outside of blocks is not executed itself.
 	definitions []INode
 
+	// referenced holds the names of definitions that the template refers to
+	// besides defining them; only these are needed by imported macros.
+	referenced map[string]bool
+
 	// Options allow you to change the behavior of template-engine.
 	// You can change the options before calling the Execute method.
 	// Includes settings like TrimBlocks and LStripBlocks for whitespace control.
@@ -332,6 +336,40 @@ func (tpl *Template) executeInRender(context Context, writer TemplateWriter, ren
 
 	// Run the selected document
 	return parent.root.Execute(ctx, writer)
+}
+
+// collectDefinitions records the top-level macros and imports of tpl and which
+// of their names occur in tpl apart from their definition.
+func (tpl *Template) collectDefinitions() {
+	counts := make(map[string]int)
+	for _, node := range tpl.root.Nodes {
+		switch node := node.(type) {
+		case *tagMacroNode:
+			tpl.definitions = append(tpl.definitions, node)
+			counts[node.name] = 0
+		case *tagImportNode:
+			tpl.definitions = append(tpl.definitions, node)
+			for name := range node.macros {
+				counts[name] = 0
+			}
+		}
+	}
+	if len(counts) == 0 {
+		return
+	}
+	for _, t := range tpl.tokens {
+		if _, ok := counts[t.Val]; ok && t.Typ == TokenIdentifier {
+			counts[t.Val]++
+		}
+	}
+	for name, n := range counts {
+		if n > 1 {
+			if tpl.referenced == nil {
+				tpl.referenced = make(map[string]bool)
+			}
+			tpl.referenced[name] = true
+		}
+	}
 }
 
 // registerDefinitions registers the top-level macros and imports of tpl and

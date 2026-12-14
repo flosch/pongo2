@@ -179,6 +179,25 @@ Use `{% import %}` to bring exported macros into another template:
 - **filename** - Path to the template containing exported macros
 - **macros** - Comma-separated list of macro names to import
 
+### Helper Macros of Imported Files
+
+An imported macro can call the other macros and imports at the top level of its own file, also those that are not exported, like in Jinja2. They take precedence over macros of the importing template with the same name:
+
+```django
+{# macros/forms.html #}
+{% macro field_label(text) %}<label>{{ text }}</label>{% endmacro %}
+
+{% macro input(name, label) export %}
+  {{ field_label(label) }}
+  <input name="{{ name }}">
+{% endmacro %}
+```
+
+```django
+{% import "macros/forms.html" input %}
+{{ input("email", "Email") }}   {# field_label works without being imported #}
+```
+
 ### Aliasing Imported Macros
 
 Use `as` to rename macros when importing:

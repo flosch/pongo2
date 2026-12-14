@@ -38,18 +38,16 @@ import (
 type tagImportNode struct {
 	position *Token
 	filename string
+	source   *Template                // the imported template
 	macros   map[string]*tagMacroNode // alias/name -> macro instance
 }
 
 // Execute registers imported macros as callable functions in the private context.
 // Each macro becomes available under its name (or alias) as a function.
 func (node *tagImportNode) Execute(ctx *ExecutionContext, writer TemplateWriter) error {
+	scope := newMacroScope(ctx, node.source)
 	for name, macro := range node.macros {
-		func(name string, macro *tagMacroNode) {
-			ctx.Private[name] = func(args ...*Value) (*Value, error) {
-				return macro.callNested(ctx, args...)
-			}
-		}(name, macro)
+		ctx.Private[name] = macro.importedFunc(ctx, scope)
 	}
 	return nil
 }
@@ -77,6 +75,7 @@ func tagImportParser(doc *Parser, start *Token, arguments *Parser) (INodeTag, er
 		return nil, updateErrorToken(err, doc.template, start)
 	}
 	importNode.filename = tpl.name
+	importNode.source = tpl
 
 	// The imported template is never executed itself, so apply its
 	// TrimBlocks/LStripBlocks options to the imported macro bodies now. Its

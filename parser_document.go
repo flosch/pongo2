@@ -47,12 +47,7 @@ func (tpl *Template) parse() error {
 		return err
 	}
 	tpl.root = doc
-	for _, node := range doc.Nodes {
-		switch node.(type) {
-		case *tagMacroNode, *tagImportNode:
-			tpl.definitions = append(tpl.definitions, node)
-		}
-	}
+	tpl.collectDefinitions()
 	return nil
 }
 
