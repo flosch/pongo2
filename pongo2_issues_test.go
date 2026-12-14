@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"path"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -3112,5 +3113,84 @@ func TestIssue373(t *testing.T) {
 	}
 	if want := "header|body"; got != want {
 		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// baseDirLoader resolves names below a fixed base directory, like a
+// LocalFilesystemLoader, but finds no templates.
+type baseDirLoader struct {
+	DummyLoader
+	baseDir string
+}
+
+// Abs joins a relative name onto the loader's base directory.
+func (l *baseDirLoader) Abs(base, name string) string {
+	if path.IsAbs(name) {
+		return name
+	}
+	return path.Join(l.baseDir, name)
+}
+
+// TestIssue313 checks that FromCache lets every loader resolve the requested
+// name itself instead of only the name the first loader resolved.
+// See: https://github.com/flosch/pongo2/issues/313
+func TestIssue313(t *testing.T) {
+	memFS := fstest.MapFS{
+		"page.tpl": &fstest.MapFile{Data: []byte("hello {{ name }}")},
+	}
+	set := pongo2.NewSet("issue313", &baseDirLoader{baseDir: "/templates"}, pongo2.NewFSLoader(memFS))
+
+	first, err := set.FromCache("page.tpl")
+	if err != nil {
+		t.Fatalf("FromCache: %v", err)
+	}
+	got, err := first.Execute(pongo2.Context{"name": "world"})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if want := "hello world"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+
+	second, err := set.FromCache("page.tpl")
+	if err != nil {
+		t.Fatalf("FromCache (cached): %v", err)
+	}
+	if second != first {
+		t.Error("second FromCache call did not return the cached template")
+	}
+
+	set.CleanCache("page.tpl")
+	third, err := set.FromCache("page.tpl")
+	if err != nil {
+		t.Fatalf("FromCache (after CleanCache): %v", err)
+	}
+	if third == first {
+		t.Error("CleanCache did not evict the cached template")
+	}
+
+	// The first loader resolves both names to /templates/page.tpl, but no
+	// loader can load this one, so the cached page.tpl must not be served.
+	if _, err := set.FromCache("/templates/page.tpl"); err == nil {
+		t.Error("FromCache served a template cached under another name")
+	}
+
+	// Spellings that every loader resolves alike share one cache entry, so
+	// arbitrary spellings of one file cannot grow the cache without bound.
+	alias, err := set.FromCache("./page.tpl")
+	if err != nil {
+		t.Fatalf("FromCache (alias): %v", err)
+	}
+	if alias != third {
+		t.Error("FromCache cached ./page.tpl separately from page.tpl")
+	}
+
+	set.CleanCache("./page.tpl")
+	fourth, err := set.FromCache("page.tpl")
+	if err != nil {
+		t.Fatalf("FromCache (after CleanCache by alias): %v", err)
+	}
+	if fourth == third {
+		t.Error("CleanCache by alias did not evict the cached template")
 	}
 }

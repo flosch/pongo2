@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 )
@@ -61,7 +62,7 @@ type TemplateSet struct {
 	bannedTags           map[string]bool
 	bannedFilters        map[string]bool
 
-	// Template cache (for FromCache())
+	// Template cache (for FromCache()), keyed by cacheKey()
 	templateCache      map[string]*Template
 	templateCacheMutex sync.Mutex
 
@@ -305,6 +306,16 @@ func (set *TemplateSet) resolveTemplate(tpl *Template, path string) (name string
 	return path, nil, nil, fmt.Errorf("unable to resolve template")
 }
 
+// cacheKey returns the template cache key of filename: the paths all loaders
+// resolve it to, so names share a key exactly if they load the same template.
+func (set *TemplateSet) cacheKey(filename string) string {
+	paths := make([]string, len(set.loaders))
+	for i, loader := range set.loaders {
+		paths[i] = set.resolveFilenameForLoader(loader, nil, filename)
+	}
+	return strings.Join(paths, "\x00")
+}
+
 // CleanCache cleans the template cache. If filenames is not empty,
 // it will remove the template caches of those filenames.
 // Or it will empty the whole template cache. It is thread-safe.
@@ -317,7 +328,7 @@ func (set *TemplateSet) CleanCache(filenames ...string) {
 	}
 
 	for _, filename := range filenames {
-		delete(set.templateCache, set.resolveFilename(nil, filename))
+		delete(set.templateCache, set.cacheKey(filename))
 	}
 }
 
@@ -332,20 +343,20 @@ func (set *TemplateSet) FromCache(filename string) (*Template, error) {
 		return set.FromFile(filename)
 	}
 	// Cache the template
-	cleanedFilename := set.resolveFilename(nil, filename)
+	key := set.cacheKey(filename)
 
 	set.templateCacheMutex.Lock()
 	defer set.templateCacheMutex.Unlock()
 
-	tpl, has := set.templateCache[cleanedFilename]
+	tpl, has := set.templateCache[key]
 
 	// Cache miss
 	if !has {
-		tpl, err := set.FromFile(cleanedFilename)
+		tpl, err := set.FromFile(filename)
 		if err != nil {
 			return nil, err
 		}
-		set.templateCache[cleanedFilename] = tpl
+		set.templateCache[key] = tpl
 		return tpl, nil
 	}
 
