@@ -1300,7 +1300,7 @@ func TestDictsortHelperEdgeCases(t *testing.T) {
 	t.Run("struct with unexported fields", func(t *testing.T) {
 		type privateStruct struct {
 			Name    string
-			private int //nolint:unused
+			private int //nolint:unused // exercises sorting of structs with unexported fields
 		}
 		input := []privateStruct{
 			{Name: "Charlie"},

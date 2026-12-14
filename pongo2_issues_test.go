@@ -380,8 +380,8 @@ func TestIssue209(t *testing.T) {
 			expected: "not found",
 		},
 		{
-			name:     "double negation - not not in",                               //nolint:dupword
-			template: `{% if not not "Hello" in text %}yes{% else %}no{% endif %}`, //nolint:dupword
+			name:     "double negation - not not in",                               //nolint:dupword // the repeated "not" is the case under test
+			template: `{% if not not "Hello" in text %}yes{% else %}no{% endif %}`, //nolint:dupword // the repeated "not" is the case under test
 			context:  pongo2.Context{"text": "Hello World"},
 			expected: "yes",
 		},
