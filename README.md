@@ -104,9 +104,11 @@ implementation (`os.DirFS`, `embed.FS` and `fstest.MapFS` reject it,
 custom implementations may not).
 
 **Treat template filenames as trusted input.** If your application cannot
-guarantee that, validate the filename before handing it to pongo2, or wrap
-the loader with a custom `TemplateLoader.Abs` that rejects absolute paths
-and `..` segments. See [Security and Sandboxing](docs/security-sandboxing.md)
+guarantee that, validate the filename before handing it to pongo2, or use a
+loader that confines access in `Get` (not in `Abs`, which pongo2 does not
+call for every lookup), e.g. `pongo2.NewFSLoader(root.FS())` with an
+[`os.Root`](https://pkg.go.dev/os#Root). See
+[Security and Sandboxing](docs/security-sandboxing.md#custom-loaders-for-real-security)
 for details.
 
 ## Caveats

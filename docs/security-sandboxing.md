@@ -263,41 +263,48 @@ set.BanTag("extends")   // Prevent {% extends %}
 
 ### Custom Loaders for Real Security
 
-Implement a custom loader with additional restrictions:
+Enforce restrictions in `Get`, not in `Abs`: pongo2 does not call `Abs` for every lookup (for example, `{% ssi %}` in a template created with `FromString` passes its filename straight to `Get`).
+
+[`os.Root`](https://pkg.go.dev/os#Root) confines file access to a directory: it rejects absolute paths, `..` escapes and symlinks that point outside of it. The simplest confined loader wraps its `fs.FS`:
 
 ```go
+root, err := os.OpenRoot("/var/templates")
+if err != nil {
+    return err
+}
+set := pongo2.NewSet("app", pongo2.NewFSLoader(root.FS()))
+```
+
+For additional restrictions, implement a custom loader on top of `os.Root`:
+
+```go
+// SecureLoader serves only files inside its root directory that have an allowed extension.
 type SecureLoader struct {
-    baseDir    string
+    root       *os.Root
     allowedExt []string
 }
 
-func (l *SecureLoader) Abs(base, name string) string {
-    // Resolve path relative to base directory
-    resolved := filepath.Join(filepath.Dir(base), name)
-
-    // Ensure result is within allowed directory
-    if !strings.HasPrefix(resolved, l.baseDir) {
-        return "" // Return empty to indicate not found
+// NewSecureLoader confines all template lookups to baseDir.
+func NewSecureLoader(baseDir string, allowedExt ...string) (*SecureLoader, error) {
+    root, err := os.OpenRoot(baseDir)
+    if err != nil {
+        return nil, err
     }
-
-    return resolved
+    return &SecureLoader{root: root, allowedExt: allowedExt}, nil
 }
 
+// Abs resolves name relative to the including template; it is not a security check.
+func (l *SecureLoader) Abs(base, name string) string {
+    return filepath.Join(filepath.Dir(base), name)
+}
+
+// Get opens path inside the root after checking its extension.
 func (l *SecureLoader) Get(path string) (io.Reader, error) {
-    // Check file extension
-    ext := filepath.Ext(path)
-    allowed := false
-    for _, e := range l.allowedExt {
-        if ext == e {
-            allowed = true
-            break
-        }
-    }
-    if !allowed {
+    if ext := filepath.Ext(path); !slices.Contains(l.allowedExt, ext) {
         return nil, fmt.Errorf("file extension not allowed: %s", ext)
     }
-
-    return os.Open(path)
+    // os.Root rejects paths that leave the root; pongo2 closes the returned file.
+    return l.root.Open(path)
 }
 ```
 
