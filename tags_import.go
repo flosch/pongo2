@@ -79,6 +79,11 @@ func tagImportParser(doc *Parser, start *Token, arguments *Parser) (INodeTag, er
 		return nil, updateErrorToken(err, doc.template, start)
 	}
 
+	// The imported template is never executed itself, so apply its
+	// TrimBlocks/LStripBlocks options to the imported macro bodies now. Its
+	// options are fixed already, as this private instance is not exposed.
+	tpl.whitespaceOnce.Do(tpl.applyWhitespaceOptions)
+
 	for arguments.Remaining() > 0 {
 		macroNameToken := arguments.MatchType(TokenIdentifier)
 		if macroNameToken == nil {

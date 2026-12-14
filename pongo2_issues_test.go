@@ -3055,3 +3055,37 @@ func TestBugSafeFilterChainLikeDjango(t *testing.T) {
 		})
 	}
 }
+
+// TestBugTrimBlocksImportedMacro tests that TrimBlocks/LStripBlocks also apply
+// to the body of a macro imported from another template.
+// Bug: the imported template is never executed itself, so its tokens were
+// never trimmed and imported macros kept the whitespace around block tags.
+func TestBugTrimBlocksImportedMacro(t *testing.T) {
+	memFS := fstest.MapFS{
+		"macros.tpl": &fstest.MapFile{
+			Data: []byte("{% macro m() export %}\nM\n  {% endmacro %}"),
+		},
+		"user.tpl": &fstest.MapFile{
+			Data: []byte(`{% import "macros.tpl" m %}[{{ m() }}]`),
+		},
+	}
+	set := pongo2.NewSet("import-trim", pongo2.NewFSLoader(memFS))
+	set.Options.TrimBlocks = true
+	set.Options.LStripBlocks = true
+
+	tpl, err := set.FromFile("user.tpl")
+	if err != nil {
+		t.Fatalf("parse error: %v", err)
+	}
+
+	const want = "[M\n]"
+	for i := 1; i <= 2; i++ {
+		got, err := tpl.Execute(nil)
+		if err != nil {
+			t.Fatalf("render %d: execute error: %v", i, err)
+		}
+		if got != want {
+			t.Errorf("render %d: got %q, want %q", i, got, want)
+		}
+	}
+}

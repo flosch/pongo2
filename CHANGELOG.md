@@ -15,7 +15,7 @@ This release brings pongo2 significantly closer to Django template behavior.
 - **`center`**: Corrected padding direction to match Django/Python `str.center()`.
 - **`wordwrap`**: Wraps at character width instead of word count; normalize `\r\n` and `\r` to `\n` before wrapping.
 - **`truncatewords`/`truncatewords_html`**: Use unicode ellipsis (\u2026) instead of three dots.
-- **`TrimBlocks`/`LStripBlocks`**: Also applied to parent templates of an `{% extends %}` chain, not only to the executed child template (#386).
+- **`TrimBlocks`/`LStripBlocks`**: Also applied to parent templates of an `{% extends %}` chain and to macros imported with `{% import %}`, not only to the executed template (#386).
 
 ### Bug Fixes
 
