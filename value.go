@@ -133,10 +133,14 @@ func (v *Value) isMarkedSafe() bool {
 	return false
 }
 
+// maxDerefDepth bounds pointer/interface dereferencing so cyclic pointers
+// cannot cause an infinite loop.
+const maxDerefDepth = 64
+
 func (v *Value) getResolvedValue() reflect.Value {
 	rv := v.val
 	// Unwrap pointers and interfaces to get to the underlying value
-	for rv.IsValid() && (rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface) {
+	for depth := 0; depth < maxDerefDepth && rv.IsValid() && (rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface); depth++ {
 		rv = rv.Elem()
 	}
 	return rv
@@ -181,7 +185,7 @@ func (v *Value) IsNumber() bool {
 
 // IsTime checks whether the underlying value is a time.Time.
 func (v *Value) IsTime() bool {
-	rv := v.unpackedValue()
+	rv := v.getResolvedValue()
 	return rv.IsValid() && rv.Type() == typeOfTime
 }
 
@@ -235,6 +239,21 @@ func (v *Value) String() string {
 	}
 }
 
+// floatToInt converts f to int, returning 0 for NaN/Inf and clamping
+// out-of-range magnitudes instead of triggering architecture-dependent overflow.
+func floatToInt(f float64) int {
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0
+	}
+	if f >= float64(math.MaxInt) {
+		return math.MaxInt
+	}
+	if f <= float64(math.MinInt) {
+		return math.MinInt
+	}
+	return int(f)
+}
+
 // Integer returns the underlying value as an integer (converts the underlying
 // value, if necessary). If it's not possible to convert the underlying value,
 // it will return 0.
@@ -250,14 +269,17 @@ func (v *Value) Integer() int {
 		}
 		return int(u)
 	case reflect.Float32, reflect.Float64:
-		return int(rv.Float())
+		return floatToInt(rv.Float())
 	case reflect.String:
-		// Try to convert from string to int (base 10)
-		f, err := strconv.ParseFloat(rv.String(), 64)
+		s := rv.String()
+		if i, err := strconv.ParseInt(s, 10, 64); err == nil {
+			return int(i)
+		}
+		f, err := strconv.ParseFloat(s, 64)
 		if err != nil {
 			return 0
 		}
-		return int(f)
+		return floatToInt(f)
 	default:
 		logf("Value.Integer() not available for type: %s\n", rv.Kind().String())
 		return 0
@@ -306,7 +328,7 @@ func (v *Value) Bool() bool {
 // Time returns the underlying value as time.Time.
 // If the underlying value is not a time.Time, it returns the zero value of time.Time.
 func (v *Value) Time() time.Time {
-	rv := v.unpackedValue()
+	rv := v.getResolvedValue()
 	if rv.IsValid() && rv.Type() == typeOfTime && rv.CanInterface() {
 		return rv.Interface().(time.Time)
 	}
@@ -461,11 +483,14 @@ func (v *Value) Contains(other *Value) bool {
 	case reflect.Struct:
 		return exportedFieldByName(baseValue, other.String()).IsValid()
 	case reflect.Map:
-		// We can't check against invalid types
+		// We can't check against invalid or unhashable types.
 		if !other.val.IsValid() {
 			return false
 		}
 		otherResolved := other.getResolvedValue()
+		if !otherResolved.IsValid() || !otherResolved.Comparable() {
+			return false
+		}
 		// Ensure that map key type is equal to the resolved other type.
 		if baseValue.Type().Key() != otherResolved.Type() {
 			return false
@@ -559,15 +584,21 @@ func (v *Value) GetItem(key *Value) *Value {
 		var mapKey reflect.Value
 		switch mapKeyType.Kind() {
 		case reflect.String:
-			mapKey = reflect.ValueOf(keyStr)
+			mapKey = reflect.ValueOf(keyStr).Convert(mapKeyType)
 		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-			mapKey = reflect.ValueOf(key.Integer()).Convert(mapKeyType)
+			n, ok := exactInt64(key)
+			if !ok || reflect.Zero(mapKeyType).OverflowInt(n) {
+				return valueNil
+			}
+			mapKey = reflect.ValueOf(n).Convert(mapKeyType)
 		default:
-			// Try direct conversion if the key type matches
+			// Try direct conversion if the key type matches and is hashable.
 			keyResolved := key.getResolvedValue()
-			if keyResolved.IsValid() && keyResolved.Type().ConvertibleTo(mapKeyType) {
-				mapKey = keyResolved.Convert(mapKeyType)
-			} else {
+			if !keyResolved.IsValid() || !keyResolved.Comparable() || !keyResolved.Type().ConvertibleTo(mapKeyType) {
+				return valueNil
+			}
+			mapKey = keyResolved.Convert(mapKeyType)
+			if !mapKey.Comparable() {
 				return valueNil
 			}
 		}
@@ -717,6 +748,89 @@ func (v *Value) Interface() any {
 	return nil
 }
 
+// isUnsignedKind reports whether k is an unsigned integer reflect.Kind.
+func isUnsignedKind(k reflect.Kind) bool {
+	switch k {
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return true
+	default:
+		return false
+	}
+}
+
+// exactInt64 extracts an exact int64 from an integer or base-10 integer string.
+func exactInt64(v *Value) (int64, bool) {
+	rv := v.getResolvedValue()
+	switch rv.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return rv.Int(), true
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		u := rv.Uint()
+		if u > math.MaxInt64 {
+			return 0, false
+		}
+		return int64(u), true
+	case reflect.String:
+		n, err := strconv.ParseInt(rv.String(), 10, 64)
+		return n, err == nil
+	default:
+		return 0, false
+	}
+}
+
+// compareIntegers compares two integer reflect.Values accurately across signed
+// and unsigned kinds without precision loss or clamping.
+func compareIntegers(a, b reflect.Value) int {
+	aUnsigned := isUnsignedKind(a.Kind())
+	bUnsigned := isUnsignedKind(b.Kind())
+	switch {
+	case !aUnsigned && !bUnsigned:
+		ai, bi := a.Int(), b.Int()
+		if ai < bi {
+			return -1
+		}
+		if ai > bi {
+			return 1
+		}
+		return 0
+	case aUnsigned && bUnsigned:
+		au, bu := a.Uint(), b.Uint()
+		if au < bu {
+			return -1
+		}
+		if au > bu {
+			return 1
+		}
+		return 0
+	case aUnsigned:
+		bi := b.Int()
+		if bi < 0 {
+			return 1
+		}
+		au, bu := a.Uint(), uint64(bi)
+		if au < bu {
+			return -1
+		}
+		if au > bu {
+			return 1
+		}
+		return 0
+	default:
+		ai := a.Int()
+		if ai < 0 {
+			return -1
+		}
+		au, bu := uint64(ai), b.Uint()
+		if au < bu {
+			return -1
+		}
+		if au > bu {
+			return 1
+		}
+		return 0
+	}
+}
+
 // EqualValueTo checks whether two values are containing the same value or object (if comparable).
 func (v *Value) EqualValueTo(other *Value) bool {
 	// Handle numeric comparison: float vs int should compare by value (e.g., 8.0 == 8)
@@ -727,26 +841,48 @@ func (v *Value) EqualValueTo(other *Value) bool {
 			return v.Float() == other.Float()
 		}
 		// Both are integers (includes uint vs int)
-		return v.Integer() == other.Integer()
+		return compareIntegers(v.getResolvedValue(), other.getResolvedValue()) == 0
 	}
 	if v.IsTime() && other.IsTime() {
 		return v.Time().Equal(other.Time())
 	}
-	// Handle nil/undefined values (see issue #341)
-	// Two nil values are considered equal
-	if !v.val.IsValid() && !other.val.IsValid() {
+	// Handle nil/undefined and typed nil values (see issue #341).
+	vNil, oNil := v.IsNil(), other.IsNil()
+	if vNil && oNil {
 		return true
 	}
-	// One nil and one non-nil are not equal
-	if !v.val.IsValid() || !other.val.IsValid() {
+	if vNil || oNil {
 		return false
 	}
-	// Note: reflect.Value.Equal() and Value.Comparable() (Go 1.20+) were considered
-	// but benchmarking showed they are slower. Type().Comparable() and
-	// Interface() == Interface() is faster due to Go's interface comparison optimization.
-	return v.val.CanInterface() && other.val.CanInterface() &&
-		v.val.Type().Comparable() && other.val.Type().Comparable() &&
-		v.Interface() == other.Interface()
+	rv1 := v.getResolvedValue()
+	rv2 := other.getResolvedValue()
+	return rv1.CanInterface() && rv2.CanInterface() &&
+		rv1.Comparable() && rv2.Comparable() &&
+		rv1.Interface() == rv2.Interface()
+}
+
+// compareValuesLess defines a strict weak ordering for template sorting:
+// numbers precede non-numbers, integers compare accurately, NaN precedes finite floats,
+// and non-numbers compare lexicographically by string representation.
+func compareValuesLess(vi, vj *Value) bool {
+	ni, nj := vi.IsNumber(), vj.IsNumber()
+	if ni != nj {
+		return ni
+	}
+	if ni && nj {
+		if vi.IsInteger() && vj.IsInteger() {
+			return compareIntegers(vi.getResolvedValue(), vj.getResolvedValue()) < 0
+		}
+		fi, fj := vi.Float(), vj.Float()
+		if math.IsNaN(fi) {
+			return !math.IsNaN(fj)
+		}
+		if math.IsNaN(fj) {
+			return false
+		}
+		return fi < fj
+	}
+	return vi.String() < vj.String()
 }
 
 type sortedKeys []reflect.Value
@@ -756,14 +892,7 @@ func (sk sortedKeys) Len() int {
 }
 
 func (sk sortedKeys) Less(i, j int) bool {
-	vi := &Value{val: sk[i]}
-	vj := &Value{val: sk[j]}
-	switch {
-	case vi.IsNumber() && vj.IsNumber():
-		return vi.Float() < vj.Float()
-	default:
-		return vi.String() < vj.String()
-	}
+	return compareValuesLess(&Value{val: sk[i]}, &Value{val: sk[j]})
 }
 
 func (sk sortedKeys) Swap(i, j int) {
@@ -777,14 +906,7 @@ func (vl valuesList) Len() int {
 }
 
 func (vl valuesList) Less(i, j int) bool {
-	vi := vl[i]
-	vj := vl[j]
-	switch {
-	case vi.IsNumber() && vj.IsNumber():
-		return vi.Float() < vj.Float()
-	default:
-		return vi.String() < vj.String()
-	}
+	return compareValuesLess(vl[i], vl[j])
 }
 
 func (vl valuesList) Swap(i, j int) {

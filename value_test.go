@@ -1,7 +1,9 @@
 package pongo2
 
 import (
+	"math"
 	"testing"
+	"time"
 )
 
 func TestValueIterate(t *testing.T) {
@@ -899,4 +901,135 @@ func TestBugSortedKeysMixedIntFloat(t *testing.T) {
 	if result != expected {
 		t.Errorf("got %q, want %q", result, expected)
 	}
+}
+
+func TestValueSafetyAndComparisons(t *testing.T) {
+	t.Run("EqualValueTo uncomparable dynamic field does not panic", func(t *testing.T) {
+		type Box struct{ V any }
+		a := AsValue(Box{V: []int{1}})
+		b := AsValue(Box{V: []int{1}})
+		if a.EqualValueTo(b) {
+			t.Error("expected false for uncomparable dynamic struct values")
+		}
+		arrA := AsValue([1]any{[]int{1}})
+		arrB := AsValue([1]any{[]int{1}})
+		if arrA.EqualValueTo(arrB) {
+			t.Error("expected false for uncomparable dynamic array values")
+		}
+	})
+
+	t.Run("EqualValueTo uint64 beyond MaxInt and pointers", func(t *testing.T) {
+		if AsValue(uint64(math.MaxUint64)).EqualValueTo(AsValue(int(math.MaxInt))) {
+			t.Error("MaxUint64 must not equal MaxInt")
+		}
+		if AsValue(uint64(math.MaxUint64)).EqualValueTo(AsValue(uint64(math.MaxUint64 - 1))) {
+			t.Error("distinct large uint64 values must not compare equal")
+		}
+		if !AsValue(uint64(42)).EqualValueTo(AsValue(42)) {
+			t.Error("uint64(42) should equal int(42)")
+		}
+		if AsValue(uint64(1)).EqualValueTo(AsValue(-1)) {
+			t.Error("uint64(1) must not equal -1")
+		}
+		s := "hello"
+		if !AsValue(&s).EqualValueTo(AsValue("hello")) {
+			t.Error("*string pointer should equal its dereferenced string")
+		}
+		var nilStr *string
+		if !AsValue(nilStr).EqualValueTo(AsValue(nil)) {
+			t.Error("typed nil pointer should equal nil")
+		}
+	})
+
+	t.Run("IsTime and Time dereference pointer", func(t *testing.T) {
+		now := time.Date(2025, 3, 4, 5, 6, 7, 0, time.UTC)
+		v := AsValue(&now)
+		if !v.IsTime() {
+			t.Fatal("expected IsTime() true for *time.Time")
+		}
+		if !v.Time().Equal(now) {
+			t.Errorf("Time() = %v, want %v", v.Time(), now)
+		}
+		if !v.EqualValueTo(AsValue(now)) {
+			t.Error("*time.Time should equal time.Time")
+		}
+	})
+
+	t.Run("Contains map with typed nil and unhashable struct key", func(t *testing.T) {
+		m := AsValue(map[string]int{"a": 1})
+		if m.Contains(AsValue((*string)(nil))) {
+			t.Error("expected false for typed nil key")
+		}
+		type Key struct{ X any }
+		km := AsValue(map[Key]int{{X: 1}: 1})
+		if km.Contains(AsValue(Key{X: []int{1}})) {
+			t.Error("expected false for unhashable struct key")
+		}
+	})
+
+	t.Run("GetItem named string key, unhashable key, and int map keys", func(t *testing.T) {
+		type Key string
+		nm := AsValue(map[Key]int{"name": 7})
+		if got := nm.GetItem(AsValue("name")).Integer(); got != 7 {
+			t.Errorf("GetItem named string key = %d, want 7", got)
+		}
+
+		am := AsValue(map[any]int{"a": 1})
+		if !am.GetItem(AsValue([]int{1})).IsNil() {
+			t.Error("expected nil for unhashable key on map[any]int")
+		}
+
+		im := AsValue(map[int]string{0: "zero", 5: "five"})
+		if !im.GetItem(AsValue("nonexistent")).IsNil() {
+			t.Error("non-numeric string must not map to key 0 in map[int]string")
+		}
+		if got := im.GetItem(AsValue("5")).String(); got != "five" {
+			t.Errorf("GetItem(\"5\") = %q, want \"five\"", got)
+		}
+
+		i8m := AsValue(map[int8]string{0: "zero"})
+		if !i8m.GetItem(AsValue(256)).IsNil() {
+			t.Error("out-of-range int 256 must not wrap to int8(0)")
+		}
+	})
+
+	t.Run("getResolvedValue terminates on cyclic pointer", func(t *testing.T) {
+		var x any
+		x = &x
+		v := AsValue(x)
+		_ = v.String()
+		_ = v.IsTrue()
+		_ = v.Integer()
+	})
+
+	t.Run("Integer preserves 64-bit strings and rejects NaN/Inf", func(t *testing.T) {
+		if got := AsValue("9007199254740993").Integer(); got != 9007199254740993 {
+			t.Errorf("got %d, want 9007199254740993", got)
+		}
+		if got := AsValue("9223372036854775807").Integer(); got != math.MaxInt64 {
+			t.Errorf("got %d, want %d", got, int64(math.MaxInt64))
+		}
+		if got := AsValue("NaN").Integer(); got != 0 {
+			t.Errorf("Integer(\"NaN\") = %d, want 0", got)
+		}
+		if got := AsValue("Inf").Integer(); got != 0 {
+			t.Errorf("Integer(\"Inf\") = %d, want 0", got)
+		}
+		if got := AsValue(math.NaN()).Integer(); got != 0 {
+			t.Errorf("Integer(NaN) = %d, want 0", got)
+		}
+	})
+
+	t.Run("sorted valuesList is transitive on mixed types and precise on int64", func(t *testing.T) {
+		list := valuesList{AsValue(10), AsValue("2"), AsValue(3)}
+		// Numbers sort before non-numbers, so no cycle 10 < "2" < 3 < 10.
+		if !list.Less(2, 0) || !list.Less(0, 1) || !list.Less(2, 1) {
+			t.Errorf("comparator not transitive: (3<10)=%v (10<\"2\")=%v (3<\"2\")=%v",
+				list.Less(2, 0), list.Less(0, 1), list.Less(2, 1))
+		}
+		big := valuesList{AsValue(int64(1<<53 + 1)), AsValue(int64(1 << 53))}
+		if !big.Less(1, 0) || big.Less(0, 1) {
+			t.Error("int64 values above 2^53 lost precision during sort comparison")
+		}
+	})
 }
