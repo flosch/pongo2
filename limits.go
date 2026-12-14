@@ -98,14 +98,19 @@ func (ctx *ExecutionContext) checkListBytes(list reflect.Value, token *Token) er
 // list item plus the size of the item. It stops once size exceeds limit and
 // does not descend deeper than maxRenderDepth lists.
 func addValueBytes(size int, v reflect.Value, limit, depth int) int {
-	for v.IsValid() && v.Kind() == reflect.Interface {
-		v = v.Elem()
-	}
-	if v.IsValid() && v.Type() == typeOfValuePtr {
-		if v.IsNil() {
-			return size
+	for unwrap := 0; unwrap < maxDerefDepth && v.IsValid(); unwrap++ {
+		if v.Kind() == reflect.Interface {
+			v = v.Elem()
+			continue
 		}
-		v = v.Interface().(*Value).val
+		if v.Type() == typeOfValuePtr {
+			if v.IsNil() {
+				return size
+			}
+			v = v.Interface().(*Value).val
+			continue
+		}
+		break
 	}
 	if !v.IsValid() {
 		return size

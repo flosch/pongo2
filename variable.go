@@ -340,6 +340,8 @@ func (vr *variableResolver) resolveVal(ctx *ExecutionContext) (Value, error) {
 		if idx == 0 {
 			current, isSafe = vr.lookupInitialValue(ctx)
 		} else if part.typ != varTypeCall {
+			// Safety of a container does not carry over to fields, map entries, or indexed elements.
+			isSafe = false
 			var isNil bool
 			var err error
 			current, isBoundMethod, isNil, err = vr.resolveNextPart(ctx, current, part)
@@ -355,14 +357,9 @@ func (vr *variableResolver) resolveVal(ctx *ExecutionContext) (Value, error) {
 			return Value{}, nil
 		}
 
-		// Unpack *Value if needed
+		// Unpack interfaces and nested *Value wrappers if needed.
 		if !isBoundMethod {
 			current, isSafe = vr.unpackValue(current, isSafe)
-
-			// Resolve interface to concrete value
-			if current.Kind() == reflect.Interface {
-				current = current.Elem()
-			}
 		}
 
 		// Handle function call
@@ -396,7 +393,7 @@ func (vr *variableResolver) resolveArrayDefinition(ctx *ExecutionContext) (*Valu
 	if err := ctx.checkListBytes(list, vr.locationToken); err != nil {
 		return nil, err
 	}
-	return &Value{val: list, safe: true}, nil
+	return &Value{val: list}, nil
 }
 
 // lookupInitialValue looks up the first part of the variable in the context.
@@ -418,14 +415,23 @@ func (vr *variableResolver) lookupInitialValue(ctx *ExecutionContext) (reflect.V
 	return reflect.ValueOf(val), false
 }
 
-// unpackValue unpacks a *Value if the current value is of that type.
+// unpackValue unwraps interfaces and nested *Value wrappers from current.
 func (vr *variableResolver) unpackValue(current reflect.Value, isSafe bool) (reflect.Value, bool) {
-	if current.Type() == typeOfValuePtr {
-		tmpValue := current.Interface().(*Value)
-		if tmpValue == nil {
-			return reflect.Value{}, isSafe
+	for depth := 0; depth < maxDerefDepth && current.IsValid(); depth++ {
+		if current.Kind() == reflect.Interface {
+			current = current.Elem()
+			continue
 		}
-		return tmpValue.val, tmpValue.safe
+		if current.Type() == typeOfValuePtr && current.CanInterface() {
+			tmpValue := current.Interface().(*Value)
+			if tmpValue == nil {
+				return reflect.Value{}, false
+			}
+			isSafe = tmpValue.safe
+			current = tmpValue.val
+			continue
+		}
+		break
 	}
 	return current, isSafe
 }
@@ -966,16 +972,8 @@ func (vr *variableResolver) executeCall(
 		}
 	}
 
-	if rv.Type() != typeOfValuePtr {
-		if rv.Kind() == reflect.Interface {
-			rv = rv.Elem()
-		}
-		return rv, false, nil
-	}
-	if val := rv.Interface().(*Value); val != nil {
-		return val.val, val.safe, nil
-	}
-	return reflect.Value{}, false, nil
+	v := valueFromReflect(rv)
+	return v.val, v.safe, nil
 }
 
 func (vr *variableResolver) Evaluate(ctx *ExecutionContext) (*Value, error) {

@@ -69,6 +69,13 @@ func AsValue(i any) *Value {
 		return valueNil
 	}
 	switch v := i.(type) {
+	case *Value:
+		if v == nil {
+			return valueNil
+		}
+		return v
+	case Value:
+		return &v
 	case bool:
 		return asBoolValue(v)
 	case int:
@@ -85,13 +92,48 @@ func AsValue(i any) *Value {
 
 // AsSafeValue works like AsValue, but does not apply the 'escape' filter.
 func AsSafeValue(i any) *Value {
-	if s, ok := i.(string); ok && s == "" {
-		return valueSafeEmpty
+	switch v := i.(type) {
+	case *Value:
+		if v == nil {
+			return &Value{safe: true}
+		}
+		return &Value{val: v.val, safe: true}
+	case Value:
+		return &Value{val: v.val, safe: true}
+	case string:
+		if v == "" {
+			return valueSafeEmpty
+		}
 	}
 	return &Value{
 		val:  reflect.ValueOf(i),
 		safe: true,
 	}
+}
+
+// valueFromReflect unwraps any nested interfaces and *Value wrappers from rv,
+// preserving whether any wrapper was marked safe.
+func valueFromReflect(rv reflect.Value) Value {
+	var safe bool
+	for depth := 0; depth < maxDerefDepth && rv.IsValid(); depth++ {
+		if rv.Kind() == reflect.Interface {
+			rv = rv.Elem()
+			continue
+		}
+		if rv.Type() == typeOfValuePtr && rv.CanInterface() {
+			vp := rv.Interface().(*Value)
+			if vp == nil {
+				return Value{}
+			}
+			if vp.safe {
+				safe = true
+			}
+			rv = vp.val
+			continue
+		}
+		break
+	}
+	return Value{val: rv, safe: safe}
 }
 
 func (v *Value) unpackedValue() reflect.Value {
@@ -139,9 +181,25 @@ const maxDerefDepth = 64
 
 func (v *Value) getResolvedValue() reflect.Value {
 	rv := v.val
-	// Unwrap pointers and interfaces to get to the underlying value
-	for depth := 0; depth < maxDerefDepth && rv.IsValid() && (rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface); depth++ {
-		rv = rv.Elem()
+	// Unwrap interfaces, *Value wrappers, and pointers to get to the underlying value.
+	for depth := 0; depth < maxDerefDepth && rv.IsValid(); depth++ {
+		if rv.Kind() == reflect.Interface {
+			rv = rv.Elem()
+			continue
+		}
+		if rv.Type() == typeOfValuePtr && rv.CanInterface() {
+			vp := rv.Interface().(*Value)
+			if vp == nil {
+				return reflect.Value{}
+			}
+			rv = vp.val
+			continue
+		}
+		if rv.Kind() == reflect.Pointer {
+			rv = rv.Elem()
+			continue
+		}
+		break
 	}
 	return rv
 }
@@ -457,7 +515,8 @@ func (v *Value) Index(i int) *Value {
 		if i < 0 || i >= rv.Len() {
 			return valueNil
 		}
-		return AsValue(rv.Index(i).Interface())
+		item := valueFromReflect(rv.Index(i))
+		return &item
 	case reflect.String:
 		runes := []rune(rv.String())
 		if i < 0 || i >= len(runes) {
@@ -503,11 +562,7 @@ func (v *Value) Contains(other *Value) bool {
 
 	case reflect.Slice, reflect.Array:
 		for i := 0; i < baseValue.Len(); i++ {
-			item := baseValue.Index(i)
-			if item.Kind() == reflect.Interface {
-				item = item.Elem()
-			}
-			itemVal := Value{val: item}
+			itemVal := valueFromReflect(baseValue.Index(i))
 			if other.EqualValueTo(&itemVal) {
 				return true
 			}
@@ -605,14 +660,16 @@ func (v *Value) GetItem(key *Value) *Value {
 
 		val := rv.MapIndex(mapKey)
 		if val.IsValid() {
-			return &Value{val: val}
+			item := valueFromReflect(val)
+			return &item
 		}
 		return valueNil
 
 	case reflect.Struct:
 		field := exportedFieldByName(rv, key.String())
 		if field.IsValid() {
-			return &Value{val: field}
+			item := valueFromReflect(field)
+			return &item
 		}
 		return valueNil
 
@@ -660,8 +717,8 @@ func (v *Value) IterateOrder(fn func(idx, count int, key, value *Value) bool, em
 		}
 		kvVals := make([]Value, keyLen*2)
 		for idx, key := range keys {
-			kvVals[idx*2] = Value{val: key}
-			kvVals[idx*2+1] = Value{val: rv.MapIndex(key)}
+			kvVals[idx*2] = valueFromReflect(key)
+			kvVals[idx*2+1] = valueFromReflect(rv.MapIndex(key))
 			if !fn(idx, keyLen, &kvVals[idx*2], &kvVals[idx*2+1]) {
 				return
 			}
@@ -681,7 +738,7 @@ func (v *Value) IterateOrder(fn func(idx, count int, key, value *Value) bool, em
 				if reverse {
 					srcIdx = itemCount - 1 - i
 				}
-				vals[i] = Value{val: rv.Index(srcIdx)}
+				vals[i] = valueFromReflect(rv.Index(srcIdx))
 				if !fn(i, itemCount, &vals[i], nil) {
 					return
 				}
@@ -692,7 +749,7 @@ func (v *Value) IterateOrder(fn func(idx, count int, key, value *Value) bool, em
 		vals := make([]Value, itemCount)
 		items := make(valuesList, itemCount)
 		for i := range itemCount {
-			vals[i] = Value{val: rv.Index(i)}
+			vals[i] = valueFromReflect(rv.Index(i))
 			items[i] = &vals[i]
 		}
 		if reverse {

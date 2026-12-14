@@ -887,3 +887,56 @@ func TestVariableSafetyAndEdgeCases(t *testing.T) {
 		})
 	}
 }
+
+func TestNestedValueUnwrapAndSafePropagation(t *testing.T) {
+	xss := `<script>alert(1)</script>`
+	escapedXSS := `&lt;script&gt;alert(1)&lt;/script&gt;`
+
+	ctx := Context{
+		"u":         xss,
+		"safeMap":   AsSafeValue(map[string]string{"bio": xss}),
+		"safeStr":   AsSafeValue("<b>ok</b>"),
+		"retFalse":  func() any { return AsValue(false) },
+		"retSafe":   func() any { return AsSafeValue("<b>ok</b>") },
+		"dictItems": []map[string]string{{"name": "b"}, {"name": "a"}},
+	}
+
+	cases := []struct {
+		name     string
+		tpl      string
+		expected string
+	}{
+		{name: "in operator on in-template int list", tpl: `{% if 1 in [1, 2, 3] %}yes{% else %}no{% endif %}`, expected: "yes"},
+		{name: "in operator on in-template string list", tpl: `{% if "a" in ["a", "b"] %}yes{% else %}no{% endif %}`, expected: "yes"},
+		{name: "first on false list literal is falsy", tpl: `{% if [false]|first %}T{% else %}F{% endif %}`, expected: "F"},
+		{name: "first on int list supports arithmetic", tpl: `{{ [10, 2]|first + 5 }}`, expected: "15"},
+		{name: "first on int list supports equality", tpl: `{% if [10, 2]|first == 10 %}eq{% else %}neq{% endif %}`, expected: "eq"},
+		{name: "nested list literal first|first", tpl: `{{ [[1, 2]]|first|first }}`, expected: "1"},
+		{name: "sorted in-template int list sorts numerically", tpl: `{% for x in [10, 2, 1] sorted %}{{ x }},{% endfor %}`, expected: "1,2,10,"},
+		{name: "add on list literals unwraps element truthiness", tpl: `{% set a = [false]|add:[true] %}{% if a.0 %}T{% else %}F{% endif %}`, expected: "F"},
+		{name: "func returning any wrapping *Value unwraps", tpl: `{% if retFalse() %}T{% else %}F{% endif %}|{{ retSafe() }}`, expected: "F|<b>ok</b>"},
+		{name: "random on list literal keeps untrusted item escaped", tpl: `{{ [u]|random }}`, expected: escapedXSS},
+		{name: "last on list literal keeps untrusted item escaped", tpl: `{{ [u]|last }}`, expected: escapedXSS},
+		{name: "AsSafeValue map does not leak safe to fields", tpl: `{{ safeMap.bio }}`, expected: escapedXSS},
+		{name: "AsSafeValue string does not leak safe to indexed char", tpl: `{{ safeStr.0 }}|{{ safeStr[0] }}`, expected: `&lt;|&lt;`},
+		{name: "unordered_list works on nested list literals", tpl: `{{ ["States", ["Kansas", "Illinois"]]|unordered_list }}`, expected: "\t<li>States\n\t<ul>\n\t\t<li>Kansas</li>\n\t\t<li>Illinois</li>\n\t</ul>\n\t</li>"},
+		{name: "random|pluralize on list literal works", tpl: `{{ [2]|random|pluralize }}`, expected: "s"},
+		{name: "random|yesno on false list literal returns no", tpl: `{{ [false]|random|yesno }}`, expected: "no"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tpl, err := NewSet("nested-val", &DummyLoader{}).FromString(tc.tpl)
+			if err != nil {
+				t.Fatalf("parse error: %v", err)
+			}
+			out, err := tpl.Execute(ctx)
+			if err != nil {
+				t.Fatalf("execute error: %v", err)
+			}
+			if out != tc.expected {
+				t.Errorf("got %q, want %q", out, tc.expected)
+			}
+		})
+	}
+}
