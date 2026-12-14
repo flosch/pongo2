@@ -4677,3 +4677,18 @@ func FuzzFilterStriptags(f *testing.F) {
 		}
 	})
 }
+
+// TestFilterSafeMarksValueSafe ensures the safe filter marks its result as safe,
+// so filters further down the chain can tell trusted from untrusted input.
+func TestFilterSafeMarksValueSafe(t *testing.T) {
+	out, err := filterSafe(AsValue("<b>x</b>"), nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !out.safe {
+		t.Error("expected safe filter to mark the value safe")
+	}
+	if out.String() != "<b>x</b>" {
+		t.Errorf("got %q, want %q", out.String(), "<b>x</b>")
+	}
+}
