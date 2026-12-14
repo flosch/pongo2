@@ -3706,3 +3706,58 @@ func TestBugRawLineInFSSubdirectories(t *testing.T) {
 		})
 	}
 }
+
+// TestBugDynamicIncludeResolvesAgainstIncludingTemplate checks that a dynamic
+// {% include %} resolves its filename relative to the template containing the
+// tag, like a static include does, also when its block is rendered by a base
+// template or its macro is imported from another directory.
+func TestBugDynamicIncludeResolvesAgainstIncludingTemplate(t *testing.T) {
+	files := map[string]string{
+		"layouts/base.tpl":     `static={% include "part.tpl" %} dynamic={% include name %}`,
+		"layouts/blocks.tpl":   `<{% block content %}{% endblock %}>`,
+		"layouts/optional.tpl": `[{% include name if_exists %}]`,
+		"layouts/part.tpl":     "layout part",
+		"macros/m.tpl":         `{% macro show(n) export %}{% include n %}{% endmacro %}`,
+		"macros/part.tpl":      "macro part",
+		"pages/blockchild.tpl": `{% extends "../layouts/blocks.tpl" %}{% block content %}{% include name %}{% endblock %}`,
+		"pages/child.tpl":      `{% extends "../layouts/base.tpl" %}`,
+		"pages/macro.tpl":      `{% import "../macros/m.tpl" show %}{{ show(name) }}`,
+		"pages/only-page.tpl":  "page only",
+		"pages/optional.tpl":   `{% extends "../layouts/optional.tpl" %}`,
+		"pages/own.tpl":        `{% include name %}`,
+		"pages/part.tpl":       "page part",
+	}
+	memFS := fstest.MapFS{}
+	for name, src := range files {
+		memFS[name] = &fstest.MapFile{Data: []byte(src)}
+	}
+
+	tests := []struct {
+		name    string
+		file    string
+		include string
+		want    string
+	}{
+		{"base template rendered via child", "pages/child.tpl", "part.tpl", "static=layout part dynamic=layout part"},
+		{"child block rendered by base template", "pages/blockchild.tpl", "part.tpl", "<page part>"},
+		{"template rendered itself", "pages/own.tpl", "part.tpl", "page part"},
+		{"imported macro", "pages/macro.tpl", "part.tpl", "macro part"},
+		{"if_exists in base template ignores the child's directory", "pages/optional.tpl", "only-page.tpl", "[]"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			set := pongo2.NewSet("dynamic-include-"+tt.name, pongo2.NewFSLoader(memFS))
+			tpl, err := set.FromFile(tt.file)
+			if err != nil {
+				t.Fatalf("FromFile: %v", err)
+			}
+			got, err := tpl.Execute(pongo2.Context{"name": tt.include})
+			if err != nil {
+				t.Fatalf("Execute: %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

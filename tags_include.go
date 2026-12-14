@@ -37,8 +37,11 @@ import "fmt"
 // Note: Static filenames (strings) are parsed at compile time for better
 // performance. Dynamic filenames are resolved at runtime by the set's loaders,
 // so never build them from unchecked user input: a LocalFilesystemLoader
-// opens any file for names with ".." or absolute paths.
+// opens any file for names with ".." or absolute paths. Both are resolved
+// relative to the template containing the tag, even when its block is
+// rendered by a base template or its macro is imported elsewhere.
 type tagIncludeNode struct {
+	base              *Template // template containing the tag
 	tpl               *Template
 	filenameEvaluator IEvaluator
 	lazy              bool
@@ -92,7 +95,10 @@ func (node *tagIncludeNode) Execute(ctx *ExecutionContext, writer TemplateWriter
 			return ctx.Error("Filename for 'include'-tag evaluated to an empty string.", nil)
 		}
 
-		includedTpl, err2 := ctx.template.set.fromFileRelative(ctx.template, filename.String())
+		// Resolve like a static include: relative to the template containing the
+		// tag, not to the template being rendered (e.g. a base template rendering
+		// a block of node.base, or a template calling a macro imported from it).
+		includedTpl, err2 := ctx.template.set.fromFileRelative(node.base, filename.String())
 		if err2 != nil {
 			// if this is ReadFile error, and "if_exists" flag is enabled
 			if e, ok := err2.(*Error); ok && node.ifExists && e.Sender == "fromfile" {
@@ -173,6 +179,7 @@ func (node *tagIncludeNode) parseStatic(doc *Parser, filenameToken *Token) (bool
 // filenames, "if_exists" flag, "with" context pairs, and "only" isolation.
 func tagIncludeParser(doc *Parser, start *Token, arguments *Parser) (INodeTag, error) {
 	includeNode := &tagIncludeNode{
+		base:      doc.template,
 		withPairs: make(map[string]IEvaluator),
 	}
 
