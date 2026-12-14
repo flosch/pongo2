@@ -1656,7 +1656,8 @@ func filterCenter(in *Value, param *Value) (*Value, error) {
 		s, strings.Repeat(" ", right))), nil
 }
 
-// filterDate formats a time.Time value according to the given Go time format string.
+// filterDateCore formats a time.Time value, or a string in one of the
+// timeStringLayouts, according to the given Go time format string.
 // This filter is also used for the "time" filter (same implementation).
 // The format string uses Go's time formatting reference: Mon Jan 2 15:04:05 MST 2006.
 //
@@ -1677,15 +1678,37 @@ func filterCenter(in *Value, param *Value) (*Value, error) {
 //
 // Output: "14:30:00" (example)
 func filterDateCore(in Value, param Value) (string, error) {
-	if !in.IsTime() {
+	t, ok := timeValue(&in)
+	if !ok {
 		return "", &Error{
 			Sender:    "filter:date",
-			OrigError: errors.New("filter input argument must be of type 'time.Time'"),
+			OrigError: errors.New("filter input argument must be a time.Time or an RFC 3339 or YYYY-MM-DD string"),
 		}
 	}
-	return in.Time().Format(param.String()), nil
+	return t.Format(param.String()), nil
 }
 
+// timeStringLayouts are the string formats the time filters parse: both are
+// ISO 8601 and unambiguous, unlike formats such as 01/02/2006.
+var timeStringLayouts = [...]string{time.RFC3339, time.DateOnly}
+
+// timeValue returns the time of v, parsing strings in one of the timeStringLayouts.
+func timeValue(v *Value) (time.Time, bool) {
+	if v.IsTime() {
+		return v.Time(), true
+	}
+	if !v.IsString() {
+		return time.Time{}, false
+	}
+	for _, layout := range timeStringLayouts {
+		if t, err := time.Parse(layout, v.String()); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// filterDate applies filterDateCore for the date and time filters.
 func filterDate(in *Value, param *Value) (*Value, error) {
 	s, err := filterDateCore(*in, *param)
 	if err != nil {
@@ -1694,6 +1717,7 @@ func filterDate(in *Value, param *Value) (*Value, error) {
 	return AsValue(s), nil
 }
 
+// filterDateStr applies filterDateCore on the string fast path.
 func filterDateStr(in Value, param Value) (string, bool, error) {
 	s, err := filterDateCore(in, param)
 	if err != nil {
@@ -2831,14 +2855,14 @@ func filterYesnoVal(in Value, param Value) (Value, error) {
 // When reverse is false, computes timesince (elapsed time from d to now).
 // When reverse is true, computes timeuntil (remaining time from now to d).
 func timeFilterHelper(in *Value, param *Value, reverse bool) (*Value, error) {
-	if !in.IsTime() {
+	t, ok := timeValue(in)
+	if !ok {
 		return AsValue(""), nil
 	}
-	t := in.Time()
 
-	comparisonTime := time.Now()
-	if !param.IsNil() && param.IsTime() {
-		comparisonTime = param.Time()
+	comparisonTime, ok := timeValue(param)
+	if !ok {
+		comparisonTime = time.Now()
 	}
 
 	var from, to time.Time

@@ -389,14 +389,25 @@ This is a long test which will be cutted after some words.
 <p>This is …</p>
 …
 
+date
+2014-06-10 15:30
+Jun 15, 2021 09:05:36
+09:05:36.123 +02:00
+Tuesday, June 15, 2021
+
 timesince
 3 years, 2 months
 
+
+3 years, 2 months
+3 years, 2 months
+3 years, 2 months
 
 
 timeuntil
 3 years, 2 months
 
+3 years, 2 months
 
 
 slugify

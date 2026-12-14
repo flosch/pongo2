@@ -452,12 +452,40 @@ Go time format reference:
 - `Monday` - Day name
 - `January` - Month name
 
+Besides `time.Time` values, the date and time filters accept strings in two ISO 8601 formats, such as times decoded from JSON:
+
+- RFC 3339, e.g. `2021-06-15T09:05:36Z` or `2021-06-15T09:05:36.123+02:00`, the format `encoding/json` uses for `time.Time`. The time keeps its offset.
+- `YYYY-MM-DD`, e.g. `2021-06-15`, which is midnight UTC.
+
+```django
+{{ "2021-06-15T09:05:36Z"|date:"Jan 2, 2006 15:04" }}  {# Jun 15, 2021 09:05 #}
+```
+
+Other strings, such as `15.06.2021`, are ambiguous and not parsed: `date` and `time` report an error for them, `timesince` and `timeuntil` render an empty string. Parse them in Go, or register a filter that does.
+
 ### time
 
 Alias for `date`. Formats time values.
 
 ```django
 {{ now|time:"15:04:05" }}  {# 14:30:45 #}
+```
+
+### timesince
+
+Formats the time since a date, like Django, in at most two adjacent units. The argument is the date to compare with instead of now. Dates in the future render `0 minutes`.
+
+```django
+{{ post.created|timesince }}                {# 2 days, 3 hours #}
+{{ post.created|timesince:post.updated }}  {# 4 hours, 20 minutes #}
+```
+
+### timeuntil
+
+Formats the time until a date, like `timesince` but in the other direction. Dates in the past render `0 minutes`.
+
+```django
+{{ event.start|timeuntil }}  {# 1 week, 2 days #}
 ```
 
 ## Default Value Filters
@@ -511,8 +539,6 @@ The following filters are available via [pongo2-addons](https://github.com/flosc
 
 - **filesizeformat** - Formats file sizes (e.g., "13 KB")
 - **slugify** - Converts to URL-friendly slug
-- **timesince** - Time since a date
-- **timeuntil** - Time until a date
 - **naturaltime** - Human-readable time difference
 - **naturalday** - "yesterday", "today", "tomorrow"
 - **intcomma** - Adds commas to numbers

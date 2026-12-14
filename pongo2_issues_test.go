@@ -2,6 +2,7 @@ package pongo2_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -4298,4 +4299,46 @@ func TestIssue260NamedMacroArguments(t *testing.T) {
 			t.Fatalf("got error %v, want one about named arguments", err)
 		}
 	})
+}
+
+// TestIssue265TimeFiltersParseStrings checks that the time filters accept
+// RFC 3339 and YYYY-MM-DD strings, such as times decoded from JSON.
+func TestIssue265TimeFiltersParseStrings(t *testing.T) {
+	memFS := fstest.MapFS{
+		"post.j2": {Data: []byte(`{{ post.created|date:"2006-01-02 15:04 -07:00" }}|` +
+			`{{ post.birthday|date:"Jan 2, 2006" }}|{{ post.created|timesince:post.updated }}|` +
+			`{{ post.updated|timeuntil:post.created }}|{{ post.created|timesince:"2021-06-20" }}`)},
+		"bad.j2": {Data: []byte(`{{ value|date:"2006" }}`)},
+	}
+	var post map[string]any
+	err := json.Unmarshal([]byte(`{"created": "2021-06-15T09:05:36.123+02:00",
+		"updated": "2021-06-17T11:05:36Z", "birthday": "1990-05-01"}`), &post)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := pongo2.NewSet("issue265", pongo2.NewFSLoader(memFS))
+	tpl, err := set.FromFile("post.j2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := tpl.Execute(pongo2.Context{"post": post})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The offset counts: 07:05:36.123Z to 11:05:36Z is just under 4 hours.
+	want := "2021-06-15 09:05 +02:00|May 1, 1990|2 days, 3 hours|2 days, 3 hours|4 days, 16 hours"
+	if got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+
+	bad, err := set.FromFile("bad.j2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []any{"15.06.2021", "2021-06-15 09:05:36", 12345} {
+		_, err := bad.Execute(pongo2.Context{"value": value})
+		if err == nil || !strings.Contains(err.Error(), "RFC 3339") {
+			t.Errorf("date(%v): got error %v, want one naming the accepted formats", value, err)
+		}
+	}
 }

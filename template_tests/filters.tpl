@@ -342,14 +342,25 @@ truncatewords_html
 {{ "<p>This is a long test which will be cutted after some words.</p>"|safe|truncatewords_html:2 }}
 {{ "<p>This is a long test which will be cutted after some words.</p>"|safe|truncatewords_html:0 }}
 
+date
+{{ simple.time1|date:"2006-01-02 15:04" }}
+{{ "2021-06-15T09:05:36Z"|date:"Jan 2, 2006 15:04:05" }}
+{{ "2021-06-15T09:05:36.123+02:00"|time:"15:04:05.000 -07:00" }}
+{{ "2021-06-15"|date:"Monday, January 2, 2006" }}
+
 timesince
 {{ simple.time2|timesince:simple.time1 }}
 {{ "not a time"|timesince:simple.time1 }}
 {{ 12345|timesince:simple.time1 }}
+{{ "2011-03-21T08:37:56Z"|timesince:simple.time1 }}
+{{ simple.time2|timesince:"2014-06-10T15:30:15Z" }}
+{{ "2011-03-21"|timesince:"2014-06-10" }}
+{{ "21.03.2011"|timesince:simple.time1 }}
 
 timeuntil
 {{ simple.time1|timeuntil:simple.time2 }}
 {{ "not a time"|timeuntil:simple.time2 }}
+{{ "2014-06-10T15:30:15Z"|timeuntil:"2011-03-21T08:37:56Z" }}
 {{ 12345|timeuntil:simple.time2 }}
 
 slugify

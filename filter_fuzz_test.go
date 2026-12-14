@@ -1386,6 +1386,10 @@ func FuzzBuiltinFilters(f *testing.F) {
 	f.Add("999999999999999999", "")
 	f.Add("-999999999999999999", "")
 
+	// Time strings
+	f.Add(`"2021-06-15T09:05:36.123+02:00"`, `"2021-06-17T11:05:36Z"`)
+	f.Add(`"2021-06-15"`, `"2006-01-02 15:04 -07:00"`)
+
 	// Numeric filter arguments
 	f.Add("test", "0")
 	f.Add("test", "1")
