@@ -194,6 +194,11 @@ func addOutputBytes(in, param *Value, _ bool) int {
 // applyFilter applies the filter fn named name to in and param, keeping the
 // value it creates within the render's value size limit.
 func (ctx *ExecutionContext) applyFilter(name string, fn FilterFunction, in, param *Value, token *Token) (*Value, error) {
+	if name == "urlize" && param != nil && param.IsBool() && !param.Bool() &&
+		!ctx.template.set.isFilterReplaced("urlize") &&
+		(ctx.template.set.isFilterBanned("safe") || ctx.template.set.isTagBanned("autoescape")) {
+		return nil, ctx.Error("disabling escaping in filter 'urlize' is not allowed (sandbox restriction active)", token)
+	}
 	if ctx.render.limits.MaxValueBytes <= 0 {
 		return fn(in, param)
 	}

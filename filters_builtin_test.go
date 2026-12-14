@@ -5109,6 +5109,34 @@ func TestFilterSecurityAndSafetyFixes(t *testing.T) {
 			t.Error("safeseq must not mark map element safe")
 		}
 	})
+
+	t.Run("urlize:false blocked when safe or autoescape is banned", func(t *testing.T) {
+		for _, ban := range []string{"safe", "autoescape"} {
+			for _, tplStr := range []string{
+				`{{ u|urlize:false }}`,
+				`{% set f = false %}{{ u|urlize:f }}`,
+				`{% filter urlize:false %}{{ u }}{% endfilter %}`,
+			} {
+				set := NewSet("urlize-ban-"+ban, &DummyLoader{})
+				var err error
+				if ban == "safe" {
+					err = set.BanFilter("safe")
+				} else {
+					err = set.BanTag("autoescape")
+				}
+				if err != nil {
+					t.Fatalf("ban %s: %v", ban, err)
+				}
+				tpl, err := set.FromString(tplStr)
+				if err != nil {
+					t.Fatalf("parse(%q): %v", tplStr, err)
+				}
+				if _, err := tpl.Execute(Context{"u": xss}); err == nil {
+					t.Errorf("ban=%s tpl=%q: expected sandbox error for urlize:false", ban, tplStr)
+				}
+			}
+		}
+	})
 }
 
 func TestFilterHTMLTruncateUrlizeUnorderedListJSONScript(t *testing.T) {

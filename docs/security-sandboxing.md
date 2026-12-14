@@ -136,7 +136,7 @@ Prevent templates from using specific filters:
 set := pongo2.NewSet("restricted", loader)
 
 // Ban filters that bypass security
-set.BanFilter("safe")      // Prevent bypassing autoescape
+set.BanFilter("safe")      // Prevent bypassing autoescape (also blocks |urlize:false)
 set.BanFilter("safeseq")   // Prevent bypassing autoescape for list items
 
 // Ban filters based on your security requirements

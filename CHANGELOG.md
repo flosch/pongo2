@@ -19,6 +19,7 @@ This release adds Jinja2-style conveniences (the `range` function, named macro a
   - Pass the call-site `ExecutionContext` into macros and `block.Super`, propagate active `{% autoescape %}` state into `{% include %}` and `{% ssi ... parsed %}`, and only mark macro / `block.Super` results safe when autoescaping was enabled.
   - Apply `BanFilter("escape")` and `ReplaceFilter("escape", ...)` consistently to the `|e` alias (and vice versa), look up replaced filters dynamically after compilation, and clear built-in autoescaping status on replaced filters.
   - Escape `$` (`\u0024`) and literal `\\` in `escapejs` so outputs are safe inside JavaScript template literals.
+  - Block `|urlize:false` (including dynamic false arguments and `{% filter urlize:false %}`) when `safe` or `autoescape` is banned on the `TemplateSet`, preventing autoescape-ban bypasses.
   - Rewrite `removetags` as a single-pass quote-aware HTML scanner that handles HTML5 `/` attribute separators, quoted `>`, and null bytes without per-call regex compilation.
 - **Resource limits & DoS**:
   - Enforce `Limits.MaxValueBytes` on slice-returning filters (e.g., `|add:` on slices, `make_list`, `split`, `dictsort`), fix `join` byte estimation for single-element lists and empty separators and count its separator escaped, bound `Template.estimatedSize()` by `MaxOutputBytes`, and bound `Value.getResolvedValue` pointer/interface dereferencing depth to prevent infinite loops on cyclic pointers.
