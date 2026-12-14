@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 func TestTemplateSetAddLoader(t *testing.T) {
@@ -296,5 +297,93 @@ func TestStringTemplateLookupsGoThroughAbs(t *testing.T) {
 		if err != nil || out != "content" {
 			t.Errorf("Execute(%q) = %q, %v; want %q", src, out, err, "content")
 		}
+	}
+}
+
+// methodBanAccount is context data with methods, one of them mutating it.
+type methodBanAccount struct {
+	Name    string
+	Balance int
+	Notify  func() string
+}
+
+// Withdraw empties the account, a side effect templates must not trigger.
+func (a *methodBanAccount) Withdraw() int {
+	amount := a.Balance
+	a.Balance = 0
+	return amount
+}
+
+// Greeting returns a harmless greeting.
+func (a *methodBanAccount) Greeting() string { return "hi " + a.Name }
+
+// TestBanMethodCallsBlocksMethods ensures a set with BanMethodCalls rejects
+// methods of context values, called with or without parentheses, while
+// fields, functions in the context and block.Super keep working.
+func TestBanMethodCallsBlocksMethods(t *testing.T) {
+	set := NewSet("ban-methods", &DummyLoader{})
+	if err := set.BanMethodCalls(); err != nil {
+		t.Fatalf("BanMethodCalls failed: %v", err)
+	}
+	account := &methodBanAccount{Name: "ann", Balance: 100, Notify: func() string { return "sent" }}
+	ctx := Context{"account": account, "accounts": []*methodBanAccount{account}, "shout": strings.ToUpper}
+
+	for _, src := range []string{
+		"{{ account.Withdraw() }}",
+		"{{ account.Withdraw }}",
+		"{{ accounts.0.Withdraw }}",
+		"{{ account.Greeting|upper }}",
+		"{% for a in accounts %}{{ a.Withdraw() }}{% endfor %}",
+	} {
+		tpl, err := set.FromString(src)
+		if err != nil {
+			t.Fatalf("FromString(%q): %v", src, err)
+		}
+		// A second render must not get the method from a lookup cache.
+		for range 2 {
+			_, err = tpl.Execute(ctx)
+			if err == nil || !strings.Contains(err.Error(), "not allowed") {
+				t.Errorf("Execute(%q) error = %v, want sandbox restriction error", src, err)
+			}
+		}
+	}
+	if account.Balance != 100 {
+		t.Errorf("a template called Withdraw: balance is %d", account.Balance)
+	}
+
+	tpl, err := set.FromString(`{{ account.Name }} {{ account.Notify() }} {{ shout("x") }} {{ account.Missing }}`)
+	if err != nil {
+		t.Fatalf("FromString: %v", err)
+	}
+	if out, err := tpl.Execute(ctx); err != nil || out != "ann sent X " {
+		t.Errorf("got %q, %v; want %q", out, err, "ann sent X ")
+	}
+
+	fsys := fstest.MapFS{
+		"base.html":  {Data: []byte(`{% block b %}parent{% endblock %}`)},
+		"child.html": {Data: []byte(`{% extends "base.html" %}{% block b %}child+{{ block.Super }}{% endblock %}`)},
+	}
+	blockSet := NewSet("ban-methods-block", NewFSLoader(fsys))
+	if err := blockSet.BanMethodCalls(); err != nil {
+		t.Fatalf("BanMethodCalls failed: %v", err)
+	}
+	child, err := blockSet.FromFile("child.html")
+	if err != nil {
+		t.Fatalf("FromFile: %v", err)
+	}
+	if out, err := child.Execute(nil); err != nil || out != "child+parent" {
+		t.Errorf("block.Super: got %q, %v; want %q", out, err, "child+parent")
+	}
+}
+
+// TestBanMethodCallsTiming ensures methods can only be banned before the
+// first template, as the ban is read during concurrent renders.
+func TestBanMethodCallsTiming(t *testing.T) {
+	set := NewSet("ban-methods-late", &DummyLoader{})
+	if _, err := set.FromString("x"); err != nil {
+		t.Fatalf("FromString: %v", err)
+	}
+	if err := set.BanMethodCalls(); err == nil {
+		t.Error("BanMethodCalls succeeded after the first template")
 	}
 }

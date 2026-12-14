@@ -63,6 +63,7 @@ type TemplateSet struct {
 	firstTemplateCreated atomic.Bool
 	bannedTags           map[string]bool
 	bannedFilters        map[string]bool
+	methodCallsBanned    bool
 	limits               Limits
 
 	// Template cache (for FromCache()), keyed by cacheKey()
@@ -159,6 +160,18 @@ func (set *TemplateSet) BanFilter(name string) error {
 	}
 	set.bannedFilters[name] = true
 
+	return nil
+}
+
+// BanMethodCalls bans calling methods of context values, with or without
+// parentheses, in this template set; fields, functions put into the context
+// and conversions such as String() for output stay usable. Like BanTag, it
+// must be called before the first template.
+func (set *TemplateSet) BanMethodCalls() error {
+	if set.firstTemplateCreated.Load() {
+		return errors.New("you cannot ban method calls after you've added your first template to your template set")
+	}
+	set.methodCallsBanned = true
 	return nil
 }
 

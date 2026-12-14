@@ -139,9 +139,24 @@ set.BanFilter("safe")      // Prevent bypassing autoescape
 set.BanFilter("escapejs")  // If you don't want JS output
 ```
 
+### Banning Method Calls
+
+Templates can call every exported method of the values in their context, with or without parentheses: `{{ user.Delete() }}` and `{{ user.Delete }}` both call `Delete`. That is convenient for trusted templates, but lets untrusted templates trigger side effects. Ban method calls for such a set:
+
+```go
+set := pongo2.NewSet("user-content", loader)
+set.BanMethodCalls()
+
+// {{ user.Name }}          works: a field
+// {{ format(user) }}       works: a function you put into the context
+// {{ user.FullName }}      fails: calling method 'FullName' is not allowed
+```
+
+Fields, functions you put into the context (also as map values or struct fields) and `block.Super` keep working, so expose what templates may call as such functions. Converting a value for output still calls the methods Go uses for that: `String()` when printing, `String()` or `Error()` in `stringformat` and `MarshalJSON()` or `MarshalText()` in `json_script`. Keep those methods free of side effects.
+
 ### Important Timing Restriction
 
-**Tags and filters must be banned BEFORE the first template is loaded:**
+**Tags and filters must be banned BEFORE the first template is loaded** (the same applies to `BanMethodCalls` and `SetLimits`):
 
 ```go
 set := pongo2.NewSet("test", loader)
@@ -178,6 +193,9 @@ func createSandboxedSet(loader pongo2.TemplateLoader) *pongo2.TemplateSet {
 
     // Prevent autoescape bypass
     set.BanFilter("safe")
+
+    // Prevent calling methods of context values, which may have side effects
+    set.BanMethodCalls()
 
     // Bound the memory and CPU time of each render
     set.SetLimits(pongo2.Limits{
@@ -451,6 +469,7 @@ devSet.Debug = true  // Enable debug logging, disable caching
 - [ ] Create a dedicated sandboxed `TemplateSet`
 - [ ] Ban `include`, `import`, `ssi`, `extends` tags
 - [ ] Ban `safe` filter
+- [ ] Ban method calls with `BanMethodCalls` unless every method of your context values is safe to call
 - [ ] Use a restricted template loader
 - [ ] Set render limits with `SetLimits` and limit the template size at the application level
 - [ ] Consider banning complex expressions if not needed

@@ -17,8 +17,9 @@ const (
 )
 
 var (
-	typeOfValuePtr   = reflect.TypeFor[*Value]()
-	typeOfExecCtxPtr = reflect.TypeFor[*ExecutionContext]()
+	typeOfValuePtr         = reflect.TypeFor[*Value]()
+	typeOfExecCtxPtr       = reflect.TypeFor[*ExecutionContext]()
+	typeOfBlockInformation = reflect.TypeFor[tagBlockInformation]()
 )
 
 type identLookupCache struct {
@@ -463,9 +464,14 @@ func (vr *variableResolver) resolveNextPart(
 			return safeFieldByIndex(current, c.fieldIndex), false, false, nil
 		}
 
-		// Check for method call first
+		// Check for method call first; in a set with method calls banned only
+		// block.Super is ever cached, so the cache above returns no other.
 		if origType.NumMethod() > 0 {
 			if m, ok := origType.MethodByName(part.s); ok {
+				// block.Super is the engine's own method and stays available.
+				if ctx.template.set.methodCallsBanned && origType != typeOfBlockInformation {
+					return reflect.Value{}, false, false, fmt.Errorf("calling method '%s' is not allowed (sandbox restriction active)", part.s)
+				}
 				part.cache.Store(&identLookupCache{
 					typ:         origType,
 					methodIndex: m.Index,
