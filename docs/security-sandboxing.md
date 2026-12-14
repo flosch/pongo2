@@ -309,7 +309,7 @@ maximum recursive macro call depth reached (max is 1000)
 maximum include depth reached (max is 1000)
 ```
 
-Cyclic `{% extends %}`, `{% import %}` and `{% ssi ... parsed %}` references are rejected when the template is parsed.
+Cyclic `{% extends %}`, `{% import %}` and `{% ssi ... parsed %}` references are rejected when the template is parsed, and so are templates whose tags or expressions nest more than 1000 levels deep (long chains of operators such as `1+1+1+...` count as nesting, too).
 
 This protects against:
 - Accidental infinite recursion in user templates

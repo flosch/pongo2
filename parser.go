@@ -40,6 +40,31 @@ type Parser struct {
 	// if the parser parses a template document, here will be
 	// a reference to it (needed to access the template through Tags)
 	template *Template
+
+	// depth counts the nesting levels (tags, sub-expressions and chained
+	// operators) entered so far; see maxParseDepth.
+	depth int
+}
+
+// maxParseDepth limits how deeply tags and expressions may nest, including
+// chains of operators, which nest the resulting tree as well. Parsing and
+// rendering recurse along this depth, so without a limit a large template
+// could overflow the stack, which crashes the whole process.
+const maxParseDepth = 1000
+
+// enterNesting counts one more nesting level and fails once the template nests
+// deeper than maxParseDepth.
+func (p *Parser) enterNesting() error {
+	p.depth++
+	if p.depth > maxParseDepth {
+		return p.Error(fmt.Sprintf("Template nests too deeply (max is %d levels).", maxParseDepth), nil)
+	}
+	return nil
+}
+
+// restoreNesting resets the nesting depth to depth when a nested part ends.
+func (p *Parser) restoreNesting(depth int) {
+	p.depth = depth
 }
 
 // Creates a new parser to parse tokens.
@@ -215,6 +240,11 @@ func (p *Parser) Error(msg string, token *Token) *Error {
 // one simple interface to execute the wrapped nodes.
 // It returns a parser to process provided arguments to the tag.
 func (p *Parser) WrapUntilTag(names ...string) (*NodeWrapper, *Parser, error) {
+	defer p.restoreNesting(p.depth)
+	if err := p.enterNesting(); err != nil {
+		return nil, nil, err
+	}
+
 	wrapper := &NodeWrapper{}
 
 	var tagArgs []*Token

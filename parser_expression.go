@@ -360,6 +360,7 @@ func (p *Parser) parseFactor() (IEvaluator, error) {
 }
 
 func (p *Parser) parsePower() (IEvaluator, error) {
+	defer p.restoreNesting(p.depth)
 	pw := new(power)
 
 	power1, err := p.parseFactor()
@@ -369,6 +370,9 @@ func (p *Parser) parsePower() (IEvaluator, error) {
 	pw.power1 = power1
 
 	if p.Match(TokenSymbol, "^") != nil {
+		if err := p.enterNesting(); err != nil {
+			return nil, err
+		}
 		power2, err := p.parsePower()
 		if err != nil {
 			return nil, err
@@ -385,6 +389,7 @@ func (p *Parser) parsePower() (IEvaluator, error) {
 }
 
 func (p *Parser) parseTerm() (IEvaluator, error) {
+	defer p.restoreNesting(p.depth)
 	returnTerm := new(term)
 
 	factor1, err := p.parsePower()
@@ -394,6 +399,9 @@ func (p *Parser) parseTerm() (IEvaluator, error) {
 	returnTerm.factor1 = factor1
 
 	for p.PeekOne(TokenSymbol, "*", "/", "%") != nil {
+		if err := p.enterNesting(); err != nil {
+			return nil, err
+		}
 		if returnTerm.opToken != nil {
 			// Create new sub-term
 			returnTerm = &term{
@@ -422,6 +430,7 @@ func (p *Parser) parseTerm() (IEvaluator, error) {
 }
 
 func (p *Parser) parseSimpleExpression() (IEvaluator, error) {
+	defer p.restoreNesting(p.depth)
 	expr := new(simpleExpression)
 
 	if sign := p.MatchOne(TokenSymbol, "+", "-"); sign != nil {
@@ -437,6 +446,9 @@ func (p *Parser) parseSimpleExpression() (IEvaluator, error) {
 	expr.term1 = term1
 
 	for p.PeekOne(TokenSymbol, "+", "-") != nil {
+		if err := p.enterNesting(); err != nil {
+			return nil, err
+		}
 		if expr.opToken != nil {
 			// New sub expr
 			expr = &simpleExpression{
@@ -465,6 +477,7 @@ func (p *Parser) parseSimpleExpression() (IEvaluator, error) {
 }
 
 func (p *Parser) parseRelationalExpression() (IEvaluator, error) {
+	defer p.restoreNesting(p.depth)
 	expr1, err := p.parseSimpleExpression()
 	if err != nil {
 		return nil, err
@@ -475,6 +488,9 @@ func (p *Parser) parseRelationalExpression() (IEvaluator, error) {
 	}
 
 	if t := p.MatchOne(TokenSymbol, "==", "<=", ">=", "!=", "<>", ">", "<"); t != nil {
+		if err := p.enterNesting(); err != nil {
+			return nil, err
+		}
 		expr2, err := p.parseRelationalExpression()
 		if err != nil {
 			return nil, err
@@ -503,6 +519,11 @@ func (p *Parser) parseNotExpression() (IEvaluator, error) {
 		return p.parseRelationalExpression()
 	}
 
+	defer p.restoreNesting(p.depth)
+	if err := p.enterNesting(); err != nil {
+		return nil, err
+	}
+
 	var expr notExpression
 	// Support chained not: "not not x"
 	innerExpr, err := p.parseNotExpression()
@@ -516,6 +537,7 @@ func (p *Parser) parseNotExpression() (IEvaluator, error) {
 
 // parseAndExpression handles "and" / "&&" (higher precedence than or).
 func (p *Parser) parseAndExpression() (IEvaluator, error) {
+	defer p.restoreNesting(p.depth)
 	rexpr1, err := p.parseNotExpression()
 	if err != nil {
 		return nil, err
@@ -526,6 +548,9 @@ func (p *Parser) parseAndExpression() (IEvaluator, error) {
 	}
 
 	for p.PeekOne(TokenSymbol, "&&") != nil || p.PeekOne(TokenKeyword, "and") != nil {
+		if err := p.enterNesting(); err != nil {
+			return nil, err
+		}
 		if exp.opToken != nil {
 			exp = &Expression{
 				expr1: exp,
@@ -554,6 +579,10 @@ func (p *Parser) parseAndExpression() (IEvaluator, error) {
 // ParseExpression handles "or" / "||" (lowest precedence among logical operators).
 // Precedence: or < and < not < relational < additive < multiplicative < power < factor
 func (p *Parser) ParseExpression() (IEvaluator, error) {
+	defer p.restoreNesting(p.depth)
+	if err := p.enterNesting(); err != nil {
+		return nil, err
+	}
 	rexpr1, err := p.parseAndExpression()
 	if err != nil {
 		return nil, err
@@ -564,6 +593,9 @@ func (p *Parser) ParseExpression() (IEvaluator, error) {
 	}
 
 	for p.PeekOne(TokenSymbol, "||") != nil || p.PeekOne(TokenKeyword, "or") != nil {
+		if err := p.enterNesting(); err != nil {
+			return nil, err
+		}
 		if exp.opToken != nil {
 			exp = &Expression{
 				expr1: exp,
