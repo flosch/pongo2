@@ -252,8 +252,13 @@ func (expr *simpleExpression) Evaluate(ctx *ExecutionContext) (*Value, error) {
 		switch expr.opToken.Val {
 		case "+":
 			if result.IsString() || t2.IsString() {
-				// Result will be a string
-				return AsValue(result.String() + t2.String()), nil
+				// Result will be a string; like Django's SafeString it stays
+				// safe only if both parts are safe
+				s := result.String() + t2.String()
+				if result.isMarkedSafe() && t2.isMarkedSafe() {
+					return AsSafeValue(s), nil
+				}
+				return AsValue(s), nil
 			}
 			if result.IsFloat() || t2.IsFloat() {
 				// Result will be a float

@@ -47,7 +47,10 @@ func (v *Value) isMarkedSafe() bool {
 		if v.safe {
 			return true
 		}
-		switch inner := v.Interface().(type) {
+		if !v.val.IsValid() || !v.val.CanInterface() {
+			return false
+		}
+		switch inner := v.val.Interface().(type) {
 		case *Value:
 			v = inner
 		case *tagCycleValue:

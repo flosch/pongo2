@@ -122,6 +122,18 @@ func mustRegisterFilter(name string, fn FilterFunction) {
 	}
 }
 
+// preserveSafety wraps fn so its result stays marked safe when its input was,
+// like a Django filter registered with is_safe=True.
+func preserveSafety(fn FilterFunction) FilterFunction {
+	return func(in *Value, param *Value) (*Value, error) {
+		out, err := fn(in, param)
+		if err == nil && out != nil && !out.safe && in.isMarkedSafe() {
+			out = &Value{val: out.val, safe: true}
+		}
+		return out, err
+	}
+}
+
 // htmlEscapeReplacer is a pre-compiled replacer for HTML escaping.
 // Using a single Replacer is more efficient than multiple strings.Replace calls
 // because it processes the string in a single pass.
@@ -163,66 +175,66 @@ var addslashesReplacer = strings.NewReplacer(
 )
 
 func init() {
-	mustRegisterFilter("escape", filterEscape)
-	mustRegisterFilter("e", filterEscape) // alias of `escape`
-	mustRegisterFilter("safe", filterSafe)
+	mustRegisterFilter("escape", preserveSafety(filterEscape))
+	mustRegisterFilter("e", preserveSafety(filterEscape)) // alias of `escape`
+	mustRegisterFilter("safe", preserveSafety(filterSafe))
 	mustRegisterFilter("escapejs", filterEscapejs)
 
 	mustRegisterFilter("add", filterAdd)
-	mustRegisterFilter("addslashes", filterAddslashes)
-	mustRegisterFilter("capfirst", filterCapfirst)
-	mustRegisterFilter("center", filterCenter)
+	mustRegisterFilter("addslashes", preserveSafety(filterAddslashes))
+	mustRegisterFilter("capfirst", preserveSafety(filterCapfirst))
+	mustRegisterFilter("center", preserveSafety(filterCenter))
 	mustRegisterFilter("cut", filterCut)
 	mustRegisterFilter("date", filterDate)
 	mustRegisterFilter("default", filterDefault)
 	mustRegisterFilter("default_if_none", filterDefaultIfNone)
 	mustRegisterFilter("divisibleby", filterDivisibleby)
 	mustRegisterFilter("first", filterFirst)
-	mustRegisterFilter("floatformat", filterFloatformat)
+	mustRegisterFilter("floatformat", preserveSafety(filterFloatformat))
 	mustRegisterFilter("get_digit", filterGetdigit)
-	mustRegisterFilter("iriencode", filterIriencode)
-	mustRegisterFilter("join", filterJoin)
-	mustRegisterFilter("last", filterLast)
+	mustRegisterFilter("iriencode", preserveSafety(filterIriencode))
+	mustRegisterFilter("join", preserveSafety(filterJoin))
+	mustRegisterFilter("last", preserveSafety(filterLast))
 	mustRegisterFilter("length", filterLength)
 	mustRegisterFilter("length_is", filterLengthis)
-	mustRegisterFilter("linebreaks", filterLinebreaks)
-	mustRegisterFilter("linebreaksbr", filterLinebreaksbr)
-	mustRegisterFilter("linenumbers", filterLinenumbers)
-	mustRegisterFilter("ljust", filterLjust)
-	mustRegisterFilter("lower", filterLower)
+	mustRegisterFilter("linebreaks", preserveSafety(filterLinebreaks))
+	mustRegisterFilter("linebreaksbr", preserveSafety(filterLinebreaksbr))
+	mustRegisterFilter("linenumbers", preserveSafety(filterLinenumbers))
+	mustRegisterFilter("ljust", preserveSafety(filterLjust))
+	mustRegisterFilter("lower", preserveSafety(filterLower))
 	mustRegisterFilter("make_list", filterMakelist)
-	mustRegisterFilter("phone2numeric", filterPhone2numeric)
+	mustRegisterFilter("phone2numeric", preserveSafety(filterPhone2numeric))
 	mustRegisterFilter("pluralize", filterPluralize)
-	mustRegisterFilter("random", filterRandom)
-	mustRegisterFilter("removetags", filterRemovetags)
-	mustRegisterFilter("rjust", filterRjust)
-	mustRegisterFilter("slice", filterSlice)
+	mustRegisterFilter("random", preserveSafety(filterRandom))
+	mustRegisterFilter("removetags", preserveSafety(filterRemovetags))
+	mustRegisterFilter("rjust", preserveSafety(filterRjust))
+	mustRegisterFilter("slice", preserveSafety(filterSlice))
 	mustRegisterFilter("split", filterSplit)
-	mustRegisterFilter("stringformat", filterStringformat)
-	mustRegisterFilter("striptags", filterStriptags)
+	mustRegisterFilter("stringformat", preserveSafety(filterStringformat))
+	mustRegisterFilter("striptags", preserveSafety(filterStriptags))
 	mustRegisterFilter("time", filterDate) // time uses filterDate (same golang-format)
-	mustRegisterFilter("title", filterTitle)
-	mustRegisterFilter("truncatechars", filterTruncatechars)
-	mustRegisterFilter("truncatechars_html", filterTruncatecharsHTML)
-	mustRegisterFilter("truncatewords", filterTruncatewords)
-	mustRegisterFilter("truncatewords_html", filterTruncatewordsHTML)
+	mustRegisterFilter("title", preserveSafety(filterTitle))
+	mustRegisterFilter("truncatechars", preserveSafety(filterTruncatechars))
+	mustRegisterFilter("truncatechars_html", preserveSafety(filterTruncatecharsHTML))
+	mustRegisterFilter("truncatewords", preserveSafety(filterTruncatewords))
+	mustRegisterFilter("truncatewords_html", preserveSafety(filterTruncatewordsHTML))
 	mustRegisterFilter("upper", filterUpper)
 	mustRegisterFilter("urlencode", filterUrlencode)
-	mustRegisterFilter("urlize", filterUrlize)
-	mustRegisterFilter("urlizetrunc", filterUrlizetrunc)
+	mustRegisterFilter("urlize", preserveSafety(filterUrlize))
+	mustRegisterFilter("urlizetrunc", preserveSafety(filterUrlizetrunc))
 	mustRegisterFilter("wordcount", filterWordcount)
-	mustRegisterFilter("wordwrap", filterWordwrap)
+	mustRegisterFilter("wordwrap", preserveSafety(filterWordwrap))
 	mustRegisterFilter("yesno", filterYesno)
 	mustRegisterFilter("timesince", filterTimesince)
 	mustRegisterFilter("timeuntil", filterTimeuntil)
 	mustRegisterFilter("dictsort", filterDictsort)
 	mustRegisterFilter("dictsortreversed", filterDictsortReversed)
-	mustRegisterFilter("unordered_list", filterUnorderedList)
-	mustRegisterFilter("slugify", filterSlugify)
-	mustRegisterFilter("filesizeformat", filterFilesizeformat)
-	mustRegisterFilter("safeseq", filterSafeseq)
-	mustRegisterFilter("escapeseq", filterEscapeseq)
-	mustRegisterFilter("json_script", filterJSONScript)
+	mustRegisterFilter("unordered_list", preserveSafety(filterUnorderedList))
+	mustRegisterFilter("slugify", preserveSafety(filterSlugify))
+	mustRegisterFilter("filesizeformat", preserveSafety(filterFilesizeformat))
+	mustRegisterFilter("safeseq", preserveSafety(filterSafeseq))
+	mustRegisterFilter("escapeseq", preserveSafety(filterEscapeseq))
+	mustRegisterFilter("json_script", preserveSafety(filterJSONScript))
 
 	mustRegisterFilter("float", filterFloat)     // pongo-specific
 	mustRegisterFilter("integer", filterInteger) // pongo-specific
@@ -717,7 +729,8 @@ func filterAddslashes(in *Value, param *Value) (*Value, error) {
 	return AsValue(addslashesReplacer.Replace(in.String())), nil
 }
 
-// filterCut removes all occurrences of the argument from the string.
+// filterCut removes all occurrences of the argument from the string. Like
+// Django, a safe input stays safe unless ";" is cut (which can break entities).
 //
 // Usage:
 //
@@ -729,7 +742,12 @@ func filterAddslashes(in *Value, param *Value) (*Value, error) {
 //
 // Output: "Stringwithspaces"
 func filterCut(in *Value, param *Value) (*Value, error) {
-	return AsValue(strings.ReplaceAll(in.String(), param.String(), "")), nil
+	arg := param.String()
+	out := strings.ReplaceAll(in.String(), arg, "")
+	if arg != ";" && in.isMarkedSafe() {
+		return AsSafeValue(out), nil
+	}
+	return AsValue(out), nil
 }
 
 // filterLength returns the length of the value. Works with strings (character count),

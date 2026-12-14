@@ -90,7 +90,7 @@ func (node *tagCycleNode) Execute(ctx *ExecutionContext, writer TemplateWriter) 
 			return err
 		}
 
-		t.value = cycleItemValue(item, val)
+		t.value = val
 
 		if !t.node.silent {
 			return writeCycleValue(ctx, writer, t.value)
@@ -100,7 +100,7 @@ func (node *tagCycleNode) Execute(ctx *ExecutionContext, writer TemplateWriter) 
 
 		cycleValue := &tagCycleValue{
 			node:  node,
-			value: cycleItemValue(item, val),
+			value: val,
 		}
 
 		if node.asName != "" {
@@ -112,15 +112,6 @@ func (node *tagCycleNode) Execute(ctx *ExecutionContext, writer TemplateWriter) 
 	}
 
 	return nil
-}
-
-// cycleItemValue marks val as safe if the cycle item applied the safe filter,
-// so the marking survives when the value is later output via its "as" name.
-func cycleItemValue(item IEvaluator, val *Value) *Value {
-	if item.FilterApplied("safe") {
-		return AsSafeValue(val)
-	}
-	return val
 }
 
 // writeCycleValue writes val, HTML-escaping it under autoescape unless it is

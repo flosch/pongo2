@@ -2992,3 +2992,62 @@ func TestBugEscapeseqDoubleEscape(t *testing.T) {
 		})
 	}
 }
+
+// TestBugSafeFilterChainLikeDjango tests that autoescaping depends on whether
+// the final value is marked safe, like Django: filters keep the safe marking
+// only if Django declares them is_safe=True (or they return their input).
+// Bug: |safe anywhere in a filter chain disabled escaping for the whole
+// expression, so {{ x|safe|upper }} or a custom filter after |safe rendered
+// unescaped although Django escapes it.
+func TestBugSafeFilterChainLikeDjango(t *testing.T) {
+	tests := []struct {
+		name     string
+		template string
+		expected string
+	}{
+		{name: "is_safe=False filter after safe", template: `{{ x|safe|upper }}`, expected: "&lt;B&gt;A&lt;/B&gt;"},
+		{name: "safe after filter", template: `{{ x|upper|safe }}`, expected: "<B>A</B>"},
+		{name: "is_safe=True lower", template: `{{ x|safe|lower }}`, expected: "<b>a</b>"},
+		{name: "is_safe=True capfirst", template: `{{ x|safe|capfirst }}`, expected: "<b>a</b>"},
+		{name: "is_safe=True truncatechars", template: `{{ x|safe|truncatechars:20 }}`, expected: "<b>a</b>"},
+		{name: "is_safe=True filter on unsafe input", template: `{{ x|lower }}`, expected: "&lt;b&gt;a&lt;/b&gt;"},
+		{name: "default returning safe input", template: `{{ x|safe|default:"z" }}`, expected: "<b>a</b>"},
+		{name: "cut keeps safe", template: `{{ x|safe|cut:"a" }}`, expected: "<b></b>"},
+		{name: "cut of semicolon drops safe", template: `{{ x|safe|cut:";" }}`, expected: "&lt;b&gt;a&lt;/b&gt;"},
+		{name: "custom filter after safe", template: `{{ x|safe|bang }}`, expected: "&lt;b&gt;a&lt;/b&gt;!"},
+		{name: "replaced builtin does not inherit is_safe", template: `{{ x|safe|title }}`, expected: "&lt;b&gt;a&lt;/b&gt;?"},
+		{name: "cycle", template: `{% for n in seq %}{% cycle x|safe|upper %}{% endfor %}`, expected: "&lt;B&gt;A&lt;/B&gt;"},
+		{name: "cycle alias", template: `{% cycle x|safe|upper as c silent %}{{ c }}`, expected: "&lt;B&gt;A&lt;/B&gt;"},
+		{name: "firstof", template: `{% firstof x|safe|upper %}`, expected: "&lt;B&gt;A&lt;/B&gt;"},
+		{name: "concatenation of safe values", template: `{{ x|safe + y|safe }}`, expected: "<b>a</b><i>"},
+		{name: "concatenation with unsafe value", template: `{{ x|safe + y }}`, expected: "&lt;b&gt;a&lt;/b&gt;&lt;i&gt;"},
+	}
+
+	set := pongo2.NewSet("safe-chain", &pongo2.DummyLoader{})
+	if err := set.RegisterFilter("bang", func(in, param *pongo2.Value) (*pongo2.Value, error) {
+		return pongo2.AsValue(in.String() + "!"), nil
+	}); err != nil {
+		t.Fatalf("register filter: %v", err)
+	}
+	if err := set.ReplaceFilter("title", func(in, param *pongo2.Value) (*pongo2.Value, error) {
+		return pongo2.AsValue(in.String() + "?"), nil
+	}); err != nil {
+		t.Fatalf("replace filter: %v", err)
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tpl, err := set.FromString(tt.template)
+			if err != nil {
+				t.Fatalf("parse error: %v", err)
+			}
+			result, err := tpl.Execute(pongo2.Context{"x": "<b>a</b>", "y": "<i>", "seq": []int{1}})
+			if err != nil {
+				t.Fatalf("execute error: %v", err)
+			}
+			if result != tt.expected {
+				t.Errorf("got %q, want %q", result, tt.expected)
+			}
+		})
+	}
+}

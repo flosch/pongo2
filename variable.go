@@ -192,7 +192,7 @@ func (nv *nodeVariable) Execute(ctx *ExecutionContext, writer TemplateWriter) er
 		return err
 	}
 
-	if !nv.expr.FilterApplied("safe") && !value.isMarkedSafe() && ctx.Autoescape {
+	if !value.isMarkedSafe() && ctx.Autoescape {
 		// apply escape filter
 		escapeFn := ctx.template.set.filters["escape"]
 		if escapeFn != nil {

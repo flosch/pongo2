@@ -33,8 +33,8 @@ type tagFirstofNode struct {
 }
 
 // Execute evaluates arguments in order and outputs the first truthy value.
-// HTML escaping is applied when autoescape is enabled, unless the value is
-// marked safe (e.g. via |safe).
+// HTML escaping is applied when autoescape is enabled, unless the final value
+// is marked safe (e.g. via |safe at the end of the filter chain).
 func (node *tagFirstofNode) Execute(ctx *ExecutionContext, writer TemplateWriter) error {
 	for _, arg := range node.args {
 		val, err := arg.Evaluate(ctx)
@@ -43,7 +43,7 @@ func (node *tagFirstofNode) Execute(ctx *ExecutionContext, writer TemplateWriter
 		}
 
 		if val.IsTrue() {
-			if ctx.Autoescape && !arg.FilterApplied("safe") && !val.isMarkedSafe() {
+			if ctx.Autoescape && !val.isMarkedSafe() {
 				val, err = ctx.template.set.ApplyFilter("escape", val, nil)
 				if err != nil {
 					return err

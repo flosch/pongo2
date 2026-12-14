@@ -191,6 +191,14 @@ Marks a value as safe (not requiring HTML escaping).
 {{ trusted_html|safe }}
 ```
 
+Like Django, autoescaping depends on the final value of a filter chain. Filters applied after `safe` keep the marking only if Django declares them `is_safe` (e.g. `lower`, `truncatechars`, `striptags`); others such as `upper`, `add` or your own filters return an unsafe value, which is escaped. Put `safe` last, or return `pongo2.AsSafeValue(...)` from a custom filter.
+
+```django
+{{ trusted_html|safe|lower }}  {# not escaped #}
+{{ trusted_html|safe|upper }}  {# escaped #}
+{{ trusted_html|upper|safe }}  {# not escaped #}
+```
+
 ### linebreaks
 
 Converts newlines into `<p>` and `<br />` tags.
