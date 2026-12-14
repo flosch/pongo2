@@ -8,6 +8,12 @@ Greetings to {{ to }} from {{ from }}. Howdy, {% if name2 == "guest" %}anonymous
 {{ greetings("john", "michelle") }}
 {{ greetings("john", "michelle", "johann") }}
 
+Named arguments (issue #260)
+{{ greetings(to="john") }}
+{{ greetings("john", from="michelle") }}
+{{ greetings("john", name2="michelle", from="johann") }}
+{{ greetings(name2=simple.name|upper, ) }}
+
 {% macro test2(loop, value) %}map[{{ loop.Counter0 }}] = {{ value }}{% endmacro %}
 {% for item in simple.misc_list %}
 {{ test2(forloop, item) }}{% endfor %}
@@ -23,6 +29,7 @@ Importing macros
 {{ imported_macro("User1") }}
 {{ renamed_macro("User2") }}
 {{ html_test("Max") }}
+{{ imported_macro(foo="User3") }}
 
 Chaining macros{% import "macro2.helper" greeter_macro %}
 {{ greeter_macro() }}

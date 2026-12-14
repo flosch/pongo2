@@ -1,2 +1,5 @@
 .*context key name 'number' clashes with macro 'number'
 .*Macro 'greetings' called with too many arguments \(4 instead of 3\).
+.*Macro 'greetings' has no argument named 'nope'\.
+.*Macro 'greetings' got multiple values for argument 'to'\.
+.*'simple\.func_add' does not accept named arguments \(only macros do\)

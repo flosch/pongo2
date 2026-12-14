@@ -2,6 +2,7 @@ package pongo2
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -69,16 +70,23 @@ type tagMacroNode struct {
 // Execute registers the macro as a callable function in the private context.
 // The macro can then be called like {{ macro_name(args) }}.
 func (node *tagMacroNode) Execute(ctx *ExecutionContext, writer TemplateWriter) error {
-	ctx.Private[node.name] = func(args ...*Value) (*Value, error) {
-		return node.callNested(ctx, nil, args...)
-	}
-
+	ctx.Private[node.name] = node.boundFunc(ctx, nil)
 	return nil
+}
+
+// macroFunc is a macro as stored in a context: called with the positional and
+// named arguments of a call, it returns the rendered output.
+type macroFunc func(args []*Value, named []namedValue) (*Value, error)
+
+// namedValue is an evaluated name=value argument of a macro call.
+type namedValue struct {
+	name  string
+	value *Value
 }
 
 // macroScope holds the top-level macros and imports of an imported template
 // as callables, so that its macros can call each other.
-type macroScope map[string]func(args ...*Value) (*Value, error)
+type macroScope map[string]macroFunc
 
 // newMacroScope returns the top-level macros and imports that tpl refers to as
 // callables that run in children of ctx, like the macros imported from tpl.
@@ -91,7 +99,7 @@ func newMacroScope(ctx *ExecutionContext, tpl *Template) macroScope {
 		switch def := def.(type) {
 		case *tagMacroNode:
 			if tpl.referenced[def.name] {
-				scope[def.name] = def.importedFunc(ctx, scope)
+				scope[def.name] = def.boundFunc(ctx, scope)
 			}
 		case *tagImportNode:
 			var nested macroScope
@@ -102,18 +110,18 @@ func newMacroScope(ctx *ExecutionContext, tpl *Template) macroScope {
 				if nested == nil {
 					nested = newMacroScope(ctx, def.source)
 				}
-				scope[name] = macro.importedFunc(ctx, nested)
+				scope[name] = macro.boundFunc(ctx, nested)
 			}
 		}
 	}
 	return scope
 }
 
-// importedFunc returns a callable that runs the macro in a child of ctx in
-// which the names of scope are defined.
-func (node *tagMacroNode) importedFunc(ctx *ExecutionContext, scope macroScope) func(args ...*Value) (*Value, error) {
-	return func(args ...*Value) (*Value, error) {
-		return node.callNested(ctx, scope, args...)
+// boundFunc returns a callable that runs the macro in a child of ctx in which
+// the names of scope are defined.
+func (node *tagMacroNode) boundFunc(ctx *ExecutionContext, scope macroScope) macroFunc {
+	return func(args []*Value, named []namedValue) (*Value, error) {
+		return node.callNested(ctx, scope, args, named)
 	}
 }
 
@@ -121,27 +129,19 @@ func (node *tagMacroNode) importedFunc(ctx *ExecutionContext, scope macroScope) 
 // calls and includes nest deeper than maxRenderDepth. The names of scope, the
 // definitions of the template an imported macro comes from, are available in
 // its body.
-func (node *tagMacroNode) callNested(ctx *ExecutionContext, scope macroScope, args ...*Value) (*Value, error) {
+func (node *tagMacroNode) callNested(ctx *ExecutionContext, scope macroScope, args []*Value, named []namedValue) (*Value, error) {
 	ok := ctx.enterNested()
 	defer ctx.leaveNested()
 	if !ok {
 		return nil, ctx.Error(fmt.Sprintf("maximum recursive macro call depth reached (max is %v)", maxRenderDepth), node.position)
 	}
-	return node.call(ctx, scope, args...)
+	return node.call(ctx, scope, args, named)
 }
 
 // call executes the macro body with the provided arguments and the names of
 // scope and returns the rendered output as a safe value. It creates an
 // isolated context for execution.
-func (node *tagMacroNode) call(ctx *ExecutionContext, scope macroScope, args ...*Value) (*Value, error) {
-	if len(args) > len(node.argsOrder) {
-		// Too many arguments, we're ignoring them and just logging into debug mode.
-		err := ctx.Error(fmt.Sprintf("Macro '%s' called with too many arguments (%d instead of %d).",
-			node.name, len(args), len(node.argsOrder)), node.position)
-
-		return valueSafeEmpty, err
-	}
-
+func (node *tagMacroNode) call(ctx *ExecutionContext, scope macroScope, args []*Value, named []namedValue) (*Value, error) {
 	// Make a context for the macro execution
 	macroCtx := acquireChildExecutionContext(ctx)
 	defer releaseChildExecutionContext(macroCtx)
@@ -152,24 +152,8 @@ func (node *tagMacroNode) call(ctx *ExecutionContext, scope macroScope, args ...
 		macroCtx.Private[name] = fn
 	}
 
-	for k, v := range node.args {
-		if v == nil {
-			// User did not provide a default value
-			macroCtx.Private[k] = nil
-		} else {
-			// Evaluate the default value
-			valueExpr, err := v.Evaluate(ctx)
-			if err != nil {
-				ctx.Logf(err.Error())
-				return valueSafeEmpty, err
-			}
-
-			macroCtx.Private[k] = valueExpr
-		}
-	}
-
-	for idx, argValue := range args {
-		macroCtx.Private[node.argsOrder[idx]] = argValue
+	if err := node.bindArgs(ctx, macroCtx.Private, args, named); err != nil {
+		return valueSafeEmpty, err
 	}
 
 	var b strings.Builder
@@ -179,6 +163,44 @@ func (node *tagMacroNode) call(ctx *ExecutionContext, scope macroScope, args ...
 	}
 
 	return AsSafeValue(b.String()), nil
+}
+
+// bindArgs defines the macro's arguments in vars: the default values first,
+// then the positional and named arguments of the call.
+func (node *tagMacroNode) bindArgs(ctx *ExecutionContext, vars Context, args []*Value, named []namedValue) error {
+	if len(args) > len(node.argsOrder) {
+		return ctx.Error(fmt.Sprintf("Macro '%s' called with too many arguments (%d instead of %d).",
+			node.name, len(args), len(node.argsOrder)), node.position)
+	}
+
+	for k, v := range node.args {
+		if v == nil {
+			// User did not provide a default value
+			vars[k] = nil
+			continue
+		}
+		valueExpr, err := v.Evaluate(ctx)
+		if err != nil {
+			ctx.Logf(err.Error())
+			return err
+		}
+		vars[k] = valueExpr
+	}
+
+	for idx, argValue := range args {
+		vars[node.argsOrder[idx]] = argValue
+	}
+
+	for _, arg := range named {
+		switch idx := slices.Index(node.argsOrder, arg.name); {
+		case idx < 0:
+			return ctx.Error(fmt.Sprintf("Macro '%s' has no argument named '%s'.", node.name, arg.name), node.position)
+		case idx < len(args):
+			return ctx.Error(fmt.Sprintf("Macro '%s' got multiple values for argument '%s'.", node.name, arg.name), node.position)
+		}
+		vars[arg.name] = arg.value
+	}
+	return nil
 }
 
 // tagMacroParser parses the {% macro %} tag. It requires a name, argument list

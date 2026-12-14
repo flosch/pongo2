@@ -4,6 +4,7 @@
 
 ### Features
 
+- **Named macro arguments**: Call macros with `name=value` arguments after the positional ones, like in Jinja2, e.g. `{{ input("pw", type="password") }}`. Before, this was a parse error (#260).
 - **Filters on grouped expressions**: Apply filters to a parenthesized expression, e.g. `{{ ("http://" + host)|urlencode }}`. Before, this was a parse error (#256).
 
 ### Bug Fixes

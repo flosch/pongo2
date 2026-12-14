@@ -71,6 +71,17 @@ You can pass any expression as an argument:
 {{ link("About", "/about", "nav-link active") }}
 ```
 
+### Named Arguments
+
+Arguments can also be passed by name, like in Jinja2. Named arguments come after the positional ones, in any order:
+
+```django
+{{ link("Home", class="nav-link", url="/") }}
+{{ link(text="About", url="/about") }}
+```
+
+Passing an argument both by position and by name, or a name the macro has no argument for, is an error. Only macros accept named arguments, Go functions in the context do not.
+
 ## Default Values
 
 Arguments can have default values using `=`:
@@ -523,6 +534,13 @@ Solution: Add `export` keyword to the macro definition.
 Macro 'button' called with too many arguments (5 instead of 3).
 ```
 Solution: Check the macro's argument count.
+
+**Unknown or repeated named argument:**
+```
+Macro 'button' has no argument named 'colour'.
+Macro 'button' got multiple values for argument 'text'.
+```
+Solution: Check the macro's argument names, and do not pass an argument both by position and by name.
 
 **Missing required argument:**
 Arguments without defaults will be `nil`. Use `default` filter:

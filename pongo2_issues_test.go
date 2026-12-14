@@ -4036,3 +4036,57 @@ type issue330Node struct {
 	ID       int
 	Children []*issue330Node
 }
+
+// TestIssue260NamedMacroArguments checks calling macros with name=value
+// arguments, like in Jinja2.
+func TestIssue260NamedMacroArguments(t *testing.T) {
+	memFS := fstest.MapFS{
+		"lib.j2": {Data: []byte(`{% macro field(name, type="text") %}<{{ type }}:{{ name }}>{% endmacro %}` +
+			`{% macro input(name, type="text", label="") export %}{{ label }}{{ field(type=type, name=name) }}{% endmacro %}`)},
+		"tree.j2": {Data: []byte(`{% macro tree(items, level=0) %}{% for item in items %}` +
+			`{{ level }}{{ item.Name }}{% if item.Children %}({{ tree(item.Children, level=level+1) }}){% endif %}` +
+			`{% endfor %}{% endmacro %}{{ tree(menu) }}`)},
+		"page.j2":  {Data: []byte(`{% import "lib.j2" input %}{{ input("pw", label="L", type="password") }}`)},
+		"value.j2": {Data: []byte(`{{ fn(1, a=2) }}`)},
+	}
+	type node struct {
+		Name     string
+		Children []node
+	}
+	set := pongo2.NewSet("issue260", pongo2.NewFSLoader(memFS))
+	tests := []struct {
+		name string
+		ctx  pongo2.Context
+		want string
+	}{
+		{"page.j2", nil, "L<password:pw>"},
+		{"tree.j2", pongo2.Context{"menu": []node{{Name: "a", Children: []node{{Name: "b"}}}, {Name: "c"}}}, "0a(1b)0c"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tpl, err := set.FromFile(tt.name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := tpl.Execute(tt.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tt.want {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+
+	t.Run("value function", func(t *testing.T) {
+		tpl, err := set.FromFile("value.j2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		fn := func(args ...*pongo2.Value) (*pongo2.Value, error) { return pongo2.AsValue(len(args)), nil }
+		_, err = tpl.Execute(pongo2.Context{"fn": fn})
+		if err == nil || !strings.Contains(err.Error(), "'fn' does not accept named arguments") {
+			t.Fatalf("got error %v, want one about named arguments", err)
+		}
+	})
+}

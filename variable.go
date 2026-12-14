@@ -41,6 +41,7 @@ type variablePart struct {
 
 	isFunctionCall bool
 	callingArgs    []functionCallArgument // needed for a function call, represents all argument nodes (INode supports nested function calls)
+	namedArgs      []namedCallArgument    // name=value arguments of a function call, only supported by macros
 
 	cache atomic.Pointer[identLookupCache]
 }
@@ -62,6 +63,12 @@ func (p *variablePart) String() string {
 
 type functionCallArgument interface {
 	Evaluate(*ExecutionContext) (*Value, error)
+}
+
+// namedCallArgument is a name=value argument of a function call.
+type namedCallArgument struct {
+	name  string
+	value functionCallArgument
 }
 
 type valueEvaluator interface {
@@ -667,9 +674,17 @@ func (vr *variableResolver) handleFunctionCall(
 	}
 
 	if !isBoundMethod && current.CanInterface() {
-		if macroFn, ok := current.Interface().(func(...*Value) (*Value, error)); ok {
-			return vr.callMacroFunc(ctx, macroFn, part.callingArgs)
+		switch fn := current.Interface().(type) {
+		case macroFunc:
+			return vr.callMacro(ctx, fn, part)
+		case func(...*Value) (*Value, error):
+			if len(part.namedArgs) == 0 {
+				return vr.callValueFunc(ctx, fn, part.callingArgs)
+			}
 		}
+	}
+	if len(part.namedArgs) > 0 {
+		return reflect.Value{}, false, fmt.Errorf("'%s' does not accept named arguments (only macros do)", vr.String())
 	}
 
 	t := current.Type()
@@ -712,26 +727,59 @@ func (vr *variableResolver) handleFunctionCall(
 	return vr.executeCall(current, t, parameters)
 }
 
-func (vr *variableResolver) callMacroFunc(
+// callValueFunc evaluates the arguments and calls fn, a function taking and
+// returning *Value.
+func (vr *variableResolver) callValueFunc(
 	ctx *ExecutionContext,
 	fn func(...*Value) (*Value, error),
 	callingArgs []functionCallArgument,
 ) (reflect.Value, bool, error) {
 	var argBuf [4]*Value
-	var args []*Value
-	if len(callingArgs) <= len(argBuf) {
-		args = argBuf[:len(callingArgs)]
-	} else {
-		args = make([]*Value, len(callingArgs))
+	args, err := evaluateCallArgs(ctx, callingArgs, argBuf[:0])
+	if err != nil {
+		return reflect.Value{}, false, err
 	}
-	for i, arg := range callingArgs {
+	return valueResult(fn(args...))
+}
+
+// callMacro evaluates the positional and named arguments of part and calls
+// the macro fn with them.
+func (vr *variableResolver) callMacro(ctx *ExecutionContext, fn macroFunc, part *variablePart) (reflect.Value, bool, error) {
+	var argBuf [4]*Value
+	args, err := evaluateCallArgs(ctx, part.callingArgs, argBuf[:0])
+	if err != nil {
+		return reflect.Value{}, false, err
+	}
+	var named []namedValue
+	if len(part.namedArgs) > 0 {
+		named = make([]namedValue, len(part.namedArgs))
+		for i, arg := range part.namedArgs {
+			val, err := arg.value.Evaluate(ctx)
+			if err != nil {
+				return reflect.Value{}, false, err
+			}
+			named[i] = namedValue{name: arg.name, value: val}
+		}
+	}
+	return valueResult(fn(args, named))
+}
+
+// evaluateCallArgs evaluates the positional arguments of a call and appends
+// them to buf.
+func evaluateCallArgs(ctx *ExecutionContext, callingArgs []functionCallArgument, buf []*Value) ([]*Value, error) {
+	for _, arg := range callingArgs {
 		val, err := arg.Evaluate(ctx)
 		if err != nil {
-			return reflect.Value{}, false, err
+			return nil, err
 		}
-		args[i] = val
+		buf = append(buf, val)
 	}
-	res, err := fn(args...)
+	return buf, nil
+}
+
+// valueResult converts the result of a function returning *Value into the
+// resolver's reflect value and safe flag.
+func valueResult(res *Value, err error) (reflect.Value, bool, error) {
 	if err != nil {
 		return reflect.Value{}, false, err
 	}
@@ -1053,7 +1101,7 @@ func (p *Parser) parseNumberLiteral(sign int, numToken *Token, locToken *Token) 
 
 // IDENT | IDENT.(IDENT|NUMBER)... | IDENT[expr]... | "[" [ expr {, expr}] "]"
 //
-//nolint:gocyclo,cyclop,funlen // parser for variable expressions handles many token types
+//nolint:cyclop,funlen // parser for variable expressions handles many token types
 func (p *Parser) parseVariableOrLiteral() (IEvaluator, error) {
 	t := p.Current()
 
@@ -1187,34 +1235,8 @@ variableLoop:
 			// FunctionName '(' Comma-separated list of expressions ')'
 			part := resolver.parts[len(resolver.parts)-1]
 			part.isFunctionCall = true
-		argumentLoop:
-			for {
-				if p.Remaining() == 0 {
-					return nil, p.Error("Unexpected EOF, expected function call argument list.", p.lastToken)
-				}
-
-				if p.Peek(TokenSymbol, ")") == nil {
-					// No closing bracket, so we're parsing an expression
-					exprArg, err := p.ParseExpression()
-					if err != nil {
-						return nil, err
-					}
-					part.callingArgs = append(part.callingArgs, exprArg)
-
-					if p.Match(TokenSymbol, ")") != nil {
-						// If there's a closing bracket after an expression, we will stop parsing the arguments
-						break argumentLoop
-					}
-					// If there's NO closing bracket, there MUST be an comma
-					if p.Match(TokenSymbol, ",") == nil {
-						return nil, p.Error("Missing comma or closing bracket after argument.", nil)
-					}
-				} else {
-					// We got a closing bracket, so stop parsing arguments
-					p.Consume()
-					break argumentLoop
-				}
-
+			if err := p.parseCallArguments(part); err != nil {
+				return nil, err
 			}
 			// We're done parsing the function call, next variable part
 			continue variableLoop
@@ -1225,6 +1247,55 @@ variableLoop:
 	}
 
 	return resolver, nil
+}
+
+// parseCallArguments parses the comma-separated arguments of a function call
+// into part, up to and including the closing bracket.
+func (p *Parser) parseCallArguments(part *variablePart) error {
+	for p.Match(TokenSymbol, ")") == nil {
+		if p.Remaining() == 0 {
+			return p.Error("Unexpected EOF, expected function call argument list.", p.lastToken)
+		}
+		if err := p.parseCallArgument(part); err != nil {
+			return err
+		}
+		if p.Match(TokenSymbol, ")") != nil {
+			return nil
+		}
+		if p.Match(TokenSymbol, ",") == nil {
+			return p.Error("Missing comma or closing bracket after argument.", nil)
+		}
+	}
+	return nil
+}
+
+// parseCallArgument parses one positional or name=value argument of a
+// function call into part; named arguments must come last, like in Jinja2.
+func (p *Parser) parseCallArgument(part *variablePart) error {
+	nameToken := p.PeekType(TokenIdentifier)
+	if nameToken == nil || p.PeekN(1, TokenSymbol, "=") == nil {
+		if len(part.namedArgs) > 0 {
+			return p.Error("Positional argument after named argument.", nil)
+		}
+		expr, err := p.ParseExpression()
+		if err != nil {
+			return err
+		}
+		part.callingArgs = append(part.callingArgs, expr)
+		return nil
+	}
+	for _, arg := range part.namedArgs {
+		if arg.name == nameToken.Val {
+			return p.Error(fmt.Sprintf("Named argument '%s' given more than once.", nameToken.Val), nameToken)
+		}
+	}
+	p.ConsumeN(2)
+	expr, err := p.ParseExpression()
+	if err != nil {
+		return err
+	}
+	part.namedArgs = append(part.namedArgs, namedCallArgument{name: nameToken.Val, value: expr})
+	return nil
 }
 
 // parseVariableOrLiteralWithFilter parses a variable or literal followed by optional filters.

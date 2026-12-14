@@ -1,1 +1,3 @@
 .*another macro with name 'test_override' already exported
+.*Positional argument after named argument\.
+.*Named argument 'a' given more than once\.

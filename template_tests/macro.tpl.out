@@ -16,6 +16,20 @@ Greetings to john from michelle. Howdy, anonymous guest!
 Greetings to john from michelle. Howdy, johann!
 
 
+Named arguments (issue #260)
+
+Greetings to john from john doe. Howdy, anonymous guest!
+
+
+Greetings to john from michelle. Howdy, anonymous guest!
+
+
+Greetings to john from johann. Howdy, michelle!
+
+
+Greetings to  from john doe. Howdy, JOHN DOE!
+
+
 
 
 map[0] = Hello
@@ -34,6 +48,7 @@ Importing macros
 <p>Hey User1!</p>
 <p>Hey User2!</p>
 <p>Hey Max!</p>
+<p>Hey User3!</p>
 
 Chaining macros
 

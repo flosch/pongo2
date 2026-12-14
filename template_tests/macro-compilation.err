@@ -1,1 +1,3 @@
 {% macro test_override() export %}{% endmacro %}{% macro test_override() export %}{% endmacro %}
+{% macro m(a, b) %}{% endmacro %}{{ m(a=1, 2) }}
+{% macro m(a, b) %}{% endmacro %}{{ m(a=1, a=2) }}
