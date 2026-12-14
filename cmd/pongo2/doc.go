@@ -23,11 +23,14 @@
 // Unlike the pongo2 library, the command does not HTML-escape values unless
 // -autoescape is given, because its output is usually not HTML.
 //
-// Templates are trusted input: they can include any file the user can read.
-// For templates that are not, -sandbox bans the tags that read files and
-// method calls and limits each render. -ban-tag, -ban-filter, -ban-method-calls,
-// -max-steps, -max-output-bytes and -max-value-bytes set these restrictions one
-// by one and override those of -sandbox; all are off by default.
+// Templates are trusted input: they can include any file the user can read,
+// unless -root confines the template and the files it loads to a directory.
+// For templates that are not, -sandbox bans method calls, limits each render
+// and, without -root, bans the tags that read files. -ban-tag, -ban-filter,
+// -ban-method-calls, -max-steps, -max-output-bytes and -max-value-bytes set
+// these restrictions one by one and override those of -sandbox; all are off
+// by default.
+//
 // Data may be untrusted: it is never evaluated as template code, XML entities
 // are not resolved, nesting is limited, and error messages do not repeat
 // values from .env files or -D arguments.

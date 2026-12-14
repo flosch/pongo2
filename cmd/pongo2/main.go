@@ -22,7 +22,7 @@ in order, and -D values are applied last.
 Flags:
 `
 
-// sandboxTags are the tags -sandbox bans because they read files.
+// sandboxTags are the tags -sandbox bans because they read files, unless -root confines them.
 var sandboxTags = []string{"include", "import", "ssi", "extends"}
 
 // sandboxLimits are the render limits -sandbox sets for the limit flags not given explicitly.
@@ -44,6 +44,7 @@ type config struct {
 	banMethodCalls bool
 	limits         pongo2.Limits
 	sandbox        bool
+	root           string
 }
 
 // stringList collects the values of a repeatable flag.
@@ -100,9 +101,11 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	fs.IntVar(&cfg.limits.MaxSteps, "max-steps", 0, "stop after `n` nodes and loop iterations; 0: no limit")
 	fs.IntVar(&cfg.limits.MaxOutputBytes, "max-output-bytes", 0, "stop after `n` bytes of output; 0: no limit")
 	fs.IntVar(&cfg.limits.MaxValueBytes, "max-value-bytes", 0, "stop when a template creates a string or list over `n` bytes; 0: no limit")
-	fs.BoolVar(&cfg.sandbox, "sandbox", false, fmt.Sprintf("restrict untrusted templates: ban the %s tags and method calls,\n"+
-		"and limit renders to %d steps, %d MiB of output and %d MiB per value; with -autoescape,\n"+
-		"also ban the autoescape tag and the safe and safeseq filters; flags given explicitly win",
+	fs.StringVar(&cfg.root, "root", "", "load templates only from `dir`: the template and the files it includes are names inside dir")
+	fs.BoolVar(&cfg.sandbox, "sandbox", false, fmt.Sprintf("restrict untrusted templates: ban the %s tags unless -root confines them,\n"+
+		"ban method calls, and limit renders to %d steps, %d MiB of output and %d MiB per value;\n"+
+		"with -autoescape, also ban the autoescape tag and the safe and safeseq filters;\n"+
+		"flags given explicitly win",
 		strings.Join(sandboxTags, ", "), sandboxLimits.MaxSteps, sandboxLimits.MaxOutputBytes>>20, sandboxLimits.MaxValueBytes>>20))
 
 	positional, err := parseArgs(fs, args)
@@ -130,7 +133,18 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if err := applyDefines(data, cfg.defines); err != nil {
 		return err
 	}
-	tpl, err := loadTemplate(positional[0], stdin, cfg)
+	var root *os.Root
+	if cfg.root != "" {
+		if root, err = os.OpenRoot(cfg.root); err != nil {
+			return fmt.Errorf("-root: %w", err)
+		}
+		defer func() { _ = root.Close() }()
+	}
+	set, err := newTemplateSet(root, cfg)
+	if err != nil {
+		return err
+	}
+	tpl, err := loadTemplate(set, positional[0], stdin)
 	if err != nil {
 		return err
 	}
@@ -166,7 +180,9 @@ func parseArgs(fs *flag.FlagSet, args []string) ([]string, error) {
 func applySandbox(fs *flag.FlagSet, cfg *config) {
 	given := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
-	cfg.banTags = append(cfg.banTags, sandboxTags...)
+	if cfg.root == "" {
+		cfg.banTags = append(cfg.banTags, sandboxTags...)
+	}
 	if cfg.autoescape {
 		cfg.banTags = append(cfg.banTags, "autoescape")
 		cfg.banFilters = append(cfg.banFilters, "safe", "safeseq")
@@ -202,12 +218,19 @@ func checkArgs(format string, positional []string) error {
 	return nil
 }
 
-// loadTemplate parses the named template file, or stdin for "-", with the
-// command's escaping, whitespace and sandbox options.
-func loadTemplate(name string, stdin io.Reader, cfg config) (*pongo2.Template, error) {
-	loader, err := pongo2.NewLocalFileSystemLoader("")
-	if err != nil {
-		return nil, fmt.Errorf("create template loader: %w", err)
+// newTemplateSet returns a template set with the command's escaping, whitespace
+// and sandbox options that loads templates from root, or from anywhere if root is nil.
+func newTemplateSet(root *os.Root, cfg config) (*pongo2.TemplateSet, error) {
+	var loader pongo2.TemplateLoader
+	if root != nil {
+		// Unlike os.DirFS, os.Root keeps symlinks from leading out of the directory.
+		loader = pongo2.NewFSLoader(root.FS())
+	} else {
+		local, err := pongo2.NewLocalFileSystemLoader("")
+		if err != nil {
+			return nil, fmt.Errorf("create template loader: %w", err)
+		}
+		loader = local
 	}
 	set := pongo2.NewSet("pongo2", loader)
 	set.SetAutoescape(cfg.autoescape)
@@ -216,7 +239,15 @@ func loadTemplate(name string, stdin io.Reader, cfg config) (*pongo2.Template, e
 	if err := restrict(set, cfg); err != nil {
 		return nil, err
 	}
-	var tpl *pongo2.Template
+	return set, nil
+}
+
+// loadTemplate parses the named template from set, or from stdin for "-".
+func loadTemplate(set *pongo2.TemplateSet, name string, stdin io.Reader) (*pongo2.Template, error) {
+	var (
+		tpl *pongo2.Template
+		err error
+	)
 	if name == "-" {
 		var src []byte
 		if src, err = io.ReadAll(stdin); err != nil {

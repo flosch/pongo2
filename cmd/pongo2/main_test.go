@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -179,6 +180,39 @@ func TestRender(t *testing.T) {
 			want:  "1979",
 		},
 		{
+			name: "-root resolves the template, extends and includes inside the root",
+			files: map[string]string{
+				"tpl/main.tpl":    `{% extends "base.tpl" %}{% block b %}{% include "parts/p.tpl" %}{% endblock %}`,
+				"tpl/base.tpl":    "[{% block b %}{% endblock %}]",
+				"tpl/parts/p.tpl": "{{ name }}",
+			},
+			args: []string{"-root", "tpl", "main.tpl", "-D", "name=x"},
+			want: "[x]",
+		},
+		{
+			name: "-sandbox -root allows file tags inside the root",
+			files: map[string]string{
+				"tpl/main.tpl":    `{% extends "base.tpl" %}{% block b %}{% include "parts/p.tpl" %}{% endblock %}`,
+				"tpl/base.tpl":    "[{% block b %}{% endblock %}]",
+				"tpl/parts/p.tpl": "{{ name }}",
+			},
+			args: []string{"-sandbox", "-root", "tpl", "main.tpl", "-D", "name=x"},
+			want: "[x]",
+		},
+		{
+			name:  "-root reads absolute names inside the root",
+			files: map[string]string{"tpl/main.tpl": `{% ssi "/etc/hosts" %}`, "tpl/etc/hosts": "inside"},
+			args:  []string{"-root", "tpl", "main.tpl"},
+			want:  "inside",
+		},
+		{
+			name:  "-root resolves includes of a template from stdin and from data",
+			files: map[string]string{"tpl/a.tpl": "a", "tpl/b.tpl": "b"},
+			stdin: `{% include "a.tpl" %}{% include page %}`,
+			args:  []string{"-root", "tpl", "-", "-D", "page=b.tpl"},
+			want:  "ab",
+		},
+		{
 			name:  "-trim-blocks",
 			files: map[string]string{"t": "{% if true %}\nx{% endif %}"},
 			args:  []string{"-trim-blocks", "t"},
@@ -238,6 +272,36 @@ const fourLoops = "{% for a in l %}{% for b in l %}{% for c in l %}{% for d in l
 
 // letters32 makes fourLoops run 1,048,576 iterations, more than the -sandbox step limit.
 const letters32 = "l=abcdefghijklmnopqrstuvwxyzABCDEF"
+
+func TestRootRefusesSymlinksOutOfTheRoot(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "tpl"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{"secret.txt": "s3cr3t", "tpl/main.tpl": `{% include "link.txt" %}`} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(dir, "secret.txt"), filepath.Join(dir, "tpl", "link.txt")); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+
+	var stdout bytes.Buffer
+	if err := run([]string{"tpl/main.tpl"}, strings.NewReader(""), &stdout, io.Discard); err != nil || stdout.String() != "s3cr3t" {
+		t.Fatalf("without -root: output = %q, error = %v; want the symlink to work", stdout.String(), err)
+	}
+	stdout.Reset()
+	// tpl/link.txt exists inside the root, so only its target outside can make it fail.
+	err := run([]string{"-root", "tpl", "main.tpl"}, strings.NewReader(""), &stdout, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "unable to resolve template") {
+		t.Errorf("with -root: error = %v, want it to refuse the symlink", err)
+	}
+	if strings.Contains(stdout.String(), "s3cr3t") {
+		t.Errorf("with -root: output = %q leaks the file outside the root", stdout.String())
+	}
+}
 
 func TestExitStatus(t *testing.T) {
 	bigData := `{"big": "` + strings.Repeat("x", 1<<20) + `"}`
@@ -515,6 +579,21 @@ func TestExitStatus(t *testing.T) {
 			args:     []string{"-sandbox", "t", "d.json"},
 			wantCode: 1,
 			wantErr:  "render limit exceeded: value larger than 1048576 bytes",
+		},
+		{
+			name:     "-root refuses .. above the root",
+			files:    map[string]string{"secret.txt": "s3cr3t", "tpl/main.tpl": `{% include "../secret.txt" %}`},
+			args:     []string{"-root", "tpl", "main.tpl"},
+			wantCode: 1,
+			wantErr:  "unable to resolve template",
+			secret:   "s3cr3t",
+		},
+		{
+			name:     "-root with a missing directory",
+			files:    map[string]string{"t": ""},
+			args:     []string{"-root", "missing", "t"},
+			wantCode: 1,
+			wantErr:  "-root: open missing: no such file or directory",
 		},
 		{
 			name:     "output file cannot be created",

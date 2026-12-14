@@ -40,6 +40,7 @@ stdin can be read only once. The result goes to stdout unless `-o` is given.
 | `-max-output-bytes` *n* | Stop rendering after *n* bytes of output |
 | `-max-value-bytes` *n* | Stop rendering when the template creates a string or list larger than *n* bytes |
 | `-sandbox` | Turn on safe defaults for untrusted templates; see [Sandbox](#sandbox) |
+| `-root` *dir* | Load templates only from *dir*; see [Template root](#template-root) |
 | `-h` | Show the help |
 
 Flags may also follow the file arguments, as in
@@ -150,7 +151,7 @@ and loops count with `forloop.Counter`.
 
 `{% include %}`, `{% extends %}` and `{% import %}` resolve file names relative
 to the template that contains them, or to the working directory for a template
-read from stdin.
+read from stdin; with `-root`, to the root.
 
 Values are not HTML-escaped unless `-autoescape` is given, because the output
 is usually not HTML; see [Security](#security) for rendering untrusted data.
@@ -167,8 +168,9 @@ is usually not HTML; see [Security](#security) for rendering untrusted data.
 
 Like shell scripts, templates are trusted input unless you restrict them:
 `{% include %}`, `{% extends %}`, `{% import %}` and `{% ssi %}` can read any
-file you can read. Never build their file names from untrusted data, and
-render templates from others with [`-sandbox`](#sandbox).
+file you can read. Never build their file names from untrusted data unless
+[`-root`](#template-root) confines them, and render templates from others with
+[`-sandbox`](#sandbox).
 
 Data may come from untrusted sources, such as an API response piped from
 `curl`:
@@ -191,6 +193,35 @@ redirection does, and an existing file keeps its permissions. Create the file
 with restrictive permissions first, or run with `umask 077`, when the output
 contains secrets.
 
+### Template root
+
+`-root` confines templates to a directory: the template argument and all
+files that `{% include %}`, `{% extends %}`, `{% import %}` and `{% ssi %}`
+load are names inside it, also when the names come from data.
+
+```sh
+pongo2 -root templates page.html data.yaml    # renders templates/page.html
+```
+
+- `..` cannot climb above the root, absolute names such as `/etc/hosts` are
+  looked up inside it (`templates/etc/hosts`), and symlinks cannot lead out of
+  it. Such names fail with `unable to resolve template`.
+- A template from stdin loads its files from the root, too.
+- Data files and `-o` are not affected; they are paths as usual.
+- Every file in the root can be read, and a hard link to a file elsewhere
+  counts as a file inside, so keep only templates in it.
+
+`-root` and `-sandbox` combine like this:
+
+| | without `-sandbox` | with `-sandbox` |
+| --- | --- | --- |
+| without `-root` | Templates read any file you can read | File tags are banned |
+| with `-root` *dir* | Templates read files only inside *dir* | File tags work, but only inside *dir* |
+
+Use `-root` alone for your own templates when data names the files, as in
+`{% include page %}`. Use `-sandbox -root` for templates from others that are
+split into several files with `extends` or `include`.
+
 ### Sandbox
 
 `-sandbox` turns on safe defaults for templates you do not trust:
@@ -201,7 +232,7 @@ pongo2 -sandbox user.tpl data.json
 
 | `-sandbox` sets | Effect |
 | --- | --- |
-| `-ban-tag include,import,ssi,extends` | The template cannot read other files |
+| `-ban-tag include,import,ssi,extends`, unless `-root` is given | The template cannot read other files |
 | `-ban-method-calls` | The template cannot call methods of values, such as those of TOML dates |
 | `-max-steps 1000000` | Stops endless or nested loops |
 | `-max-output-bytes 16777216` | Stops after 16 MiB of output |

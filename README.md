@@ -82,7 +82,8 @@ $ pongo2 nginx.conf.tpl defaults.yaml prod.toml -D server.port=8080 -o nginx.con
 
 `-` reads the template from stdin. Further arguments are data files, which are
 merged in order, and `-D` sets single values. Render templates from others
-with `-sandbox`, which keeps them from reading files and limits each render.
+with `-sandbox`, which keeps them from reading files and limits each render;
+add `-root dir` to let them load files from *dir* only.
 See the [command's README](cmd/pongo2/README.md) for all flags, data formats
 and examples.
 
