@@ -340,6 +340,8 @@ func hasNilEmbeddedValueStringer(v reflect.Value, depth int) bool {
 			if hasNilEmbeddedValueStringer(fv, depth+1) {
 				return true
 			}
+		default:
+			// Non-struct, non-pointer anonymous fields cannot be nil pointers.
 		}
 	}
 	return false
