@@ -269,7 +269,11 @@ func (p *Parser) WrapUntilTag(names ...string) (*NodeWrapper, *Parser, error) {
 						if p.Match(TokenSymbol, "%}") != nil {
 							// Okay, end the wrapping here
 							wrapper.Endtag = tagIdent.Val
-							return wrapper, newParser(p.template.name, tagArgs, p.template), nil
+							argParser := newParser(p.template.name, tagArgs, p.template)
+							if len(tagArgs) == 0 {
+								argParser.lastToken = tagIdent
+							}
+							return wrapper, argParser, nil
 						}
 						t := p.Current()
 						p.Consume()

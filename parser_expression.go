@@ -26,6 +26,7 @@ const (
 	opRelLt
 	opRelGt
 	opRelIn
+	opRelNotIn
 )
 
 type addOp uint8
@@ -54,24 +55,32 @@ type Expression struct {
 	op      logicOp
 }
 
-type relationalExpression struct {
-	// TODO: Add location token?
-	expr1   IEvaluator
-	expr2   IEvaluator
-	opToken *Token
+type relLink struct {
 	op      relOp
+	opToken *Token
+	rhs     IEvaluator
+}
+
+type relationalExpression struct {
+	expr1 IEvaluator
+	links []relLink
 }
 
 type notExpression struct {
 	expr IEvaluator
 }
 
+type unaryExpression struct {
+	opToken *Token
+	negate  bool
+	expr    IEvaluator
+}
+
 type simpleExpression struct {
-	negativeSign bool
-	term1        IEvaluator
-	term2        IEvaluator
-	opToken      *Token
-	op           addOp
+	term1   IEvaluator
+	term2   IEvaluator
+	opToken *Token
+	op      addOp
 }
 
 type term struct {
@@ -95,11 +104,22 @@ func (expr *Expression) FilterApplied(name string) bool {
 }
 
 func (expr *relationalExpression) FilterApplied(name string) bool {
-	return expr.expr1.FilterApplied(name) && (expr.expr2 == nil ||
-		(expr.expr2 != nil && expr.expr2.FilterApplied(name)))
+	if !expr.expr1.FilterApplied(name) {
+		return false
+	}
+	for _, link := range expr.links {
+		if !link.rhs.FilterApplied(name) {
+			return false
+		}
+	}
+	return true
 }
 
 func (expr *notExpression) FilterApplied(name string) bool {
+	return expr.expr.FilterApplied(name)
+}
+
+func (expr *unaryExpression) FilterApplied(name string) bool {
 	return expr.expr.FilterApplied(name)
 }
 
@@ -131,6 +151,10 @@ func (expr *notExpression) GetPositionToken() *Token {
 	return expr.expr.GetPositionToken()
 }
 
+func (expr *unaryExpression) GetPositionToken() *Token {
+	return expr.opToken
+}
+
 func (expr *simpleExpression) GetPositionToken() *Token {
 	return expr.term1.GetPositionToken()
 }
@@ -153,6 +177,10 @@ func (expr *relationalExpression) Execute(ctx *ExecutionContext, writer Template
 }
 
 func (expr *notExpression) Execute(ctx *ExecutionContext, writer TemplateWriter) error {
+	return executeEvaluator(expr, ctx, writer)
+}
+
+func (expr *unaryExpression) Execute(ctx *ExecutionContext, writer TemplateWriter) error {
 	return executeEvaluator(expr, ctx, writer)
 }
 
@@ -210,34 +238,51 @@ func (expr *relationalExpression) Evaluate(ctx *ExecutionContext) (*Value, error
 }
 
 func (expr *relationalExpression) evaluateVal(ctx *ExecutionContext) (Value, error) {
-	v1, err := evalValue(expr.expr1, ctx)
+	prev, err := evalValue(expr.expr1, ctx)
 	if err != nil {
 		return Value{}, err
 	}
-	if expr.expr2 != nil {
-		v2, err := evalValue(expr.expr2, ctx)
+	if len(expr.links) == 0 {
+		return prev, nil
+	}
+	for _, link := range expr.links {
+		next, err := evalValue(link.rhs, ctx)
 		if err != nil {
 			return Value{}, err
 		}
-		switch expr.op {
-		case opRelLe, opRelGe, opRelGt, opRelLt:
-			return *asBoolValue(compareOrdered(expr.op, &v1, &v2)), nil
-		case opRelEq:
-			return *asBoolValue(v1.EqualValueTo(&v2)), nil
-		case opRelNe:
-			return *asBoolValue(!v1.EqualValueTo(&v2)), nil
-		case opRelIn:
-			return *asBoolValue(v2.Contains(&v1)), nil
-		default:
-			return Value{}, ctx.Error(fmt.Sprintf("unimplemented: %s", expr.opToken.Val), expr.opToken)
+		ok, err := evalRelOp(ctx, link.op, link.opToken, &prev, &next)
+		if err != nil {
+			return Value{}, err
 		}
+		if !ok {
+			return *valueFalse, nil
+		}
+		prev = next
 	}
-	return v1, nil
+	return *valueTrue, nil
+}
+
+func evalRelOp(ctx *ExecutionContext, op relOp, opToken *Token, v1, v2 *Value) (bool, error) {
+	switch op {
+	case opRelLe, opRelGe, opRelGt, opRelLt:
+		return compareOrdered(op, v1, v2), nil
+	case opRelEq:
+		return v1.EqualValueTo(v2), nil
+	case opRelNe:
+		return !v1.EqualValueTo(v2), nil
+	case opRelIn:
+		return v2.Contains(v1), nil
+	case opRelNotIn:
+		return !v2.Contains(v1), nil
+	default:
+		return false, ctx.Error(fmt.Sprintf("unimplemented: %s", opToken.Val), opToken)
+	}
 }
 
 // compareOrdered evaluates the ordering operator op (<, <=, > or >=) like
 // Django: two strings compare lexically and a string never orders against a
-// non-string; otherwise floats, times and integers compare by value.
+// non-string; times compare chronologically and numbers compare by value.
+// Non-orderable or mismatched types return false.
 func compareOrdered(op relOp, v1, v2 *Value) bool {
 	s1, s2 := v1.IsString(), v2.IsString()
 	switch {
@@ -245,12 +290,15 @@ func compareOrdered(op relOp, v1, v2 *Value) bool {
 		return holds(op, v1.String(), v2.String())
 	case s1 || s2:
 		return false
-	case v1.IsFloat() || v2.IsFloat():
-		return holds(op, v1.Float(), v2.Float())
 	case v1.IsTime() && v2.IsTime():
 		return holds(op, v1.Time().Compare(v2.Time()), 0)
+	case v1.IsNumber() && v2.IsNumber():
+		if v1.IsFloat() || v2.IsFloat() {
+			return holds(op, v1.Float(), v2.Float())
+		}
+		return holds(op, compareIntegers(v1.getResolvedValue(), v2.getResolvedValue()), 0)
 	default:
-		return holds(op, v1.Integer(), v2.Integer())
+		return false
 	}
 }
 
@@ -285,6 +333,38 @@ func (expr *notExpression) evaluateVal(ctx *ExecutionContext) (Value, error) {
 	return *v.Negate(), nil
 }
 
+func (expr *unaryExpression) Evaluate(ctx *ExecutionContext) (*Value, error) {
+	v, err := expr.evaluateVal(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &v, nil
+}
+
+func (expr *unaryExpression) evaluateVal(ctx *ExecutionContext) (Value, error) {
+	result, err := evalValue(expr.expr, ctx)
+	if err != nil {
+		return Value{}, err
+	}
+	if !result.IsNumber() {
+		if expr.negate {
+			return Value{}, ctx.Error("Negative sign on a non-number expression", expr.GetPositionToken())
+		}
+		return Value{}, ctx.Error("Positive sign on a non-number expression", expr.GetPositionToken())
+	}
+	if !expr.negate {
+		return result, nil
+	}
+	switch {
+	case result.IsFloat():
+		return Value{val: reflect.ValueOf(-result.Float())}, nil
+	case result.IsInteger():
+		return *asIntValue(-result.Integer()), nil
+	default:
+		return Value{}, ctx.Error("Operation between a number and a non-(float/integer) is not possible", expr.GetPositionToken())
+	}
+}
+
 func (expr *simpleExpression) Evaluate(ctx *ExecutionContext) (*Value, error) {
 	v, err := expr.evaluateVal(ctx)
 	if err != nil {
@@ -297,21 +377,6 @@ func (expr *simpleExpression) evaluateVal(ctx *ExecutionContext) (Value, error) 
 	result, err := evalValue(expr.term1, ctx)
 	if err != nil {
 		return Value{}, err
-	}
-
-	if expr.negativeSign {
-		if result.IsNumber() {
-			switch {
-			case result.IsFloat():
-				result = Value{val: reflect.ValueOf(-1 * result.Float())}
-			case result.IsInteger():
-				result = *asIntValue(-1 * result.Integer())
-			default:
-				return Value{}, ctx.Error("Operation between a number and a non-(float/integer) is not possible", nil)
-			}
-		} else {
-			return Value{}, ctx.Error("Negative sign on a non-number expression", expr.GetPositionToken())
-		}
 	}
 
 	if expr.term2 != nil {
@@ -394,6 +459,13 @@ func (expr *term) evaluateVal(ctx *ExecutionContext) (Value, error) {
 			}
 			return *asIntValue(f1.Integer() / divisor), nil
 		case opMulMod:
+			if f1.IsFloat() || f2.IsFloat() {
+				divisor := f2.Float()
+				if divisor == 0 {
+					return Value{}, ctx.Error("float divide by zero", expr.factor2.GetPositionToken())
+				}
+				return Value{val: reflect.ValueOf(math.Mod(f1.Float(), divisor))}, nil
+			}
 			// Result will be int
 			divisor := f2.Integer()
 			if divisor == 0 {
@@ -446,6 +518,63 @@ func (p *Parser) parseFactor() (IEvaluator, error) {
 	return p.parseVariableOrLiteralWithFilter()
 }
 
+// peekNumberFollowedByPower reports whether the current token is a numeric
+// literal (int or float) immediately followed by the '^' power operator.
+func (p *Parser) peekNumberFollowedByPower() bool {
+	if p.PeekTypeN(0, TokenNumber) == nil {
+		return false
+	}
+	offset := 1
+	if p.PeekN(1, TokenSymbol, ".") != nil && p.PeekTypeN(2, TokenNumber) != nil {
+		offset = 3
+	}
+	return p.PeekN(offset, TokenSymbol, "^") != nil
+}
+
+// parseUnary parses unary '+' / '-' expressions. A negative number literal not
+// directly serving as the base of '^' is folded into the literal so filters
+// such as -5|add:10 receive -5, while -2 ^ 2 parses as -(2 ^ 2).
+func (p *Parser) parseUnary() (IEvaluator, error) {
+	defer p.restoreNesting(p.depth)
+
+	if sign := p.MatchOne(TokenSymbol, "+", "-"); sign != nil {
+		if err := p.enterNesting(); err != nil {
+			return nil, err
+		}
+		if sign.Val == "-" && p.PeekTypeN(0, TokenNumber) != nil && !p.peekNumberFollowedByPower() {
+			numTok := p.Current()
+			p.Consume()
+			lit, err := p.parseNumberLiteral(-1, numTok, sign)
+			if err != nil {
+				return nil, err
+			}
+			base, err := p.parseFilterChain(sign, lit)
+			if err != nil {
+				return nil, err
+			}
+			if p.Match(TokenSymbol, "^") == nil {
+				return base, nil
+			}
+			exp, err := p.parseUnary()
+			if err != nil {
+				return nil, err
+			}
+			return &power{power1: base, power2: exp}, nil
+		}
+		operand, err := p.parseUnary()
+		if err != nil {
+			return nil, err
+		}
+		return &unaryExpression{
+			opToken: sign,
+			negate:  sign.Val == "-",
+			expr:    operand,
+		}, nil
+	}
+
+	return p.parsePower()
+}
+
 func (p *Parser) parsePower() (IEvaluator, error) {
 	defer p.restoreNesting(p.depth)
 
@@ -461,7 +590,7 @@ func (p *Parser) parsePower() (IEvaluator, error) {
 	if err := p.enterNesting(); err != nil {
 		return nil, err
 	}
-	power2, err := p.parsePower()
+	power2, err := p.parseUnary()
 	if err != nil {
 		return nil, err
 	}
@@ -475,7 +604,7 @@ func (p *Parser) parsePower() (IEvaluator, error) {
 func (p *Parser) parseTerm() (IEvaluator, error) {
 	defer p.restoreNesting(p.depth)
 
-	cur, err := p.parsePower()
+	cur, err := p.parseUnary()
 	if err != nil {
 		return nil, err
 	}
@@ -488,7 +617,7 @@ func (p *Parser) parseTerm() (IEvaluator, error) {
 		op := p.Current()
 		p.Consume()
 
-		factor2, err := p.parsePower()
+		factor2, err := p.parseUnary()
 		if err != nil {
 			return nil, err
 		}
@@ -517,26 +646,9 @@ func (p *Parser) parseTerm() (IEvaluator, error) {
 func (p *Parser) parseSimpleExpression() (IEvaluator, error) {
 	defer p.restoreNesting(p.depth)
 
-	var negativeSign bool
-	if sign := p.MatchOne(TokenSymbol, "+", "-"); sign != nil {
-		if sign.Val == "-" {
-			negativeSign = true
-		}
-	}
-
-	term1, err := p.parseTerm()
+	cur, err := p.parseTerm()
 	if err != nil {
 		return nil, err
-	}
-
-	cur := term1
-	var firstSE *simpleExpression
-	if negativeSign {
-		firstSE = &simpleExpression{
-			negativeSign: true,
-			term1:        term1,
-		}
-		cur = firstSE
 	}
 
 	for p.PeekOne(TokenSymbol, "+", "-") != nil {
@@ -560,21 +672,45 @@ func (p *Parser) parseSimpleExpression() (IEvaluator, error) {
 			aop = opAddMinus
 		default:
 		}
-		if firstSE != nil && firstSE.opToken == nil {
-			firstSE.term2 = term2
-			firstSE.opToken = op
-			firstSE.op = aop
-		} else {
-			cur = &simpleExpression{
-				term1:   cur,
-				term2:   term2,
-				opToken: op,
-				op:      aop,
-			}
+		cur = &simpleExpression{
+			term1:   cur,
+			term2:   term2,
+			opToken: op,
+			op:      aop,
 		}
 	}
 
 	return cur, nil
+}
+
+// matchRelationalOp consumes the next relational operator (==, !=, <>, <, <=,
+// >, >=, in, or not in) and returns its relOp and token, or opRelNone if none.
+func (p *Parser) matchRelationalOp() (relOp, *Token) {
+	if t := p.MatchOne(TokenSymbol, "==", "<=", ">=", "!=", "<>", ">", "<"); t != nil {
+		switch t.Val {
+		case "==":
+			return opRelEq, t
+		case "<=":
+			return opRelLe, t
+		case ">=":
+			return opRelGe, t
+		case "!=", "<>":
+			return opRelNe, t
+		case ">":
+			return opRelGt, t
+		case "<":
+			return opRelLt, t
+		}
+	}
+	if t := p.MatchOne(TokenKeyword, "in"); t != nil {
+		return opRelIn, t
+	}
+	if p.Peek(TokenKeyword, "not") != nil && p.PeekN(1, TokenKeyword, "in") != nil {
+		t := p.Current()
+		p.ConsumeN(2)
+		return opRelNotIn, t
+	}
+	return opRelNone, nil
 }
 
 func (p *Parser) parseRelationalExpression() (IEvaluator, error) {
@@ -584,51 +720,32 @@ func (p *Parser) parseRelationalExpression() (IEvaluator, error) {
 		return nil, err
 	}
 
-	if t := p.MatchOne(TokenSymbol, "==", "<=", ">=", "!=", "<>", ">", "<"); t != nil {
+	var links []relLink
+	for {
+		rop, opTok := p.matchRelationalOp()
+		if rop == opRelNone {
+			break
+		}
 		if err := p.enterNesting(); err != nil {
 			return nil, err
 		}
-		expr2, err := p.parseRelationalExpression()
+		rhs, err := p.parseSimpleExpression()
 		if err != nil {
 			return nil, err
 		}
-		var rop relOp
-		switch t.Val {
-		case "==":
-			rop = opRelEq
-		case "<=":
-			rop = opRelLe
-		case ">=":
-			rop = opRelGe
-		case "!=", "<>":
-			rop = opRelNe
-		case ">":
-			rop = opRelGt
-		case "<":
-			rop = opRelLt
-		default:
-		}
-		return &relationalExpression{
-			expr1:   expr1,
-			expr2:   expr2,
-			opToken: t,
+		links = append(links, relLink{
 			op:      rop,
-		}, nil
+			opToken: opTok,
+			rhs:     rhs,
+		})
 	}
-	if t := p.MatchOne(TokenKeyword, "in"); t != nil {
-		expr2, err := p.parseSimpleExpression()
-		if err != nil {
-			return nil, err
-		}
-		return &relationalExpression{
-			expr1:   expr1,
-			expr2:   expr2,
-			opToken: t,
-			op:      opRelIn,
-		}, nil
+	if len(links) == 0 {
+		return expr1, nil
 	}
-
-	return expr1, nil
+	return &relationalExpression{
+		expr1: expr1,
+		links: links,
+	}, nil
 }
 
 func (p *Parser) parseNotExpression() (IEvaluator, error) {

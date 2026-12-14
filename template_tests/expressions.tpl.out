@@ -158,8 +158,8 @@ True
 
 chained comparisons
 False
-True
-True
+False
+False
 False
 
 expression with variables
