@@ -283,10 +283,12 @@ func (ctx *ExecutionContext) leaveNested() {
 	ctx.render.depth--
 }
 
+// Error returns an execution error with msg located at token.
 func (ctx *ExecutionContext) Error(msg string, token *Token) error {
 	return ctx.OrigError(errors.New(msg), token)
 }
 
+// OrigError returns an execution error wrapping err, located at token or the current template.
 func (ctx *ExecutionContext) OrigError(err error, token *Token) error {
 	filename := ctx.template.name
 	var line, col int
@@ -308,6 +310,7 @@ func (ctx *ExecutionContext) OrigError(err error, token *Token) error {
 	}
 }
 
+// Logf logs a formatted message through the template set when its Debug flag is on.
 func (ctx *ExecutionContext) Logf(format string, args ...any) {
 	ctx.template.set.logf(format, args...)
 }

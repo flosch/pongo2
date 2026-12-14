@@ -44,6 +44,7 @@ const (
 	opMulMod
 )
 
+// Expression is a parsed logical expression combining up to two operands with and/or.
 type Expression struct {
 	// TODO: Add location token?
 	expr1   IEvaluator
@@ -86,6 +87,7 @@ type power struct {
 	power2 IEvaluator
 }
 
+// FilterApplied reports whether the named filter is applied to every operand.
 func (expr *Expression) FilterApplied(name string) bool {
 	return expr.expr1.FilterApplied(name) && (expr.expr2 == nil ||
 		(expr.expr2 != nil && expr.expr2.FilterApplied(name)))
@@ -115,6 +117,7 @@ func (expr *power) FilterApplied(name string) bool {
 		(expr.power2 != nil && expr.power2.FilterApplied(name)))
 }
 
+// GetPositionToken returns the token where the expression starts.
 func (expr *Expression) GetPositionToken() *Token {
 	return expr.expr1.GetPositionToken()
 }
@@ -139,6 +142,7 @@ func (expr *power) GetPositionToken() *Token {
 	return expr.power1.GetPositionToken()
 }
 
+// Execute evaluates the expression and writes its result.
 func (expr *Expression) Execute(ctx *ExecutionContext, writer TemplateWriter) error {
 	return executeEvaluator(expr, ctx, writer)
 }
@@ -163,6 +167,7 @@ func (expr *power) Execute(ctx *ExecutionContext, writer TemplateWriter) error {
 	return executeEvaluator(expr, ctx, writer)
 }
 
+// Evaluate returns the expression's value, short-circuiting and/or like Django.
 func (expr *Expression) Evaluate(ctx *ExecutionContext) (*Value, error) {
 	v, err := expr.evaluateVal(ctx)
 	if err != nil {

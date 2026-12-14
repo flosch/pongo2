@@ -97,6 +97,7 @@ func NewSet(name string, loaders ...TemplateLoader) *TemplateSet {
 	}
 }
 
+// AddLoader appends loaders that are tried after the set's existing loaders.
 func (set *TemplateSet) AddLoader(loaders ...TemplateLoader) {
 	set.loaders = append(set.loaders, loaders...)
 }
@@ -186,7 +187,7 @@ func (set *TemplateSet) RegisterFilter(name string, fn FilterFunction) error {
 	return nil
 }
 
-// RegisterFilter registers a new filter for this template set.
+// SetAutoescape sets whether templates of this set escape output by default.
 func (set *TemplateSet) SetAutoescape(v bool) {
 	set.autoescape = v
 }

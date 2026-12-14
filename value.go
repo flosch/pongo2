@@ -51,6 +51,7 @@ func asIntValue(n int) *Value {
 	return &Value{val: reflect.ValueOf(n)}
 }
 
+// Value wraps any Go value for use in templates and tracks whether it is marked safe.
 type Value struct {
 	val  reflect.Value
 	safe bool // used to indicate whether a Value needs explicit escaping in the template

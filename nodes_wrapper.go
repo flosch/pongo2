@@ -1,10 +1,12 @@
 package pongo2
 
+// NodeWrapper holds the nodes between a tag and its end tag, as returned by Parser.WrapUntilTag.
 type NodeWrapper struct {
-	Endtag string
+	Endtag string // Endtag is the name of the end tag that closed the wrapped block.
 	nodes  []INode
 }
 
+// Execute renders all wrapped nodes in order and stops at the first error.
 func (wrapper *NodeWrapper) Execute(ctx *ExecutionContext, writer TemplateWriter) error {
 	writer = ctx.limitWriter(writer)
 	// The nodes are counted up front, to keep this loop cheap.

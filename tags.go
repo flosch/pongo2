@@ -32,7 +32,7 @@ type INodeTag interface {
 	INode
 }
 
-// This is the function signature of the tag's parser you will have
+// TagParser is the function signature of the tag's parser you will have
 // to implement in order to create a new tag.
 //
 // 'doc' is providing access to the whole document while 'arguments'
