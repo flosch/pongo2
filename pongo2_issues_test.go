@@ -2816,3 +2816,68 @@ func TestBugSelfReferencingCycleValue(t *testing.T) {
 		})
 	}
 }
+
+// TestBugSafeFilterLostOnAssignment tests that a value marked with the safe
+// filter stays safe when it is stored in a variable and output later.
+// Bug: the safe filter returned its input unmarked and safety was only tracked
+// via FilterApplied on the expression, so {% set %}, {% with %} and macro
+// arguments (including defaults) escaped values the template had explicitly marked safe.
+func TestBugSafeFilterLostOnAssignment(t *testing.T) {
+	tests := []struct {
+		name     string
+		template string
+		expected string
+	}{
+		{
+			name:     "set",
+			template: `{% set x = "<b>"|safe %}{{ x }}`,
+			expected: "<b>",
+		},
+		{
+			name:     "with new style",
+			template: `{% with x="<b>"|safe %}{{ x }}{% endwith %}`,
+			expected: "<b>",
+		},
+		{
+			name:     "with old style",
+			template: `{% with "<b>"|safe as x %}{{ x }}{% endwith %}`,
+			expected: "<b>",
+		},
+		{
+			name:     "macro argument",
+			template: `{% macro m(x) %}{{ x }}{% endmacro %}{{ m("<b>"|safe) }}`,
+			expected: "<b>",
+		},
+		{
+			name:     "macro default argument",
+			template: `{% macro m(x="<b>"|safe) %}{{ x }}{% endmacro %}{{ m() }}`,
+			expected: "<b>",
+		},
+		{
+			name:     "macro argument without safe is still escaped",
+			template: `{% macro m(x) %}{{ x }}{% endmacro %}{{ m("<b>") }}`,
+			expected: "&lt;b&gt;",
+		},
+		{
+			name:     "set without safe is still escaped",
+			template: `{% set x = "<b>" %}{{ x }}`,
+			expected: "&lt;b&gt;",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tpl, err := pongo2.FromString(tt.template)
+			if err != nil {
+				t.Fatalf("parse error: %v", err)
+			}
+			result, err := tpl.Execute(nil)
+			if err != nil {
+				t.Fatalf("execute error: %v", err)
+			}
+			if result != tt.expected {
+				t.Errorf("got %q, want %q", result, tt.expected)
+			}
+		})
+	}
+}

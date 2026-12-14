@@ -574,7 +574,8 @@ func filterEscape(in *Value, param *Value) (*Value, error) {
 //
 // Output: "&lt;b&gt;Bold text&lt;/b&gt;"
 func filterSafe(in *Value, param *Value) (*Value, error) {
-	return in, nil // nothing to do here, just to keep track of the safe application
+	// Mark the value itself so it stays safe when stored via set/with/macro args.
+	return &Value{val: in.val, safe: true}, nil
 }
 
 // filterEscapejs escapes characters for safe use in JavaScript string literals.

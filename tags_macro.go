@@ -102,7 +102,7 @@ func (node *tagMacroNode) call(ctx *ExecutionContext, args ...*Value) (*Value, e
 				return AsSafeValue(""), err
 			}
 
-			argsCtx[k] = valueExpr.Interface()
+			argsCtx[k] = valueExpr
 		}
 	}
 
@@ -121,7 +121,7 @@ func (node *tagMacroNode) call(ctx *ExecutionContext, args ...*Value) (*Value, e
 	macroCtx.Private.Update(argsCtx)
 
 	for idx, argValue := range args {
-		macroCtx.Private[node.argsOrder[idx]] = argValue.Interface()
+		macroCtx.Private[node.argsOrder[idx]] = argValue
 	}
 
 	var b bytes.Buffer
