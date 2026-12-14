@@ -119,7 +119,10 @@ func addValueBytes(size int, v reflect.Value, limit, depth int) int {
 	case reflect.String:
 		return size + v.Len()
 	case reflect.Slice, reflect.Array:
-		for i := 0; i < v.Len() && size <= limit && depth < maxRenderDepth; i++ {
+		if v.Len() > 0 && depth >= maxRenderDepth {
+			return limit + 1
+		}
+		for i := 0; i < v.Len() && size <= limit; i++ {
 			size = addValueBytes(size+1, v.Index(i), limit, depth+1)
 		}
 	default:
@@ -132,18 +135,50 @@ func addValueBytes(size int, v reflect.Value, limit, depth int) int {
 // be a multiple of their input, to reject it before it is allocated.
 var filterOutputEstimates = map[string]func(in, param *Value) int{
 	"join": joinOutputBytes,
+	"add":  addOutputBytes,
 }
 
-// joinOutputBytes returns the bytes the separators of a join add.
+// joinOutputBytes returns a lower-bound byte estimate for a join output.
 func joinOutputBytes(in, param *Value) int {
 	if !in.CanSlice() {
 		return 0
 	}
-	n, sep := in.Len(), len(param.String())
-	if sep > 0 && n > math.MaxInt/sep {
+	n := in.Len()
+	if n == 0 {
+		return 0
+	}
+	base := n
+	if in.IsString() {
+		base = len(in.String())
+	}
+	sep := len(param.String())
+	if n == 1 || sep == 0 {
+		return base
+	}
+	gaps := n - 1
+	if gaps > (math.MaxInt-base)/sep {
 		return math.MaxInt
 	}
-	return n * sep
+	return base + gaps*sep
+}
+
+// addOutputBytes estimates the output size of the add filter for strings and slices.
+func addOutputBytes(in, param *Value) int {
+	if in.IsString() && param.IsString() {
+		a, b := len(in.String()), len(param.String())
+		if a > math.MaxInt-b {
+			return math.MaxInt
+		}
+		return a + b
+	}
+	if in.IsSliceOrArray() && param.IsSliceOrArray() {
+		a, b := in.Len(), param.Len()
+		if a > math.MaxInt-b {
+			return math.MaxInt
+		}
+		return a + b
+	}
+	return 0
 }
 
 // applyFilter applies the filter fn named name to in and param, keeping the
@@ -158,10 +193,16 @@ func (ctx *ExecutionContext) applyFilter(name string, fn FilterFunction, in, par
 		}
 	}
 	out, err := fn(in, param)
-	if err != nil || out == nil || !out.IsString() {
+	if err != nil || out == nil {
 		return out, err
 	}
-	return out, ctx.checkValueBytes(len(out.String()), token)
+	if out.IsString() {
+		return out, ctx.checkValueBytes(len(out.String()), token)
+	}
+	if out.IsSliceOrArray() {
+		return out, ctx.checkListBytes(out.getResolvedValue(), token)
+	}
+	return out, nil
 }
 
 // limitedWriter counts the bytes written through it against the render's

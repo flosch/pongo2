@@ -130,6 +130,9 @@ func (node *tagMacroNode) boundFunc(ctx *ExecutionContext, scope macroScope) mac
 // definitions of the template an imported macro comes from, are available in
 // its body.
 func (node *tagMacroNode) callNested(ctx *ExecutionContext, scope macroScope, args []*Value, named []namedValue) (*Value, error) {
+	if err := ctx.countSteps(1); err != nil {
+		return nil, err
+	}
 	ok := ctx.enterNested()
 	defer ctx.leaveNested()
 	if !ok {

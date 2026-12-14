@@ -1,6 +1,7 @@
 package pongo2_test
 
 import (
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -34,6 +35,8 @@ func TestLimitsStopResourceExhaustion(t *testing.T) {
 		"output in a loop":          `{% for a in s %}{% for b in s %}{{ s }}{% endfor %}{% endfor %}`,
 		"output of unprinted macro": `{% macro m() %}{% for a in s %}{% for b in s %}{{ s }}{% endfor %}{% endfor %}{% endmacro %}{% set x = m() %}`,
 		"range above value limit":   `{% set l = range(99999) %}`,
+		"slice doubling with add":   `{% set l = [1] %}{% for i in "` + strings.Repeat("x", 18) + `" %}{% set l = l|add:l %}{% endfor %}`,
+		"empty-body macro DAG":      emptyMacroDAG(10),
 	}
 	limits := pongo2.Limits{MaxSteps: 100000, MaxOutputBytes: 1 << 20, MaxValueBytes: 1 << 16}
 	ctx := pongo2.Context{"s": strings.Repeat("s", 1000)}
@@ -145,5 +148,30 @@ func TestSetLimitsValidates(t *testing.T) {
 	}
 	if err := set.SetLimits(pongo2.Limits{MaxSteps: 1}); err == nil {
 		t.Error("limits changed after the first template")
+	}
+}
+
+func emptyMacroDAG(levels int) string {
+	var b strings.Builder
+	b.WriteString("{% macro m0() %}{% endmacro %}")
+	for i := 1; i <= levels; i++ {
+		prev := "m" + strconv.Itoa(i-1)
+		curr := "m" + strconv.Itoa(i)
+		b.WriteString("{% macro " + curr + "(x=" + prev + "() or " + prev + "() or " + prev + "() or " + prev + "()) %}{% endmacro %}")
+	}
+	b.WriteString("{{ m" + strconv.Itoa(levels) + "() }}")
+	return b.String()
+}
+
+func TestLimitsJoinSingleElementAndEmptySeparator(t *testing.T) {
+	// Joining a 1-element list adds 0 separators and must not trip MaxValueBytes.
+	set := limitedSet(t, fstest.MapFS{}, pongo2.Limits{MaxValueBytes: 10})
+	tpl, err := set.FromString(`{{ ["a"]|join:"01234567890" }}`)
+	if err != nil {
+		t.Fatalf("parse error: %v", err)
+	}
+	out, err := tpl.Execute(nil)
+	if err != nil || out != "a" {
+		t.Fatalf("got %q, %v; want %q", out, err, "a")
 	}
 }
