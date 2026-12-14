@@ -119,6 +119,11 @@ type Template struct {
 	// point for template execution. Execute() calls root.Execute() to render.
 	root *nodeDocument
 
+	// definitions holds the {% macro %} and {% import %} tags at the top level
+	// of root. They are registered before blocks render, because a child
+	// template's top level outside of blocks is not executed itself.
+	definitions []INode
+
 	// Options allow you to change the behavior of template-engine.
 	// You can change the options before calling the Execute method.
 	// Includes settings like TrimBlocks and LStripBlocks for whitespace control.
@@ -319,8 +324,31 @@ func (tpl *Template) executeInRender(context Context, writer TemplateWriter, ren
 	}
 	defer releaseRootExecutionContext(ctx)
 
+	// The root template registers its own macros while it runs; those of
+	// its children would not be available in their blocks otherwise.
+	if err := tpl.registerDefinitions(ctx, parent); err != nil {
+		return err
+	}
+
 	// Run the selected document
 	return parent.root.Execute(ctx, writer)
+}
+
+// registerDefinitions registers the top-level macros and imports of tpl and
+// its parents below stop (all of them if stop is nil) in ctx; nearer templates win.
+func (tpl *Template) registerDefinitions(ctx *ExecutionContext, stop *Template) error {
+	if tpl == nil || tpl == stop {
+		return nil
+	}
+	if err := tpl.parent.registerDefinitions(ctx, stop); err != nil {
+		return err
+	}
+	for _, def := range tpl.definitions {
+		if err := def.Execute(ctx, nil); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (tpl *Template) estimatedSize() int {
@@ -474,6 +502,12 @@ func (tpl *Template) ExecuteBlocks(context Context, blocks []string) (map[string
 				if ctx == nil {
 					_, ctx, err = t.newContextForExecution(context, render)
 					if err != nil {
+						return nil, err
+					}
+					// No template runs as a whole, so register the macros
+					// and imports of the entire chain for the blocks.
+					if err = tpl.registerDefinitions(ctx, nil); err != nil {
+						releaseRootExecutionContext(ctx)
 						return nil, err
 					}
 				}

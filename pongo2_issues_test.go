@@ -3864,3 +3864,55 @@ func TestIssue256FilterOnParenthesizedExpression(t *testing.T) {
 		}
 	})
 }
+
+func TestIssue143MacrosOutsideBlocksOfChildTemplates(t *testing.T) {
+	memFS := fstest.MapFS{
+		"base.html":   {Data: []byte(`{% macro hi(n) %}base {{ n }}{% endmacro %}[{% block content %}{% endblock %}|{% block other %}{{ hi("B") }}{% endblock %}]`)},
+		"util.html":   {Data: []byte(`{% macro t(n) export %}Hello {{ n }}{% endmacro %}`)},
+		"macro.html":  {Data: []byte(`{% extends "base.html" %}{% macro t(n) %}Hello {{ n }}{% endmacro %}{% block content %}{{ t("Max") }}{% endblock %}`)},
+		"import.html": {Data: []byte(`{% extends "base.html" %}{% import "util.html" t %}{% block content %}{{ t("Max") }}{% endblock %}`)},
+		"middle.html": {Data: []byte(`{% extends "base.html" %}{% macro m() %}middle{% endmacro %}{% macro o() %}middle-o{% endmacro %}`)},
+		"chain.html":  {Data: []byte(`{% extends "middle.html" %}{% macro o() %}child-o{% endmacro %}{% block content %}{{ m() }} {{ o() }}{% endblock %}`)},
+		"plain.html":  {Data: []byte(`{% extends "base.html" %}<ignored>{% block content %}c{% endblock %}`)},
+	}
+	tests := []struct {
+		file string
+		want string
+	}{
+		{"macro.html", "[Hello Max|base B]"},
+		{"import.html", "[Hello Max|base B]"},
+		{"chain.html", "[middle child-o|base B]"},
+		{"plain.html", "[c|base B]"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.file, func(t *testing.T) {
+			set := pongo2.NewSet("issue-143-"+tt.file, pongo2.NewFSLoader(memFS))
+			tpl, err := set.FromFile(tt.file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := tpl.Execute(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tt.want {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+
+	t.Run("ExecuteBlocks", func(t *testing.T) {
+		set := pongo2.NewSet("issue-143-blocks", pongo2.NewFSLoader(memFS))
+		tpl, err := set.FromFile("chain.html")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := tpl.ExecuteBlocks(nil, []string{"content", "other"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got["content"] != "middle child-o" || got["other"] != "base B" {
+			t.Errorf("got %q", got)
+		}
+	})
+}

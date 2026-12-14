@@ -257,6 +257,21 @@ However, relying on context makes macros less reusable. Prefer passing data as a
 {{ site_header(site_name, site_tagline) }}
 ```
 
+### Macros in Child Templates
+
+A child template renders nothing outside of its blocks, but its top-level `{% macro %}` and `{% import %}` tags still apply, so its blocks can call them (like Django's `{% load %}` or Jinja2's top-level imports). Definitions of nearer templates win over those of the templates they extend:
+
+```django
+{% extends "base.html" %}
+{% import "macros/ui.html" card %}
+{% macro title(text) %}<h1>{{ text }}</h1>{% endmacro %}
+
+{% block content %}
+  {{ title("Dashboard") }}
+  {{ card("Users", user_count) }}
+{% endblock %}
+```
+
 ## Recursive Macros
 
 Macros can call themselves recursively:

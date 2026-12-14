@@ -9,6 +9,7 @@
 ### Bug Fixes
 
 - **[Backwards-Incompatible]** **Comparisons**: `<`, `<=`, `>` and `>=` compare two strings lexically, like Django. Before, both strings were converted to integers, so `{{ "abc" < "abd" }}` was false and numeric strings compared as numbers (`"10" > "9"`); use `|integer` for that (#262).
+- **Child templates**: Make `{% macro %}` and `{% import %}` tags outside of the blocks of a template that extends another one available in its blocks, also with `ExecuteBlocks`. Before, calls to them rendered nothing (#143).
 - **[Backwards-Incompatible]** **`add`**: Add strings holding integers as integers, like Django: `{{ "10"|add:5 }}` renders `15` instead of `105`, and `{{ "1"|add:"2" }}` renders `3`. The `+` operator still concatenates when an operand is a string (#342).
 - **`Value.Iterate`/`IterateOrder`**: Accept a nil `empty` callback instead of panicking for empty or non-iterable values (#146).
 
