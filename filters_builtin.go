@@ -1979,7 +1979,7 @@ func urlizeURL(rawURL string, escapeTitle bool, trunc int) (string, error) {
 	}
 	href := t.String()
 	if !strings.HasPrefix(href, "http://") && !strings.HasPrefix(href, "https://") {
-		href = fmt.Sprintf("http://%s", href)
+		href = fmt.Sprintf("https://%s", href)
 	}
 	href = htmlEscapeReplacer.Replace(href)
 
@@ -2032,7 +2032,7 @@ func urlizeTruncate(title string, trunc int) string {
 //
 //	{{ "Visit www.example.com today!"|urlize }}
 //
-// Output: 'Visit <a href="http://www.example.com" rel="nofollow">www.example.com</a> today!'
+// Output: 'Visit <a href="https://www.example.com" rel="nofollow">www.example.com</a> today!'
 //
 //	{{ "Contact: user@example.com"|urlize }}
 //
@@ -2062,7 +2062,7 @@ func filterUrlize(in *Value, param *Value) (*Value, error) {
 //
 //	{{ "Check out www.reallylongdomainname.com/path"|urlizetrunc:20 }}
 //
-// Output: 'Check out <a href="http://www.reallylongdomainname.com/path" rel="nofollow">www.reallylongdomai…</a>'
+// Output: 'Check out <a href="https://www.reallylongdomainname.com/path" rel="nofollow">www.reallylongdomai…</a>'
 func filterUrlizetrunc(in *Value, param *Value) (*Value, error) {
 	s, err := filterUrlizeHelper(in.String(), true, !in.isMarkedSafe(), param.Integer())
 	if err != nil {

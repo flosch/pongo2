@@ -314,37 +314,37 @@ Lorem ipsum dolor sit amet, consectetur adipisici elit, sed …
 
 urlize
 <a href="http://www.florian-schlachter.de" rel="nofollow">http://www.florian-schlachter.de</a>
-<a href="http://www.florian-schlachter.de" rel="nofollow">www.florian-schlachter.de</a>
-<a href="http://florian-schlachter.de" rel="nofollow">florian-schlachter.de</a>
+<a href="https://www.florian-schlachter.de" rel="nofollow">www.florian-schlachter.de</a>
+<a href="https://florian-schlachter.de" rel="nofollow">florian-schlachter.de</a>
 
 Please mail me at <a href="mailto:demo@example.com">demo@example.com</a> or visit mit on:
-- lorem ipsum <a href="http://github.com/flosch/pongo2" rel="nofollow">github.com/flosch/pongo2</a> lorem ipsum
+- lorem ipsum <a href="https://github.com/flosch/pongo2" rel="nofollow">github.com/flosch/pongo2</a> lorem ipsum
 - lorem ipsum <a href="http://www.florian-schlachter.de" rel="nofollow">http://www.florian-schlachter.de</a> lorem ipsum
 - lorem ipsum <a href="https://www.florian-schlachter.de" rel="nofollow">https://www.florian-schlachter.de</a> lorem ipsum
 - lorem ipsum <a href="https://www.florian-schlachter.de" rel="nofollow">https://www.florian-schlachter.de</a> lorem ipsum
-- lorem ipsum <a href="http://www.florian-schlachter.de" rel="nofollow">www.florian-schlachter.de</a> lorem ipsum
-- lorem ipsum <a href="http://www.florian-schlachter.de/test=%22test%22" rel="nofollow">www.florian-schlachter.de/test=&quot;test&quot;</a> lorem ipsum
+- lorem ipsum <a href="https://www.florian-schlachter.de" rel="nofollow">www.florian-schlachter.de</a> lorem ipsum
+- lorem ipsum <a href="https://www.florian-schlachter.de/test=%22test%22" rel="nofollow">www.florian-schlachter.de/test=&quot;test&quot;</a> lorem ipsum
 
 --
 
 Please mail me at <a href="mailto:demo@example.com">demo@example.com</a> or visit mit on:
-- lorem ipsum <a href="http://github.com/flosch/pongo2" rel="nofollow">github.com/flosch/pongo2</a> lorem ipsum
+- lorem ipsum <a href="https://github.com/flosch/pongo2" rel="nofollow">github.com/flosch/pongo2</a> lorem ipsum
 - lorem ipsum <a href="http://www.florian-schlachter.de" rel="nofollow">http://www.florian-schlachter.de</a> lorem ipsum
 - lorem ipsum <a href="https://www.florian-schlachter.de" rel="nofollow">https://www.florian-schlachter.de</a> lorem ipsum
 - lorem ipsum <a href="https://www.florian-schlachter.de" rel="nofollow">https://www.florian-schlachter.de</a> lorem ipsum
-- lorem ipsum <a href="http://www.florian-schlachter.de" rel="nofollow">www.florian-schlachter.de</a> lorem ipsum
-- lorem ipsum <a href="http://www.florian-schlachter.de/test=%22test%22" rel="nofollow">www.florian-schlachter.de/test="test"</a> lorem ipsum
+- lorem ipsum <a href="https://www.florian-schlachter.de" rel="nofollow">www.florian-schlachter.de</a> lorem ipsum
+- lorem ipsum <a href="https://www.florian-schlachter.de/test=%22test%22" rel="nofollow">www.florian-schlachter.de/test="test"</a> lorem ipsum
 
 
 urlizetrunc
 
 Please mail me at <a href="mailto:demo@example.com">demo@example.c…</a> or visit mit on:
-- lorem ipsum <a href="http://github.com/flosch/pongo2" rel="nofollow">github.com/flo…</a> lorem ipsum
+- lorem ipsum <a href="https://github.com/flosch/pongo2" rel="nofollow">github.com/flo…</a> lorem ipsum
 - lorem ipsum <a href="http://www.florian-schlachter.de" rel="nofollow">http://www.flo…</a> lorem ipsum
 - lorem ipsum <a href="https://www.florian-schlachter.de" rel="nofollow">https://www.fl…</a> lorem ipsum
 - lorem ipsum <a href="https://www.florian-schlachter.de" rel="nofollow">https://www.fl…</a> lorem ipsum
-- lorem ipsum <a href="http://www.florian-schlachter.de" rel="nofollow">www.florian-sc…</a> lorem ipsum
-- lorem ipsum <a href="http://www.florian-schlachter.de/test=%22test%22" rel="nofollow">www.florian-sc…</a> lorem ipsum
+- lorem ipsum <a href="https://www.florian-schlachter.de" rel="nofollow">www.florian-sc…</a> lorem ipsum
+- lorem ipsum <a href="https://www.florian-schlachter.de/test=%22test%22" rel="nofollow">www.florian-sc…</a> lorem ipsum
 
 
 escapejs

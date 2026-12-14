@@ -4856,7 +4856,7 @@ func TestFilterLinebreaksEscapesUnsafeInput(t *testing.T) {
 // TestFilterUrlizeEscapesUnsafeInput ensures urlize/urlizetrunc escape the
 // non-URL text of unsafe input under autoescape before marking their output safe.
 func TestFilterUrlizeEscapesUnsafeInput(t *testing.T) {
-	link := `<a href="http://www.example.com" rel="nofollow">www.example.com</a>`
+	link := `<a href="https://www.example.com" rel="nofollow">www.example.com</a>`
 	runFilterEscapingCases(t, []filterEscapingCase{
 		{"urlize escapes text", "{{ d|urlize }}", "<script>alert(1)</script> www.example.com", "&lt;script&gt;alert(1)&lt;/script&gt; " + link},
 		{"urlizetrunc escapes text", "{{ d|urlizetrunc:10 }}", "<img src=x onerror=alert(1)>", "&lt;img src=x onerror=alert(1)&gt;"},
@@ -5276,9 +5276,9 @@ func TestFilterHTMLTruncateUrlizeUnorderedListJSONScript(t *testing.T) {
 			in   string
 			want string
 		}{
-			{"Visit httpbin.org", `Visit <a href="http://httpbin.org" rel="nofollow">httpbin.org</a>`},
+			{"Visit httpbin.org", `Visit <a href="https://httpbin.org" rel="nofollow">httpbin.org</a>`},
 			{"http://example.com\nNext", `<a href="http://example.com" rel="nofollow">http://example.com</a>` + "\nNext"},
-			{"Line 1\nexample.com", "Line 1\n" + `<a href="http://example.com" rel="nofollow">example.com</a>`},
+			{"Line 1\nexample.com", "Line 1\n" + `<a href="https://example.com" rel="nofollow">example.com</a>`},
 			{"user@sub.example.com", `<a href="mailto:user@sub.example.com">user@sub.example.com</a>`},
 			{"john.doe@example.com", `<a href="mailto:john.doe@example.com">john.doe@example.com</a>`},
 			{"user@www.example.com", `<a href="mailto:user@www.example.com">user@www.example.com</a>`},

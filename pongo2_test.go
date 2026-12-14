@@ -162,44 +162,44 @@ func TestUrlizeFilter(t *testing.T) {
 		{
 			name:     "www URL with .org",
 			input:    "Check www.example.org please",
-			expected: `Check <a href="http://www.example.org" rel="nofollow">www.example.org</a> please`,
+			expected: `Check <a href="https://www.example.org" rel="nofollow">www.example.org</a> please`,
 		},
 		// New TLDs that should be supported
 		{
 			name:     "URL with .io TLD",
 			input:    "Visit github.io for pages",
-			expected: `Visit <a href="http://github.io" rel="nofollow">github.io</a> for pages`,
+			expected: `Visit <a href="https://github.io" rel="nofollow">github.io</a> for pages`,
 		},
 		{
 			name:     "URL with .dev TLD",
 			input:    "Check web.dev for tips",
-			expected: `Check <a href="http://web.dev" rel="nofollow">web.dev</a> for tips`,
+			expected: `Check <a href="https://web.dev" rel="nofollow">web.dev</a> for tips`,
 		},
 		{
 			name:     "URL with .co TLD",
 			input:    "See example.co now",
-			expected: `See <a href="http://example.co" rel="nofollow">example.co</a> now`,
+			expected: `See <a href="https://example.co" rel="nofollow">example.co</a> now`,
 		},
 		{
 			name:     "URL with .ai TLD",
 			input:    "Try claude.ai today",
-			expected: `Try <a href="http://claude.ai" rel="nofollow">claude.ai</a> today`,
+			expected: `Try <a href="https://claude.ai" rel="nofollow">claude.ai</a> today`,
 		},
 		{
 			name:     "URL with .app TLD",
 			input:    "Download from myapp.app",
-			expected: `Download from <a href="http://myapp.app" rel="nofollow">myapp.app</a>`,
+			expected: `Download from <a href="https://myapp.app" rel="nofollow">myapp.app</a>`,
 		},
 		// Country-code TLDs
 		{
 			name:     "URL with .uk TLD",
 			input:    "Visit bbc.co.uk for news",
-			expected: `Visit <a href="http://bbc.co.uk" rel="nofollow">bbc.co.uk</a> for news`,
+			expected: `Visit <a href="https://bbc.co.uk" rel="nofollow">bbc.co.uk</a> for news`,
 		},
 		{
 			name:     "URL with .fr TLD",
 			input:    "See example.fr please",
-			expected: `See <a href="http://example.fr" rel="nofollow">example.fr</a> please`,
+			expected: `See <a href="https://example.fr" rel="nofollow">example.fr</a> please`,
 		},
 		// Email addresses
 		{
