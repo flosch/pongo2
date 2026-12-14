@@ -64,23 +64,26 @@ Please use the [issue tracker](https://github.com/flosch/pongo2/issues) if you'r
 
 ## Command-line tool
 
-The `pongo2` command renders a template with data from JSON, YAML, TOML, XML or
-`.env` files, or from `-D key=value` arguments. It is a separate module, so the
-library itself keeps no third-party dependencies:
+The `pongo2` command renders templates from the shell: a quick way to play with
+the template language, or to generate configuration files from JSON, YAML,
+TOML, XML or `.env` data.
 
-```sh
-go install github.com/flosch/pongo2/cmd/pongo2@latest
+```console
+$ go install github.com/flosch/pongo2/cmd/pongo2@latest
 
-pongo2 nginx.conf.tpl defaults.yaml prod.toml -D server.port=8080 -o nginx.conf
-curl -s https://example.com/data.json | pongo2 report.tpl -
-echo 'Hello {{ name }}!' | pongo2 - -D name=World
+$ echo '{{ "hello world"|title }}, {{ 40|add:2 }}' | pongo2 -
+Hello World, 42
+
+$ echo 'Hello {{ user.name }}!' | pongo2 - -D user.name=Gopher
+Hello Gopher!
+
+$ pongo2 nginx.conf.tpl defaults.yaml prod.toml -D server.port=8080 -o nginx.conf
 ```
 
-`-` reads the template or one data file from stdin. Data files are merged in
-order and `-D` values are applied last; the format follows the file extension,
-`-format` sets it. XML is mapped like Python's xmltodict (`{{ root["@attr"] }}`).
-Values are not HTML-escaped unless `-autoescape` is given. Run `pongo2 -h` for
-all flags.
+`-` reads the template from stdin. Further arguments are data files, which are
+merged in order, and `-D` sets single values. See the
+[command's README](cmd/pongo2/README.md) for all flags, data formats and
+examples.
 
 ## Documentation
 
@@ -92,6 +95,7 @@ all flags.
 - [Template Sets](docs/template-sets.md) - Loaders, caching, globals, and banned tags/filters
 - [Security and Sandboxing](docs/security-sandboxing.md) - Autoescape, sandboxing, and security best practices
 - [Custom Extensions](docs/custom-extensions.md) - Creating your own filters and tags
+- [Command-line tool](cmd/pongo2/README.md) - Rendering templates from the shell
 - [Changelog](CHANGELOG.md) - Version history and release notes
 
 ## Features
