@@ -220,6 +220,9 @@ func (expr *relationalExpression) evaluateVal(ctx *ExecutionContext) (Value, err
 		}
 		switch expr.op {
 		case opRelLe:
+			if v1.IsString() && v2.IsString() {
+				return *asBoolValue(v1.String() <= v2.String()), nil
+			}
 			if v1.IsFloat() || v2.IsFloat() {
 				return *asBoolValue(v1.Float() <= v2.Float()), nil
 			}
@@ -229,6 +232,9 @@ func (expr *relationalExpression) evaluateVal(ctx *ExecutionContext) (Value, err
 			}
 			return *asBoolValue(v1.Integer() <= v2.Integer()), nil
 		case opRelGe:
+			if v1.IsString() && v2.IsString() {
+				return *asBoolValue(v1.String() >= v2.String()), nil
+			}
 			if v1.IsFloat() || v2.IsFloat() {
 				return *asBoolValue(v1.Float() >= v2.Float()), nil
 			}
@@ -240,6 +246,9 @@ func (expr *relationalExpression) evaluateVal(ctx *ExecutionContext) (Value, err
 		case opRelEq:
 			return *asBoolValue(v1.EqualValueTo(&v2)), nil
 		case opRelGt:
+			if v1.IsString() && v2.IsString() {
+				return *asBoolValue(v1.String() > v2.String()), nil
+			}
 			if v1.IsFloat() || v2.IsFloat() {
 				return *asBoolValue(v1.Float() > v2.Float()), nil
 			}
@@ -248,6 +257,9 @@ func (expr *relationalExpression) evaluateVal(ctx *ExecutionContext) (Value, err
 			}
 			return *asBoolValue(v1.Integer() > v2.Integer()), nil
 		case opRelLt:
+			if v1.IsString() && v2.IsString() {
+				return *asBoolValue(v1.String() < v2.String()), nil
+			}
 			if v1.IsFloat() || v2.IsFloat() {
 				return *asBoolValue(v1.Float() < v2.Float()), nil
 			}

@@ -94,6 +94,8 @@ pongo2 supports C-like expressions in templates.
 
 Also supports `<>` as alternative to `!=`.
 
+Two strings are compared lexically (by Unicode code point), like in Django: `{{ "abc" < "abd" }}` is `True`, and so is `{{ "10" < "9" }}`. Convert numeric strings with the `integer` or `float` filter to compare them as numbers.
+
 ### Logical Operators
 
 ```django

@@ -3789,3 +3789,35 @@ func TestIssue146IterateWithoutEmptyCallback(t *testing.T) {
 		})
 	}
 }
+
+func TestIssue262LexicalStringComparison(t *testing.T) {
+	tests := []struct {
+		tpl  string
+		ctx  pongo2.Context
+		want string
+	}{
+		{`{{ "abc" < "abd" }}`, nil, "True"},
+		{`{{ "b" > "a" }}`, nil, "True"},
+		{`{{ "a" >= "a" }} {{ "a" <= "b" }}`, nil, "True True"},
+		{`{{ "abd" <= "abc" }}`, nil, "False"},
+		{`{{ "10" < "9" }}`, nil, "True"},
+		{`{{ "ä" > "z" }}`, nil, "True"},
+		{`{{ a < b }}`, pongo2.Context{"a": "apple", "b": pongo2.AsSafeValue("banana")}, "True"},
+		{`{{ 10 > 9 }} {{ "10"|integer > 9 }}`, nil, "True True"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.tpl, func(t *testing.T) {
+			tpl, err := pongo2.FromString(tt.tpl)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := tpl.Execute(tt.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tt.want {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
