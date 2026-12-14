@@ -4852,3 +4852,57 @@ func BenchmarkFilterTruncateHTMLLongCloseTag(b *testing.B) {
 		_, _ = filterTruncatewordsHTML(in, param)
 	}
 }
+
+// TestFilterRjustNegativeWidth ensures a negative width leaves the value
+// unchanged like Python's str.rjust, instead of left-justifying it into an
+// arbitrarily wide field past the padding limit.
+func TestFilterRjustNegativeWidth(t *testing.T) {
+	for _, width := range []int{-1, -10, -10000000} {
+		result, err := filterRjust(AsValue("hi"), AsValue(width))
+		if err != nil {
+			t.Fatalf("rjust:%d: unexpected error: %v", width, err)
+		}
+		if result.String() != "hi" {
+			t.Errorf("rjust:%d = %d bytes, want %q", width, len(result.String()), "hi")
+		}
+	}
+}
+
+// TestFilterStringformatBoundsOutput ensures format strings can neither pad a
+// value into a huge field nor print it many times.
+func TestFilterStringformatBoundsOutput(t *testing.T) {
+	rejected := []string{
+		"%10001s",
+		"%10000009s",
+		"%.10001f",
+		"%.10000000f",
+		"%[1]s%[1]s",
+		"%*s",
+		"%.*f",
+		"%-+# 010001d",
+	}
+	for _, format := range rejected {
+		if _, err := filterStringformat(AsValue(1.5), AsValue(format)); err == nil {
+			t.Errorf("stringformat:%q should be rejected", format)
+		}
+	}
+
+	accepted := map[string]string{
+		"%10000v":      strings.Repeat(" ", 9997) + "1.5",
+		"%.2f":         "1.50",
+		"100%% %v":     "100% 1.5",
+		"%-6.1f|":      "1.5   |",
+		"%v %v":        "1.5 %!v(MISSING)",
+		"Value: %+.1e": "Value: +1.5e+00",
+	}
+	for format, want := range accepted {
+		got, err := filterStringformat(AsValue(1.5), AsValue(format))
+		if err != nil {
+			t.Errorf("stringformat:%q: unexpected error: %v", format, err)
+			continue
+		}
+		if got.String() != want {
+			t.Errorf("stringformat:%q = %q, want %q", format, got.String(), want)
+		}
+	}
+}

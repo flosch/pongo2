@@ -1788,6 +1788,7 @@ func filterUrlizetrunc(in *Value, param *Value) (*Value, error) {
 // Go fmt verbs (e.g., "%.2f" works the same, but "%s" vs "%s" differ in edge cases).
 // Only booleans, numbers and strings are formatted directly; other values such
 // as structs, maps and slices are formatted as their string representation.
+// Widths and precisions above 10000, argument indexes and '*' are rejected.
 //
 // Usage:
 //
@@ -1803,7 +1804,54 @@ func filterUrlizetrunc(in *Value, param *Value) (*Value, error) {
 //
 // Output: '"hello"'
 func filterStringformat(in *Value, param *Value) (*Value, error) {
-	return AsValue(fmt.Sprintf(param.String(), stringformatArg(in))), nil
+	format := param.String()
+	if err := checkStringformatFormat(format); err != nil {
+		return nil, &Error{
+			Sender:    "filter:stringformat",
+			OrigError: err,
+		}
+	}
+	return AsValue(fmt.Sprintf(format, stringformatArg(in))), nil
+}
+
+// checkStringformatFormat rejects formats that could print the value more than
+// once or pad it beyond maxCharPadding, keeping the output linear in size.
+func checkStringformatFormat(format string) error {
+	for i := 0; i < len(format); i++ {
+		if format[i] != '%' {
+			continue
+		}
+		verb, err := checkStringformatVerb(format, i+1)
+		if err != nil {
+			return err
+		}
+		i = verb
+	}
+	return nil
+}
+
+// checkStringformatVerb checks the flags, width and precision of the verb
+// specification starting at format[i] and returns the index of its verb.
+func checkStringformatVerb(format string, i int) (int, error) {
+	num := 0
+	for ; i < len(format); i++ {
+		switch c := format[i]; {
+		case c >= '0' && c <= '9':
+			num = num*10 + int(c-'0')
+			if num > maxCharPadding {
+				return i, fmt.Errorf("stringformat doesn't support a width or precision above %d", maxCharPadding)
+			}
+		case c == '.':
+			num = 0
+		case c == '+' || c == '-' || c == '#' || c == ' ':
+			// A flag.
+		case c == '[' || c == '*':
+			return i, errors.New("stringformat doesn't support argument indexes or '*'")
+		default:
+			return i, nil
+		}
+	}
+	return i, nil
 }
 
 // stringformatArg returns scalars as they are and anything else as its string,
@@ -2099,7 +2147,8 @@ func filterRemovetags(in *Value, param *Value) (*Value, error) {
 //
 // Output: "   42"
 func filterRjust(in *Value, param *Value) (*Value, error) {
-	padding := param.Integer()
+	// Like Python's str.rjust, a negative width leaves the value unchanged.
+	padding := max(param.Integer(), 0)
 	if padding > maxCharPadding {
 		return nil, &Error{
 			Sender:    "filter:rjust",
