@@ -221,15 +221,17 @@ func stripSimpleTagsOnce(s string) string {
 		start := i + rel
 		if start+1 < len(s) && isTagStartByte(s[start+1]) {
 			endRel := strings.IndexByte(s[start+2:], '>')
-			if endRel >= 0 {
-				if last == 0 {
-					b.Grow(len(s))
-				}
-				b.WriteString(s[last:start])
-				last = start + 2 + endRel + 1
-				i = last
-				continue
+			if endRel < 0 {
+				// No closing '>' exists in the tail, so no further tags can close.
+				break
 			}
+			if last == 0 {
+				b.Grow(len(s))
+			}
+			b.WriteString(s[last:start])
+			last = start + 2 + endRel + 1
+			i = last
+			continue
 		}
 		i = start + 1
 	}
@@ -363,6 +365,9 @@ const ellipsis = "…"
 
 func filterTruncatecharsHelper(s string, newLen int) string {
 	runes := []rune(s)
+	if len(runes) == 0 {
+		return ""
+	}
 	if newLen < len(runes) {
 		if newLen >= 1 {
 			// Use proper ellipsis character (…) like Django does
@@ -375,24 +380,58 @@ func filterTruncatecharsHelper(s string, newLen int) string {
 }
 
 // countHTMLTextRunes counts the number of text runes (non-tag characters)
-// in an HTML string. This is used to determine whether truncation is needed.
+// in an HTML string, respecting quoted attributes and HTML comments.
 func countHTMLTextRunes(value string) int {
 	count := 0
-	inTag := false
-	for _, c := range value {
+	for idx := 0; idx < len(value); {
+		c, size := utf8.DecodeRuneInString(value[idx:])
+		if c == utf8.RuneError && size == 1 {
+			idx += size
+			continue
+		}
+		if c == '<' && idx+size+1 < len(value) {
+			_, idx = readHTMLTag(value, idx+size)
+			continue
+		}
 		if c == '<' {
-			inTag = true
+			idx += size
 			continue
 		}
-		if c == '>' {
-			inTag = false
-			continue
-		}
-		if !inTag {
-			count++
-		}
+		count++
+		idx += size
 	}
 	return count
+}
+
+// countHTMLWords counts whitespace-separated words outside HTML tags.
+func countHTMLWords(value string) int {
+	words := 0
+	inWord := false
+	for idx := 0; idx < len(value); {
+		c, size := utf8.DecodeRuneInString(value[idx:])
+		if c == utf8.RuneError && size == 1 {
+			idx += size
+			continue
+		}
+		if c == '<' && idx+size+1 < len(value) {
+			_, idx = readHTMLTag(value, idx+size)
+			inWord = false
+			continue
+		}
+		if c == '<' {
+			idx += size
+			inWord = false
+			continue
+		}
+		if unicode.IsSpace(c) {
+			inWord = false
+		} else if !inWord {
+			words++
+			inWord = true
+		}
+		idx += size
+	}
+	return words
 }
 
 // htmlVoidElements are the elements without end tag, like Django's VOID_ELEMENTS.
@@ -449,7 +488,18 @@ func parseHTMLTag(text string) (name string, end, selfClosing bool) {
 	if rest, ok := strings.CutPrefix(body, "/"); ok {
 		end, body = true, rest
 	}
-	selfClosing = strings.HasSuffix(body, "/")
+	trimmed := strings.TrimRightFunc(body, unicode.IsSpace)
+	if beforeSlash, ok := strings.CutSuffix(trimmed, "/"); ok {
+		// Only treat trailing '/' as self-closing when it is right after the tag
+		// name or preceded by whitespace or a closing quote, not part of an
+		// unquoted attribute value such as href=https://example.com/.
+		if beforeSlash != "" {
+			last := beforeSlash[len(beforeSlash)-1]
+			if last == '"' || last == '\'' || isHTMLWhitespace(last) || !strings.ContainsAny(beforeSlash, " \t\n\r=") {
+				selfClosing = true
+			}
+		}
+	}
 	if i := strings.IndexFunc(body, func(r rune) bool { return unicode.IsSpace(r) || r == '/' }); i >= 0 {
 		body = body[:i]
 	}
@@ -457,16 +507,44 @@ func parseHTMLTag(text string) (name string, end, selfClosing bool) {
 }
 
 // readHTMLTag returns the text of the tag starting at idx (just after "<") up
-// to and including ">", without invalid UTF-8, and the index after it.
+// to and including ">", handling HTML comments and quoted attributes, without
+// invalid UTF-8, and the index after it.
 func readHTMLTag(value string, idx int) (string, int) {
 	var text strings.Builder
+	// HTML comment: scan up to "-->" so '>' inside comments does not end early.
+	if strings.HasPrefix(value[idx:], "!--") {
+		if end := strings.Index(value[idx+3:], "-->"); end >= 0 {
+			raw := value[idx : idx+3+end+3]
+			for i := 0; i < len(raw); {
+				c, size := utf8.DecodeRuneInString(raw[i:])
+				i += size
+				if c == utf8.RuneError && size == 1 {
+					continue
+				}
+				text.WriteRune(c)
+			}
+			return text.String(), idx + 3 + end + 3
+		}
+	}
+
+	var quote rune
 	for idx < len(value) {
 		c, size := utf8.DecodeRuneInString(value[idx:])
 		idx += size
-		if c == utf8.RuneError {
+		if c == utf8.RuneError && size == 1 {
 			continue
 		}
 		text.WriteRune(c)
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '"' || c == '\'' {
+			quote = c
+			continue
+		}
 		if c == '>' {
 			break
 		}
@@ -483,7 +561,7 @@ func filterTruncateHTMLHelper(value string, newOutput *bytes.Buffer, cond func()
 	for idx < len(value) && !cond() {
 		c, s := utf8.DecodeRuneInString(value[idx:])
 		switch {
-		case c == utf8.RuneError:
+		case c == utf8.RuneError && s == 1:
 			idx += s
 		case c == '<' && idx+s+1 < len(value):
 			var text string
@@ -546,13 +624,17 @@ func filterTruncatecharsHTML(in *Value, param *Value) (*Value, error) {
 	// reserve space for the ellipsis and truncate even when the full text
 	// fits within the limit.
 	totalTextRunes := countHTMLTextRunes(value)
-	if totalTextRunes <= maxLen {
+	if totalTextRunes == 0 || totalTextRunes <= maxLen {
 		// No truncation needed - return original value with tags intact
 		return withInputSafety(in, value), nil
 	}
 
-	// Reserve one character position for the ellipsis
-	newLen := max(maxLen-1, 0)
+	// Reserve one character position for the ellipsis (guard maxLen <= 0 before
+	// subtracting 1 so math.MinInt cannot underflow).
+	newLen := 0
+	if maxLen > 1 {
+		newLen = maxLen - 1
+	}
 
 	var newOutput bytes.Buffer
 
@@ -624,6 +706,11 @@ func filterTruncatewordsHTML(in *Value, param *Value) (*Value, error) {
 	value := in.String()
 	newLen := max(param.Integer(), 0)
 
+	totalWords := countHTMLWords(value)
+	if totalWords == 0 || totalWords <= newLen {
+		return withInputSafety(in, value), nil
+	}
+
 	newOutput := bytes.NewBuffer(nil)
 
 	wordcounter := 0
@@ -636,20 +723,20 @@ func filterTruncatewordsHTML(in *Value, param *Value) (*Value, error) {
 
 		for idx < len(value) {
 			c2, size2 := utf8.DecodeRuneInString(value[idx:])
-			if c2 == utf8.RuneError {
+			if c2 == utf8.RuneError && size2 == 1 {
 				idx += size2
 				continue
 			}
 
 			if c2 == '<' {
-				// HTML tag start, don't consume it
-				return idx
+				// HTML tag start: end current word without consuming '<'.
+				break
 			}
 
 			newOutput.WriteRune(c2)
 			idx += size2
 
-			if c2 == ' ' || c2 == '.' || c2 == ',' || c2 == ';' {
+			if unicode.IsSpace(c2) {
 				// Word ends here, stop capturing it now
 				break
 			}
@@ -1697,11 +1784,11 @@ func normalizeNewlines(s string) string {
 var (
 	// URL regex matches:
 	// 1. URLs starting with http:// or https://
-	// 2. URLs starting with www.
-	// 3. Bare domains with common TLDs (generic, country-code, and new TLDs)
-	filterUrlizeURLRegexp = regexp.MustCompile(`((((http|https)://)|www\.|((^|[ ])[0-9A-Za-z_\-]+\.(com|net|org|info|biz|edu|gov|mil|int|co|io|ai|app|dev|me|tv|cc|us|uk|de|fr|es|it|nl|be|at|ch|ru|cn|jp|kr|au|nz|in|br|mx|ca|eu))))\S*([ ]+|$)`)
-	// Email regex matches email addresses with TLDs 2-6 chars to support .info, .museum, etc.
-	filterUrlizeEmailRegexp = regexp.MustCompile(`(\w+@\w+\.\w{2,6})`)
+	// 2. URLs starting with www. at start of text or after whitespace
+	// 3. Bare domains with common TLDs at start of text or after whitespace
+	filterUrlizeURLRegexp = regexp.MustCompile(`((?:https?://)\S+|(?:^|\s)(?:www\.|[0-9A-Za-z_\-]+\.(?:com|net|org|info|biz|edu|gov|mil|int|co|io|ai|app|dev|me|tv|cc|us|uk|de|fr|es|it|nl|be|at|ch|ru|cn|jp|kr|au|nz|in|br|mx|ca|eu))\S*)`)
+	// Email regex matches dotted/plus/hyphenated local parts and multi-label domains.
+	filterUrlizeEmailRegexp = regexp.MustCompile(`[0-9A-Za-z._%+\-]+@[0-9A-Za-z\-]+(?:\.[0-9A-Za-z\-]+)+`)
 )
 
 // filterUrlizeHelper turns URLs and email addresses in input into links. Link
@@ -1722,32 +1809,31 @@ func filterUrlizeHelper(input string, escapeTitle, escapeText bool, trunc int) (
 	return b.String(), nil
 }
 
-// urlizeURL renders a matched URL (with surrounding spaces) as a link.
+// urlizeURL renders a matched URL (preserving any leading whitespace) as a link.
 func urlizeURL(rawURL string, escapeTitle bool, trunc int) (string, error) {
-	var prefix, suffix string
-	if strings.HasPrefix(rawURL, " ") {
-		prefix = " "
+	trimStart := 0
+	for trimStart < len(rawURL) && isHTMLWhitespace(rawURL[trimStart]) {
+		trimStart++
 	}
-	if strings.HasSuffix(rawURL, " ") {
-		suffix = " "
-	}
-	rawURL = strings.TrimSpace(rawURL)
+	prefix := rawURL[:trimStart]
+	rawURL = rawURL[trimStart:]
 
 	t, err := ApplyFilter("iriencode", AsValue(rawURL), nil)
 	if err != nil {
 		return "", err
 	}
-	url := t.String()
-	if !strings.HasPrefix(url, "http") {
-		url = fmt.Sprintf("http://%s", url)
+	href := t.String()
+	if !strings.HasPrefix(href, "http://") && !strings.HasPrefix(href, "https://") {
+		href = fmt.Sprintf("http://%s", href)
 	}
+	href = htmlEscapeReplacer.Replace(href)
 
 	title := urlizeTruncate(rawURL, trunc)
 	if escapeTitle {
 		title = htmlEscapeReplacer.Replace(title)
 	}
 
-	return fmt.Sprintf(`%s<a href="%s" rel="nofollow">%s</a>%s`, prefix, url, title, suffix), nil
+	return fmt.Sprintf(`%s<a href="%s" rel="nofollow">%s</a>`, prefix, href, title), nil
 }
 
 // urlizeEmails turns email addresses in text into mailto links and escapes the
@@ -1772,10 +1858,10 @@ func urlizeEmails(text string, escapeText bool, trunc int) string {
 	return b.String()
 }
 
-// urlizeTruncate shortens a link title to trunc runes (including the ellipsis) if trunc > 1.
+// urlizeTruncate shortens a link title to trunc runes (including the ellipsis) if trunc > 0.
 func urlizeTruncate(title string, trunc int) string {
 	titleRunes := []rune(title)
-	if trunc > 1 && len(titleRunes) > trunc {
+	if trunc > 0 && len(titleRunes) > trunc {
 		return string(titleRunes[:trunc-1]) + ellipsis
 	}
 	return title
@@ -2920,7 +3006,9 @@ func filterUnorderedList(in *Value, param *Value) (*Value, error) {
 	if !in.IsSliceOrArray() {
 		return AsSafeValue(""), nil
 	}
-	result := unorderedListFormatter(in, 1)
+	// When autoescape is off, filters.go marks the input safe so items are not escaped.
+	escapeItems := !in.isMarkedSafe()
+	result := unorderedListFormatter(in, 1, escapeItems)
 	return AsSafeValue(result), nil
 }
 
@@ -2928,7 +3016,7 @@ const maxUnorderedListDepth = 100
 
 // unorderedListFormatter formats a nested list with tab indentation, matching Django's
 // list_formatter function. tabs starts at 1 and increments for each nesting level.
-func unorderedListFormatter(in *Value, tabs int) string {
+func unorderedListFormatter(in *Value, tabs int, escapeItems bool) string {
 	if tabs > maxUnorderedListDepth {
 		return ""
 	}
@@ -2960,17 +3048,22 @@ func unorderedListFormatter(in *Value, tabs int) string {
 			continue
 		}
 
-		escaped, _ := filterEscape(item, nil)
+		itemText := item.String()
+		if escapeItems && !item.isMarkedSafe() {
+			itemText = htmlEscapeReplacer.Replace(itemText)
+		}
 		sublist := ""
 
 		// Check if the next item is a sublist for this item
 		if i+1 < len(items) && items[i+1].IsSliceOrArray() {
-			children := unorderedListFormatter(items[i+1], tabs+1)
-			sublist = fmt.Sprintf("\n%s<ul>\n%s\n%s</ul>\n%s", indent, children, indent, indent)
+			children := unorderedListFormatter(items[i+1], tabs+1, escapeItems)
+			if children != "" {
+				sublist = fmt.Sprintf("\n%s<ul>\n%s\n%s</ul>\n%s", indent, children, indent, indent)
+			}
 			i++ // Skip the sublist item
 		}
 
-		output = append(output, fmt.Sprintf("%s<li>%s%s</li>", indent, escaped.String(), sublist))
+		output = append(output, fmt.Sprintf("%s<li>%s%s</li>", indent, itemText, sublist))
 	}
 
 	return strings.Join(output, "\n")
@@ -3127,6 +3220,44 @@ func filterEscapeseq(in *Value, param *Value) (*Value, error) {
 	return AsValue(result), nil
 }
 
+// unwrapForJSON recursively converts *Value / []*Value containers into plain Go
+// values so json.Marshal serializes in-template list literals and safeseq slices
+// properly instead of emitting empty objects ({}).
+func unwrapForJSON(v any, depth int) any {
+	if v == nil || depth > maxRenderDepth {
+		return v
+	}
+	switch x := v.(type) {
+	case *Value:
+		if x == nil {
+			return nil
+		}
+		return unwrapForJSON(x.Interface(), depth+1)
+	case Value:
+		return unwrapForJSON(x.Interface(), depth+1)
+	case []*Value:
+		out := make([]any, len(x))
+		for i, elem := range x {
+			out[i] = unwrapForJSON(elem, depth+1)
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i, elem := range x {
+			out[i] = unwrapForJSON(elem, depth+1)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, elem := range x {
+			out[k] = unwrapForJSON(elem, depth+1)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
 // filterJSONScript safely outputs a value as JSON inside a script tag.
 // The element_id argument is optional and will be used as the script tag's id.
 //
@@ -3151,7 +3282,7 @@ func filterJSONScript(in *Value, param *Value) (*Value, error) {
 	}
 
 	// Convert the value to JSON (json.Marshal doesn't add trailing newline)
-	jsonBytes, err := json.Marshal(in.Interface())
+	jsonBytes, err := json.Marshal(unwrapForJSON(in.Interface(), 0))
 	if err != nil {
 		return nil, fmt.Errorf("json marshalling error: %w", err)
 	}

@@ -101,10 +101,11 @@ type filterCall struct {
 // themselves, which they must only do while autoescape is on (like Django's
 // needs_autoescape).
 var autoescapingFilters = map[string]bool{
-	"linebreaks":   true,
-	"linebreaksbr": true,
-	"urlize":       true,
-	"urlizetrunc":  true,
+	"linebreaks":     true,
+	"linebreaksbr":   true,
+	"urlize":         true,
+	"urlizetrunc":    true,
+	"unordered_list": true,
 }
 
 // Execute evaluates the filter parameter and applies the filter to v.

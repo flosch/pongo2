@@ -5062,3 +5062,119 @@ func TestFilterSecurityAndSafetyFixes(t *testing.T) {
 		}
 	})
 }
+
+func TestFilterHTMLTruncateUrlizeUnorderedListJSONScript(t *testing.T) {
+	t.Run("striptags handles unclosed tags linearly without quadratic slowdown", func(t *testing.T) {
+		in := strings.Repeat("<a", 50000)
+		got, err := filterStriptags(AsValue(in), nil)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got.String() != in {
+			t.Errorf("len=%d, want %d", len(got.String()), len(in))
+		}
+	})
+
+	t.Run("truncatechars and truncatechars_html edge cases", func(t *testing.T) {
+		if got, _ := filterTruncatechars(AsValue(""), AsValue(-1)); got.String() != "" {
+			t.Errorf("empty truncatechars:-1 = %q, want empty", got.String())
+		}
+		if got, _ := filterTruncatecharsHTML(AsSafeValue(`<a title="1 > 2">hello world</a>`), AsValue(3)); got.String() != `<a title="1 > 2">he…</a>` {
+			t.Errorf("quoted gt = %q", got.String())
+		}
+		if got, _ := filterTruncatecharsHTML(AsSafeValue(`<!-- a > b -->hello world`), AsValue(4)); got.String() != `<!-- a > b -->hel…` {
+			t.Errorf("comment gt = %q", got.String())
+		}
+		if got, _ := filterTruncatecharsHTML(AsValue(`<p>hello world</p>`), AsValue(math.MinInt)); got.String() != "…" {
+			t.Errorf("MinInt = %q, want …", got.String())
+		}
+		if got, _ := filterTruncatecharsHTML(AsSafeValue(`<a href=https://example.com/>Click here for more</a>`), AsValue(10)); got.String() != `<a href=https://example.com/>Click her…</a>` {
+			t.Errorf("unquoted href slash = %q", got.String())
+		}
+		if got, _ := filterTruncatecharsHTML(AsValue(`1 > 2 > 3`), AsValue(7)); got.String() != `1 > 2 …` {
+			t.Errorf("lone gt = %q, want %q", got.String(), `1 > 2 …`)
+		}
+		if got, _ := filterTruncatecharsHTML(AsValue("ab\uFFFDcd"), AsValue(4)); got.String() != "ab\uFFFD…" {
+			t.Errorf("valid U+FFFD = %q, want %q", got.String(), "ab\uFFFD…")
+		}
+	})
+
+	t.Run("truncatewords_html counts words before tags and avoids spurious ellipsis", func(t *testing.T) {
+		if got, _ := filterTruncatewordsHTML(AsSafeValue(`<p>one</p><p>two</p><p>three</p>`), AsValue(1)); got.String() != `<p>one…</p>` {
+			t.Errorf("word before tag = %q, want %q", got.String(), `<p>one…</p>`)
+		}
+		if got, _ := filterTruncatewordsHTML(AsValue(`one two`), AsValue(2)); got.String() != `one two` {
+			t.Errorf("exact word count = %q, want %q", got.String(), `one two`)
+		}
+		if got, _ := filterTruncatewordsHTML(AsValue(``), AsValue(0)); got.String() != `` {
+			t.Errorf("empty string limit 0 = %q, want empty", got.String())
+		}
+		if got, _ := filterTruncatewordsHTML(AsValue(`v1.2.3`), AsValue(1)); got.String() != `v1.2.3` {
+			t.Errorf("dotted word = %q, want %q", got.String(), `v1.2.3`)
+		}
+		if got, _ := filterTruncatewordsHTML(AsValue("one\ntwo\tthree"), AsValue(1)); got.String() != "one\n…" {
+			t.Errorf("newline/tab words = %q, want %q", got.String(), "one\n…")
+		}
+	})
+
+	t.Run("urlize and urlizetrunc fixes", func(t *testing.T) {
+		cases := []struct {
+			in   string
+			want string
+		}{
+			{"Visit httpbin.org", `Visit <a href="http://httpbin.org" rel="nofollow">httpbin.org</a>`},
+			{"http://example.com\nNext", `<a href="http://example.com" rel="nofollow">http://example.com</a>` + "\nNext"},
+			{"Line 1\nexample.com", "Line 1\n" + `<a href="http://example.com" rel="nofollow">example.com</a>`},
+			{"user@sub.example.com", `<a href="mailto:user@sub.example.com">user@sub.example.com</a>`},
+			{"john.doe@example.com", `<a href="mailto:john.doe@example.com">john.doe@example.com</a>`},
+			{"user@www.example.com", `<a href="mailto:user@www.example.com">user@www.example.com</a>`},
+			{"http://example.com/?a=1&copy=2", `<a href="http://example.com/?a=1&amp;copy=2" rel="nofollow">http://example.com/?a=1&amp;copy=2</a>`},
+			{"http://example.com   end", `<a href="http://example.com" rel="nofollow">http://example.com</a>   end`},
+		}
+		for _, tc := range cases {
+			got, err := filterUrlize(AsValue(tc.in), valueNil)
+			if err != nil {
+				t.Fatalf("urlize(%q): %v", tc.in, err)
+			}
+			if got.String() != tc.want {
+				t.Errorf("urlize(%q) = %q, want %q", tc.in, got.String(), tc.want)
+			}
+		}
+		gotTrunc, err := filterUrlizetrunc(AsValue("http://example.com"), AsValue(1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gotTrunc.String() != `<a href="http://example.com" rel="nofollow">…</a>` {
+			t.Errorf("urlizetrunc:1 = %q", gotTrunc.String())
+		}
+	})
+
+	t.Run("unordered_list respects autoescape off, safe items, and omits empty sublists", func(t *testing.T) {
+		tpl, err := FromString(`{% autoescape off %}{{ items|unordered_list }}{% endautoescape %}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out, err := tpl.Execute(Context{"items": []string{"<b>Hi</b>"}}); err != nil || out != "\t<li><b>Hi</b></li>" {
+			t.Errorf("autoescape off unordered_list = %q, %v", out, err)
+		}
+		gotEmpty, err := filterUnorderedList(AsValue([]any{"Item 1", []any{}}), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gotEmpty.String() != "\t<li>Item 1</li>" {
+			t.Errorf("empty sublist = %q, want %q", gotEmpty.String(), "\t<li>Item 1</li>")
+		}
+	})
+
+	t.Run("json_script serializes in-template list literals cleanly", func(t *testing.T) {
+		tpl, err := FromString(`{{ ["a", "b"]|json_script:"my-data" }}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := tpl.Execute(nil)
+		want := `<script id="my-data" type="application/json">["a","b"]</script>`
+		if err != nil || out != want {
+			t.Errorf("json_script list literal = %q, %v; want %q", out, err, want)
+		}
+	})
+}
