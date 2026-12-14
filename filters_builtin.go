@@ -193,7 +193,9 @@ func init() {
 	mustRegisterFilter("floatformat", preserveSafety(filterFloatformat))
 	mustRegisterFilter("get_digit", filterGetdigit)
 	mustRegisterFilter("iriencode", preserveSafety(filterIriencode))
-	mustRegisterFilter("join", preserveSafety(filterJoin))
+	// Not preserveSafety: Django escapes join's separator under autoescape, which
+	// pongo2 filters can't do, so a safe list must not make the separator safe.
+	mustRegisterFilter("join", filterJoin)
 	mustRegisterFilter("last", preserveSafety(filterLast))
 	mustRegisterFilter("length", filterLength)
 	mustRegisterFilter("length_is", filterLengthis)
@@ -210,7 +212,9 @@ func init() {
 	mustRegisterFilter("rjust", preserveSafety(filterRjust))
 	mustRegisterFilter("slice", preserveSafety(filterSlice))
 	mustRegisterFilter("split", filterSplit)
-	mustRegisterFilter("stringformat", preserveSafety(filterStringformat))
+	// Not preserveSafety (unlike Django): the format string, which may come from
+	// a variable, ends up in the output and must not inherit the input's safety.
+	mustRegisterFilter("stringformat", filterStringformat)
 	mustRegisterFilter("striptags", preserveSafety(filterStriptags))
 	mustRegisterFilter("time", filterDate) // time uses filterDate (same golang-format)
 	mustRegisterFilter("title", preserveSafety(filterTitle))

@@ -2995,7 +2995,8 @@ func TestBugEscapeseqDoubleEscape(t *testing.T) {
 
 // TestBugSafeFilterChainLikeDjango tests that autoescaping depends on whether
 // the final value is marked safe, like Django: filters keep the safe marking
-// only if Django declares them is_safe=True (or they return their input).
+// only if Django declares them is_safe=True (or they return their input);
+// join and stringformat never do, since their parameter ends up in the output.
 // Bug: |safe anywhere in a filter chain disabled escaping for the whole
 // expression, so {{ x|safe|upper }} or a custom filter after |safe rendered
 // unescaped although Django escapes it.
@@ -3021,6 +3022,9 @@ func TestBugSafeFilterChainLikeDjango(t *testing.T) {
 		{name: "firstof", template: `{% firstof x|safe|upper %}`, expected: "&lt;B&gt;A&lt;/B&gt;"},
 		{name: "concatenation of safe values", template: `{{ x|safe + y|safe }}`, expected: "<b>a</b><i>"},
 		{name: "concatenation with unsafe value", template: `{{ x|safe + y }}`, expected: "&lt;b&gt;a&lt;/b&gt;&lt;i&gt;"},
+		{name: "join does not keep safe with unsafe separator", template: `{{ l|safe|join:y }}`, expected: "a&lt;i&gt;b"},
+		{name: "join marked safe afterwards", template: `{{ l|join:y|safe }}`, expected: "a<i>b"},
+		{name: "stringformat does not keep safe with unsafe format", template: `{{ x|safe|stringformat:f }}`, expected: "&lt;b&gt;a&lt;/b&gt;&lt;i&gt;"},
 	}
 
 	set := pongo2.NewSet("safe-chain", &pongo2.DummyLoader{})
@@ -3041,7 +3045,7 @@ func TestBugSafeFilterChainLikeDjango(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parse error: %v", err)
 			}
-			result, err := tpl.Execute(pongo2.Context{"x": "<b>a</b>", "y": "<i>", "seq": []int{1}})
+			result, err := tpl.Execute(pongo2.Context{"x": "<b>a</b>", "y": "<i>", "l": []string{"a", "b"}, "f": "%s<i>", "seq": []int{1}})
 			if err != nil {
 				t.Fatalf("execute error: %v", err)
 			}
