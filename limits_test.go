@@ -33,6 +33,7 @@ func TestLimitsStopResourceExhaustion(t *testing.T) {
 		"nested empty loops":        `{% for a in s %}{% for b in s %}{% for c in s %}{% endfor %}{% endfor %}{% endfor %}`,
 		"output in a loop":          `{% for a in s %}{% for b in s %}{{ s }}{% endfor %}{% endfor %}`,
 		"output of unprinted macro": `{% macro m() %}{% for a in s %}{% for b in s %}{{ s }}{% endfor %}{% endfor %}{% endmacro %}{% set x = m() %}`,
+		"range above value limit":   `{% set l = range(99999) %}`,
 	}
 	limits := pongo2.Limits{MaxSteps: 100000, MaxOutputBytes: 1 << 20, MaxValueBytes: 1 << 16}
 	ctx := pongo2.Context{"s": strings.Repeat("s", 1000)}

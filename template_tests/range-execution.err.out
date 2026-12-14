@@ -1,0 +1,5 @@
+.*range expects 1 to 3 arguments, got 0
+.*range expects 1 to 3 arguments, got 4
+.*range argument 1 must be an integer, not '5'
+.*range step must not be zero
+.*range of 100001 numbers is too large \(max is 100000\)

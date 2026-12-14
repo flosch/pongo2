@@ -381,7 +381,7 @@ A zero field means no limit; by default nothing is limited. A render that exceed
 
 - **MaxSteps** counts every node executed (text, variables, tags) and every loop iteration.
 - **MaxOutputBytes** counts every byte written once, including what `include`, `spaceless` or `ifchanged` render into a buffer before passing it on. What a macro, `block.Super` or the `{% filter %}` tag renders counts again when its result is printed.
-- **MaxValueBytes** caps every string a filter or the `+` operator creates (`join` is checked before it builds its result) and every list a list literal (`[a, b]`) creates, counting one byte per item plus the bytes of its strings, nested lists included.
+- **MaxValueBytes** caps every string a filter or the `+` operator creates (`join` is checked before it builds its result) and every list a list literal (`[a, b]`) or `range` creates, counting one byte per item plus the bytes of its strings, nested lists included.
 
 Values your application passes in the context are not limited; keep them reasonably small. Custom filters and functions you put into the context should bound their own output, as only strings returned by filters are checked.
 

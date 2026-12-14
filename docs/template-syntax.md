@@ -135,6 +135,18 @@ Define inline arrays:
 {% for name in ["Alice", "Bob", "Charlie"] %}...{% endfor %}
 ```
 
+### The `range` Function
+
+`range([start,] stop[, step])` returns the integers from `start` (default 0) up to, but not including, `stop`, like Python's and Jinja2's `range`:
+
+```django
+{% for i in range(3) %}{{ i }}{% endfor %}   {# 012 #}
+{{ range(2, 5)|join:"," }}                    {# 2,3,4 #}
+{{ range(10, 0, -3)|join:"," }}               {# 10,7,4,1 #}
+```
+
+A context variable named `range` takes precedence. A range may have at most 100,000 numbers.
+
 ## Tags
 
 Tags control template logic and are enclosed in `{% %}`:

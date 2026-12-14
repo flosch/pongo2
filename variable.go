@@ -396,9 +396,13 @@ func (vr *variableResolver) resolveArrayDefinition(ctx *ExecutionContext) (*Valu
 
 // lookupInitialValue looks up the first part of the variable in the context.
 func (vr *variableResolver) lookupInitialValue(ctx *ExecutionContext) (reflect.Value, bool) {
-	val, inPrivate := ctx.Private[vr.parts[0].s]
-	if !inPrivate {
-		val = ctx.Public[vr.parts[0].s]
+	name := vr.parts[0].s
+	val, found := ctx.Private[name]
+	if !found {
+		val, found = ctx.Public[name]
+	}
+	if !found {
+		val = builtinFunction(name)
 	}
 	if vp, ok := val.(*Value); ok {
 		if vp == nil {
