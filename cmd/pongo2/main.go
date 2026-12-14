@@ -1,0 +1,197 @@
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+
+	"github.com/flosch/pongo2/v7"
+)
+
+// usage introduces the flag list printed for -h and invalid arguments.
+const usage = `Usage: pongo2 [flags] <template|-> [data...]
+
+Renders a pongo2 template to stdout. "-" reads the template or one data file
+from stdin. Data files are JSON, YAML, TOML, XML or env files; they are merged
+in order, and -D values are applied last.
+
+Flags:
+`
+
+// errUsage reports invalid arguments after the flag set has printed the usage.
+var errUsage = errors.New("invalid usage")
+
+// config holds the parsed command-line flags.
+type config struct {
+	format       string
+	defines      stringList
+	outfile      string
+	autoescape   bool
+	trimBlocks   bool
+	lstripBlocks bool
+}
+
+// stringList collects the values of a repeatable flag.
+type stringList []string
+
+// String returns the collected values separated by commas.
+func (l *stringList) String() string { return strings.Join(*l, ",") }
+
+// Set appends one flag value.
+func (l *stringList) Set(v string) error {
+	*l = append(*l, v)
+	return nil
+}
+
+// main runs the command and exits with 1 on errors and 2 on invalid usage.
+func main() {
+	err := run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
+	switch {
+	case err == nil, errors.Is(err, flag.ErrHelp):
+	case errors.Is(err, errUsage):
+		os.Exit(2)
+	default:
+		fmt.Fprintln(os.Stderr, "pongo2:", err)
+		os.Exit(1)
+	}
+}
+
+// run renders the template and data named in args and writes the result.
+func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	var cfg config
+	fs := flag.NewFlagSet("pongo2", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() {
+		_, _ = fmt.Fprint(fs.Output(), usage)
+		fs.PrintDefaults()
+	}
+	formatHelp := "data `format`: auto, " + strings.Join(formatNames(), ", ")
+	fs.StringVar(&cfg.format, "format", "auto", formatHelp)
+	fs.StringVar(&cfg.format, "f", "auto", "shorthand for -format")
+	fs.Var(&cfg.defines, "D", "set a variable as `key=value`; repeatable, dots in the key nest")
+	fs.StringVar(&cfg.outfile, "o", "", "write the output to `file` instead of stdout")
+	fs.BoolVar(&cfg.autoescape, "autoescape", false, "HTML-escape values")
+	fs.BoolVar(&cfg.trimBlocks, "trim-blocks", false, "remove the first newline after a tag")
+	fs.BoolVar(&cfg.lstripBlocks, "lstrip-blocks", false, "strip spaces and tabs in front of a tag")
+
+	positional, err := parseArgs(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return err
+	}
+	if err != nil {
+		return errUsage
+	}
+	if len(positional) == 0 {
+		fs.Usage()
+		return errUsage
+	}
+	if err := checkArgs(cfg.format, positional); err != nil {
+		return err
+	}
+
+	data, err := loadData(positional[1:], cfg.format, stdin)
+	if err != nil {
+		return err
+	}
+	if err := applyDefines(data, cfg.defines); err != nil {
+		return err
+	}
+	tpl, err := loadTemplate(positional[0], stdin, cfg)
+	if err != nil {
+		return err
+	}
+	out, err := tpl.ExecuteBytes(pongo2.Context(data))
+	if err != nil {
+		return fmt.Errorf("render template: %w", err)
+	}
+	return writeOutput(cfg.outfile, out, stdout)
+}
+
+// parseArgs parses flags placed before, between or after the positional
+// arguments and returns the positional ones; all arguments after "--" are positional.
+func parseArgs(fs *flag.FlagSet, args []string) ([]string, error) {
+	var positional []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			return nil, fmt.Errorf("parse arguments: %w", err)
+		}
+		rest := fs.Args()
+		if len(rest) == 0 {
+			return positional, nil
+		}
+		if n := len(args) - len(rest); n > 0 && args[n-1] == "--" {
+			return append(positional, rest...), nil
+		}
+		positional = append(positional, rest[0])
+		args = rest[1:]
+	}
+}
+
+// checkArgs rejects an unknown data format and more than one use of stdin.
+func checkArgs(format string, positional []string) error {
+	if _, ok := decoders[format]; !ok && format != "auto" {
+		return fmt.Errorf("unknown format %q, want auto, %s", format, strings.Join(formatNames(), ", "))
+	}
+	stdinUses := 0
+	for _, name := range positional {
+		if name == "-" {
+			stdinUses++
+		}
+	}
+	if stdinUses > 1 {
+		return errors.New(`stdin ("-") can be read only once`)
+	}
+	return nil
+}
+
+// loadTemplate parses the named template file, or stdin for "-", with the
+// command's escaping and whitespace options.
+func loadTemplate(name string, stdin io.Reader, cfg config) (*pongo2.Template, error) {
+	loader, err := pongo2.NewLocalFileSystemLoader("")
+	if err != nil {
+		return nil, fmt.Errorf("create template loader: %w", err)
+	}
+	set := pongo2.NewSet("pongo2", loader)
+	set.SetAutoescape(cfg.autoescape)
+	set.Options.TrimBlocks = cfg.trimBlocks
+	set.Options.LStripBlocks = cfg.lstripBlocks
+	var tpl *pongo2.Template
+	if name == "-" {
+		var src []byte
+		if src, err = io.ReadAll(stdin); err != nil {
+			return nil, fmt.Errorf("read template from stdin: %w", err)
+		}
+		tpl, err = set.FromBytes(src)
+	} else {
+		tpl, err = set.FromFile(name)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("parse template: %w", err)
+	}
+	return tpl, nil
+}
+
+// writeOutput writes out to stdout, or to the named file if name is not empty.
+func writeOutput(name string, out []byte, stdout io.Writer) error {
+	if name == "" {
+		if _, err := stdout.Write(out); err != nil {
+			return fmt.Errorf("write output: %w", err)
+		}
+		return nil
+	}
+	f, err := os.Create(name) //nolint:gosec // The user names the output file with -o.
+	if err != nil {
+		return fmt.Errorf("create output: %w", err)
+	}
+	_, err = f.Write(out)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return fmt.Errorf("write output: %w", err)
+	}
+	return nil
+}

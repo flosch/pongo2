@@ -1,0 +1,26 @@
+// Command pongo2 renders a pongo2 template with data from JSON, YAML, TOML,
+// XML or env files and from command-line arguments.
+//
+// Usage:
+//
+//	pongo2 [flags] <template|-> [data...]
+//
+// The template is read from a file, or from stdin when it is "-". Includes,
+// extends and imports resolve relative to the template that contains them, or
+// to the working directory for a template read from stdin.
+//
+// Each data file must hold a mapping at the top level; "-" reads one from
+// stdin, which can be read only once. The format follows the file extension
+// (.json, .yaml, .yml, .toml, .xml, .env); stdin defaults to YAML, which also
+// reads JSON, and -format sets one format for all data files. Data files are
+// merged in order, nested maps key by key. Each -D key=value then sets a string
+// value; dots in the key address nested maps.
+//
+// XML is mapped like Python's xmltodict does it: the root element is the
+// top-level key, attributes are stored under "@name", text next to attributes
+// or child elements under "#text", and repeated elements become lists.
+//
+// Unlike the pongo2 library, the command does not HTML-escape values unless
+// -autoescape is given, because its output is usually not HTML. Templates and
+// data files are trusted input: templates can include any file the user can read.
+package main
