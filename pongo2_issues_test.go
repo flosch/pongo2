@@ -3804,6 +3804,13 @@ func TestIssue262LexicalStringComparison(t *testing.T) {
 		{`{{ "ä" > "z" }}`, nil, "True"},
 		{`{{ a < b }}`, pongo2.Context{"a": "apple", "b": pongo2.AsSafeValue("banana")}, "True"},
 		{`{{ 10 > 9 }} {{ "10"|integer > 9 }}`, nil, "True True"},
+		// Like Django, a string never orders against a non-string.
+		{`{% if "5" < 9 %}T{% else %}F{% endif %}`, nil, "F"},
+		{`{% if 9 > "5" %}T{% else %}F{% endif %}`, nil, "F"},
+		{`{% if not "5" < 9 %}T{% else %}F{% endif %}`, nil, "T"},
+		{`{% if "a" >= nothing %}T{% else %}F{% endif %}`, nil, "F"},
+		{`{% if s < "c" %}T{% else %}F{% endif %}`, pongo2.Context{"s": pongo2.AsSafeValue("b")}, "T"},
+		{`{{ "5" == 5 }} {{ "5" != 5 }}`, nil, "False True"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.tpl, func(t *testing.T) {

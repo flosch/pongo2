@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"strings"
 )
 
 type logicOp uint8
@@ -218,11 +219,13 @@ func (expr *relationalExpression) evaluateVal(ctx *ExecutionContext) (Value, err
 		if err != nil {
 			return Value{}, err
 		}
+		if expr.op.isOrdering() {
+			if res, ok := orderStrings(expr.op, &v1, &v2); ok {
+				return *asBoolValue(res), nil
+			}
+		}
 		switch expr.op {
 		case opRelLe:
-			if v1.IsString() && v2.IsString() {
-				return *asBoolValue(v1.String() <= v2.String()), nil
-			}
 			if v1.IsFloat() || v2.IsFloat() {
 				return *asBoolValue(v1.Float() <= v2.Float()), nil
 			}
@@ -232,9 +235,6 @@ func (expr *relationalExpression) evaluateVal(ctx *ExecutionContext) (Value, err
 			}
 			return *asBoolValue(v1.Integer() <= v2.Integer()), nil
 		case opRelGe:
-			if v1.IsString() && v2.IsString() {
-				return *asBoolValue(v1.String() >= v2.String()), nil
-			}
 			if v1.IsFloat() || v2.IsFloat() {
 				return *asBoolValue(v1.Float() >= v2.Float()), nil
 			}
@@ -246,9 +246,6 @@ func (expr *relationalExpression) evaluateVal(ctx *ExecutionContext) (Value, err
 		case opRelEq:
 			return *asBoolValue(v1.EqualValueTo(&v2)), nil
 		case opRelGt:
-			if v1.IsString() && v2.IsString() {
-				return *asBoolValue(v1.String() > v2.String()), nil
-			}
 			if v1.IsFloat() || v2.IsFloat() {
 				return *asBoolValue(v1.Float() > v2.Float()), nil
 			}
@@ -257,9 +254,6 @@ func (expr *relationalExpression) evaluateVal(ctx *ExecutionContext) (Value, err
 			}
 			return *asBoolValue(v1.Integer() > v2.Integer()), nil
 		case opRelLt:
-			if v1.IsString() && v2.IsString() {
-				return *asBoolValue(v1.String() < v2.String()), nil
-			}
 			if v1.IsFloat() || v2.IsFloat() {
 				return *asBoolValue(v1.Float() < v2.Float()), nil
 			}
@@ -276,6 +270,35 @@ func (expr *relationalExpression) evaluateVal(ctx *ExecutionContext) (Value, err
 		}
 	}
 	return v1, nil
+}
+
+// isOrdering reports whether op is one of <, <=, > and >=.
+func (op relOp) isOrdering() bool {
+	return op == opRelLe || op == opRelGe || op == opRelGt || op == opRelLt
+}
+
+// orderStrings evaluates the ordering operator op if v1 or v2 is a string (ok is
+// true then): like Django, strings compare lexically and never order against a
+// non-string.
+func orderStrings(op relOp, v1, v2 *Value) (result, ok bool) {
+	s1, s2 := v1.IsString(), v2.IsString()
+	if !s1 && !s2 {
+		return false, false
+	}
+	if !s1 || !s2 {
+		return false, true
+	}
+	c := strings.Compare(v1.String(), v2.String())
+	switch op {
+	case opRelLe:
+		return c <= 0, true
+	case opRelGe:
+		return c >= 0, true
+	case opRelGt:
+		return c > 0, true
+	default: // opRelLt
+		return c < 0, true
+	}
 }
 
 func (expr *notExpression) Evaluate(ctx *ExecutionContext) (*Value, error) {
