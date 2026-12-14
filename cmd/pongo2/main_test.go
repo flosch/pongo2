@@ -257,14 +257,14 @@ func TestExitStatus(t *testing.T) {
 			files:    map[string]string{"t": "", "d.yaml": "a: ["},
 			args:     []string{"t", "d.yaml"},
 			wantCode: 1,
-			wantErr:  "d.yaml: yaml:",
+			wantErr:  "d.yaml: yaml: line 1:",
 		},
 		{
 			name:     "broken toml",
 			files:    map[string]string{"t": "", "d.toml": "a ="},
 			args:     []string{"t", "d.toml"},
 			wantCode: 1,
-			wantErr:  "d.toml: toml:",
+			wantErr:  "d.toml: toml: line 1",
 		},
 		{
 			name:     "broken xml",

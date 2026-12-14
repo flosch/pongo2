@@ -195,7 +195,7 @@ func normalizeJSON(v any) any {
 func decodeYAML(src []byte) (map[string]any, error) {
 	var v any
 	if err := yaml.Unmarshal(src, &v); err != nil {
-		return nil, fmt.Errorf("yaml: %w", err)
+		return nil, err //nolint:wrapcheck // The message already starts with "yaml: ".
 	}
 	return toMap(v)
 }
@@ -204,7 +204,7 @@ func decodeYAML(src []byte) (map[string]any, error) {
 func decodeTOML(src []byte) (map[string]any, error) {
 	var m map[string]any
 	if err := toml.Unmarshal(src, &m); err != nil {
-		return nil, fmt.Errorf("toml: %w", err)
+		return nil, err //nolint:wrapcheck // The message already starts with "toml: ".
 	}
 	return toMap(m)
 }
