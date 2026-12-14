@@ -111,6 +111,11 @@ type ExecutionContext struct {
 	// maintain consistent state regardless of nesting depth.
 	tagState map[any]any
 
+	// overriddenDefs records top-level macro/import names already registered
+	// by child templates so the base template's top-level definitions do not
+	// overwrite child overrides during Execute.
+	overriddenDefs map[string]bool
+
 	// Preallocated scratch storage for {% for %} loop metadata and number formatting.
 	forLoop tagForLoopInformation
 	numBuf  [32]byte
@@ -192,6 +197,13 @@ func releaseRootExecutionContext(ctx *ExecutionContext) {
 			ctx.tagState = nil
 		} else {
 			clear(ctx.tagState)
+		}
+	}
+	if ctx.overriddenDefs != nil {
+		if len(ctx.overriddenDefs) > 64 {
+			ctx.overriddenDefs = nil
+		} else {
+			clear(ctx.overriddenDefs)
 		}
 	}
 	ctx.template = nil

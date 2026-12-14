@@ -47,6 +47,9 @@ type tagImportNode struct {
 func (node *tagImportNode) Execute(ctx *ExecutionContext, writer TemplateWriter) error {
 	scope := newMacroScope(ctx, node.source)
 	for name, macro := range node.macros {
+		if ctx == ctx.root && ctx.overriddenDefs[name] {
+			continue
+		}
 		ctx.Private[name] = macro.boundFunc(ctx, scope)
 	}
 	return nil

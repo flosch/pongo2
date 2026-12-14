@@ -225,6 +225,19 @@ func newTemplate(set *TemplateSet, ts templateSource) (*Template, error) {
 //
 // Issue #94 https://github.com/flosch/pongo2/issues/94
 // Issue #386 https://github.com/flosch/pongo2/issues/386
+// trimLeadingLineIndent strips trailing spaces/tabs from s only when they
+// occupy the start of the last line (i.e. after the last '\n', or the entire
+// string if it contains no '\n').
+func trimLeadingLineIndent(s string) string {
+	lineStart := strings.LastIndexByte(s, '\n') + 1
+	for i := lineStart; i < len(s); i++ {
+		if s[i] != ' ' && s[i] != '\t' {
+			return s
+		}
+	}
+	return s[:lineStart]
+}
+
 func (tpl *Template) applyWhitespaceOptions() {
 	if !tpl.Options.TrimBlocks && !tpl.Options.LStripBlocks {
 		return
@@ -238,13 +251,15 @@ func (tpl *Template) applyWhitespaceOptions() {
 	for _, t := range tpl.tokens {
 		if tpl.Options.LStripBlocks {
 			if prev.Typ == TokenHTML && !prev.verbatim && t.Typ != TokenHTML && t.Val == "{%" {
-				prev.Val = strings.TrimRight(prev.Val, "\t ")
+				prev.Val = trimLeadingLineIndent(prev.Val)
 			}
 		}
 
 		if tpl.Options.TrimBlocks {
 			if prev.Typ != TokenHTML && t.Typ == TokenHTML && !t.verbatim && prev.Val == "%}" {
-				if len(t.Val) > 0 && t.Val[0] == '\n' {
+				if strings.HasPrefix(t.Val, "\r\n") {
+					t.Val = t.Val[2:]
+				} else if len(t.Val) > 0 && t.Val[0] == '\n' {
 					t.Val = t.Val[1:]
 				}
 			}
@@ -338,13 +353,36 @@ func (tpl *Template) executeInRenderWithAutoescape(context Context, writer Templ
 	ctx.Autoescape = autoescape
 
 	// The root template registers its own macros while it runs; those of
-	// its children would not be available in their blocks otherwise.
-	if err := tpl.registerDefinitions(ctx, parent); err != nil {
-		return err
+	// its children would not be available in their blocks otherwise. Mark
+	// child definitions as overridden so parent top-level definitions do not
+	// clobber them when parent.root executes.
+	if tpl != parent {
+		if err := tpl.registerDefinitions(ctx, parent); err != nil {
+			return err
+		}
+		tpl.markOverriddenDefs(ctx, parent)
 	}
 
 	// Run the selected document
 	return parent.root.Execute(ctx, writer)
+}
+
+func (tpl *Template) markOverriddenDefs(ctx *ExecutionContext, stop *Template) {
+	for cur := tpl; cur != nil && cur != stop; cur = cur.parent {
+		for _, def := range cur.definitions {
+			if ctx.overriddenDefs == nil {
+				ctx.overriddenDefs = make(map[string]bool)
+			}
+			switch d := def.(type) {
+			case *tagMacroNode:
+				ctx.overriddenDefs[d.name] = true
+			case *tagImportNode:
+				for name := range d.macros {
+					ctx.overriddenDefs[name] = true
+				}
+			}
+		}
+	}
 }
 
 // collectDefinitions records the top-level macros and imports of tpl and which
@@ -399,7 +437,11 @@ func (tpl *Template) registerDefinitions(ctx *ExecutionContext, stop *Template) 
 }
 
 func (tpl *Template) estimatedSize() int {
-	return tpl.size + tpl.size/3
+	est := tpl.size + tpl.size/3
+	if maxOut := tpl.set.getLimits().MaxOutputBytes; maxOut > 0 && est > maxOut {
+		return maxOut
+	}
+	return est
 }
 
 var execBufferPool = sync.Pool{
@@ -502,6 +544,21 @@ func (tpl *Template) Execute(context Context) (string, error) {
 	return sb.String(), nil
 }
 
+// collectSuperWrappers returns all parent block wrappers for blockName strictly
+// above t in the inheritance chain, ordered from root parent to immediate parent.
+func (tpl *Template) collectSuperWrappers(t *Template, blockName string) []*NodeWrapper {
+	var chain []*NodeWrapper
+	for cur := t.parent; cur != nil; cur = cur.parent {
+		if w, ok := cur.blocks[blockName]; ok {
+			chain = append(chain, w)
+		}
+	}
+	for i, j := 0, len(chain)-1; i < j; i, j = i+1, j-1 {
+		chain[i], chain[j] = chain[j], chain[i]
+	}
+	return chain
+}
+
 // ExecuteBlocks executes only the specified named blocks and returns their rendered
 // content as a map. This is useful when you need to render specific blocks without
 // rendering the entire template, such as for AJAX partial page updates.
@@ -516,6 +573,11 @@ func (tpl *Template) Execute(context Context) (string, error) {
 func (tpl *Template) ExecuteBlocks(context Context, blocks []string) (map[string]string, error) {
 	if len(blocks) == 0 {
 		return map[string]string{}, nil
+	}
+	// Apply whitespace options across the entire inheritance chain up front so
+	// nested child blocks never race with concurrent Execute() calls.
+	for cur := tpl; cur != nil; cur = cur.parent {
+		cur.whitespaceOnce.Do(cur.applyWhitespaceOptions)
 	}
 	result := make(map[string]string, len(blocks))
 
@@ -558,8 +620,15 @@ func (tpl *Template) ExecuteBlocks(context Context, blocks []string) (map[string
 						return nil, err
 					}
 				}
+				blockCtx := acquireChildExecutionContext(ctx)
+				blockCtx.Private["block"] = tagBlockInformation{
+					ctx:      blockCtx,
+					wrappers: tpl.collectSuperWrappers(t, blockName),
+				}
 				sb.Reset()
-				if bErr := blockWrapper.Execute(ctx, &sb); bErr != nil {
+				bErr := blockWrapper.Execute(blockCtx, &sb)
+				releaseChildExecutionContext(blockCtx)
+				if bErr != nil {
 					releaseRootExecutionContext(ctx)
 					return nil, bErr
 				}

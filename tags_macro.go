@@ -70,6 +70,9 @@ type tagMacroNode struct {
 // Execute registers the macro as a callable function in the private context.
 // The macro can then be called like {{ macro_name(args) }}.
 func (node *tagMacroNode) Execute(ctx *ExecutionContext, writer TemplateWriter) error {
+	if ctx == ctx.root && ctx.overriddenDefs[node.name] {
+		return nil
+	}
 	ctx.Private[node.name] = node.boundFunc(ctx, nil)
 	return nil
 }

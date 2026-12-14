@@ -3,7 +3,9 @@ package pongo2
 import (
 	"bytes"
 	"strings"
+	"sync"
 	"testing"
+	"testing/fstest"
 )
 
 func TestTemplateExecuteWriter(t *testing.T) {
@@ -71,4 +73,180 @@ func TestTokenString(t *testing.T) {
 	if !strings.Contains(str, "test") {
 		t.Errorf("Token.String() should contain value, got %q", str)
 	}
+}
+
+func TestInheritanceBlocksSuperAndOverrides(t *testing.T) {
+	t.Run("nested block restores outer block.Super", func(t *testing.T) {
+		fs := fstest.MapFS{
+			"base.html":  {Data: []byte(`{% block outer %}BASE_OUTER({% block inner %}BASE_INNER{% endblock %}){% endblock %}`)},
+			"child.html": {Data: []byte(`{% extends "base.html" %}{% block outer %}{% block inner %}CHILD_INNER{% endblock %}|{{ block.Super }}{% endblock %}`)},
+		}
+		tpl, err := NewSet("nested-block", NewFSLoader(fs)).FromFile("child.html")
+		if err != nil {
+			t.Fatalf("FromFile: %v", err)
+		}
+		out, err := tpl.Execute(nil)
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		want := "CHILD_INNER|BASE_OUTER(CHILD_INNER)"
+		if out != want {
+			t.Errorf("got %q, want %q", out, want)
+		}
+	})
+
+	t.Run("3-level block.Super and for-loop block.Super preserve context", func(t *testing.T) {
+		fs := fstest.MapFS{
+			"base.html": {Data: []byte(`{% block c %}[{{ msg }}]{% endblock %}`)},
+			"mid.html":  {Data: []byte(`{% extends "base.html" %}{% block c %}{% set msg = "hi" %}{{ block.Super }}{% endblock %}`)},
+			"leaf.html": {Data: []byte(`{% extends "mid.html" %}{% block c %}{{ block.Super }}{% endblock %}`)},
+		}
+		tpl, err := NewSet("three-level", NewFSLoader(fs)).FromFile("leaf.html")
+		if err != nil {
+			t.Fatalf("FromFile: %v", err)
+		}
+		if out, err := tpl.Execute(nil); err != nil || out != "[hi]" {
+			t.Errorf("3-level super: got %q, %v; want %q", out, err, "[hi]")
+		}
+
+		fs2 := fstest.MapFS{
+			"base.html":  {Data: []byte(`{% block c %}[{{ x }}]{% endblock %}`)},
+			"child.html": {Data: []byte(`{% extends "base.html" %}{% block c %}{% for x in ["a", "b"] %}{{ block.Super }}{% endfor %}{% endblock %}`)},
+		}
+		tpl2, err := NewSet("for-super", NewFSLoader(fs2)).FromFile("child.html")
+		if err != nil {
+			t.Fatalf("FromFile: %v", err)
+		}
+		if out, err := tpl2.Execute(nil); err != nil || out != "[a][b]" {
+			t.Errorf("for-loop super: got %q, %v; want %q", out, err, "[a][b]")
+		}
+	})
+
+	t.Run("ExecuteBlocks supports block.Super and isolates Private across blocks", func(t *testing.T) {
+		fs := fstest.MapFS{
+			"base.html":  {Data: []byte(`{% block a %}BASE_A{% endblock %}{% block b %}{% block c %}BASE_C{% endblock %}{% endblock %}`)},
+			"child.html": {Data: []byte(`{% extends "base.html" %}{% block a %}{{ block.Super }}_CHILD_A{% endblock %}{% block b %}{% set leaked = "yes" %}{% block c %}CHILD_C{% endblock %}{% endblock %}`)},
+		}
+		tpl, err := NewSet("exec-blocks-super", NewFSLoader(fs)).FromFile("child.html")
+		if err != nil {
+			t.Fatalf("FromFile: %v", err)
+		}
+		res, err := tpl.ExecuteBlocks(nil, []string{"b", "a"})
+		if err != nil {
+			t.Fatalf("ExecuteBlocks: %v", err)
+		}
+		if res["a"] != "BASE_A_CHILD_A" {
+			t.Errorf("block a = %q, want %q", res["a"], "BASE_A_CHILD_A")
+		}
+	})
+
+	t.Run("child macro override wins in Execute as well as ExecuteBlocks", func(t *testing.T) {
+		fs := fstest.MapFS{
+			"base.html":  {Data: []byte(`{% macro greet() %}BASE{% endmacro %}{% block content %}{{ greet() }}{% endblock %}`)},
+			"child.html": {Data: []byte(`{% extends "base.html" %}{% macro greet() %}CHILD{% endmacro %}`)},
+		}
+		tpl, err := NewSet("macro-override", NewFSLoader(fs)).FromFile("child.html")
+		if err != nil {
+			t.Fatalf("FromFile: %v", err)
+		}
+		if out, err := tpl.Execute(nil); err != nil || out != "CHILD" {
+			t.Errorf("Execute = %q, %v; want %q", out, err, "CHILD")
+		}
+		if res, err := tpl.ExecuteBlocks(nil, []string{"content"}); err != nil || res["content"] != "CHILD" {
+			t.Errorf("ExecuteBlocks = %q, %v; want %q", res["content"], err, "CHILD")
+		}
+	})
+}
+
+func TestExecuteBlocksWhitespaceConsistencyAndRace(t *testing.T) {
+	fs := fstest.MapFS{
+		"base.tpl":  {Data: []byte("{% block outer %}{% block inner %}default{% endblock %}{% endblock %}")},
+		"child.tpl": {Data: []byte("{% extends \"base.tpl\" %}{% block inner %}\nhello\n{% endblock %}")},
+	}
+	set := NewSet("ws-race", NewFSLoader(fs))
+	set.Options.TrimBlocks = true
+
+	tpl, err := set.FromFile("child.tpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res1, err := tpl.ExecuteBlocks(nil, []string{"outer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res1["outer"] != "hello\n" {
+		t.Errorf("ExecuteBlocks before Execute = %q, want %q", res1["outer"], "hello\n")
+	}
+
+	for range 30 {
+		tpl2, err := set.FromFile("child.tpl")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, _ = tpl2.ExecuteBlocks(nil, []string{"outer"})
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_, _ = tpl2.Execute(nil)
+		}()
+		close(start)
+		wg.Wait()
+	}
+}
+
+func TestWhitespaceOptionsAndEstimatedSize(t *testing.T) {
+	t.Run("LStripBlocks only strips at start of line", func(t *testing.T) {
+		set := NewSet("lstrip", &DummyLoader{})
+		set.Options.LStripBlocks = true
+		tpl, err := set.FromString("Hello   {% if true %}World{% endif %}\n   {% if true %}Line2{% endif %}")
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := tpl.Execute(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "Hello   World\nLine2"
+		if out != want {
+			t.Errorf("got %q, want %q", out, want)
+		}
+	})
+
+	t.Run("TrimBlocks strips CRLF", func(t *testing.T) {
+		set := NewSet("trim-crlf", &DummyLoader{})
+		set.Options.TrimBlocks = true
+		tpl, err := set.FromString("{% if true %}\r\nhello\r\n{% endif %}")
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := tpl.Execute(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "hello\r\n"
+		if out != want {
+			t.Errorf("got %q, want %q", out, want)
+		}
+	})
+
+	t.Run("estimatedSize respects MaxOutputBytes", func(t *testing.T) {
+		set := NewSet("est-size", &DummyLoader{})
+		if err := set.SetLimits(Limits{MaxOutputBytes: 64}); err != nil {
+			t.Fatal(err)
+		}
+		tpl, err := set.FromString("{# " + strings.Repeat("x", 10000) + " #}ok")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if est := tpl.estimatedSize(); est > 64 {
+			t.Errorf("estimatedSize() = %d, want <= 64", est)
+		}
+	})
 }

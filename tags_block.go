@@ -97,16 +97,18 @@ func (node *tagBlockNode) Execute(ctx *ExecutionContext, writer TemplateWriter) 
 	}
 
 	blockWrapper := blockWrappers[lenBlockWrappers-1]
+	prevBlock, hadBlock := ctx.Private["block"]
 	ctx.Private["block"] = tagBlockInformation{
 		ctx:      ctx,
 		wrappers: blockWrappers[0 : lenBlockWrappers-1],
 	}
 	err := blockWrapper.Execute(ctx, writer)
-	if err != nil {
-		return err
+	if hadBlock {
+		ctx.Private["block"] = prevBlock
+	} else {
+		delete(ctx.Private, "block")
 	}
-
-	return nil
+	return err
 }
 
 // tagBlockInformation holds block context during execution, providing
