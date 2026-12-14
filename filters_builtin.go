@@ -72,10 +72,9 @@ package pongo2
 
    - truncatechars: Verified against Django 4.2 with script.
 
-   - truncatechars_html / truncatewords_html: Returns AsSafeValue() to prevent
-     double-escaping of preserved HTML tags. Django difference: Django uses
-     is_safe=True which preserves input safety status; pongo2 unconditionally
-     marks output as safe. This is more user-friendly for HTML-producing filters.
+   - truncatechars_html / truncatewords_html: Like Django's is_safe=True, the
+     output is only marked safe if the input was, so untrusted HTML is escaped
+     under autoescape. Use |safe before the filter for trusted HTML.
 
    - escapejs: Verified against Django 4.2 with script. Uses lowercase hex
      (\u000d) instead of Django's uppercase (\u000D) — functionally equivalent.
@@ -144,6 +143,14 @@ var htmlEscapeReplacer = strings.NewReplacer(
 	`"`, "&quot;",
 	"'", "&#39;",
 )
+
+// withInputSafety returns s as a value that is marked safe only if in is.
+func withInputSafety(in *Value, s string) *Value {
+	if in.safe {
+		return AsSafeValue(s)
+	}
+	return AsValue(s)
+}
 
 // escapeUnlessSafe returns the string of in, HTML-escaped unless in is marked safe.
 func escapeUnlessSafe(in *Value) string {
@@ -420,13 +427,12 @@ func filterTruncatechars(in *Value, param *Value) (*Value, error) {
 // Truncated strings will end with an ellipsis character ("…") which counts towards the limit.
 // Newlines in the HTML content will be preserved.
 //
-// Verified against Django 4.2 with script.
-// Django difference: Returns AsSafeValue() to prevent double-escaping of preserved
-// HTML tags. Django uses is_safe=True (preserves input safety status) instead.
+// Verified against Django 4.2 with script. Like Django (is_safe=True), the output
+// is only marked safe if the input was; use |safe before it for trusted HTML.
 //
 // Usage:
 //
-//	{{ "<p>Joel is a slug</p>"|truncatechars_html:7 }}
+//	{{ "<p>Joel is a slug</p>"|safe|truncatechars_html:7 }}
 //
 // Output: "<p>Joel i…</p>"
 func filterTruncatecharsHTML(in *Value, param *Value) (*Value, error) {
@@ -440,7 +446,7 @@ func filterTruncatecharsHTML(in *Value, param *Value) (*Value, error) {
 	totalTextRunes := countHTMLTextRunes(value)
 	if totalTextRunes <= maxLen {
 		// No truncation needed - return original value with tags intact
-		return AsSafeValue(value), nil
+		return withInputSafety(in, value), nil
 	}
 
 	// Reserve one character position for the ellipsis
@@ -463,7 +469,7 @@ func filterTruncatecharsHTML(in *Value, param *Value) (*Value, error) {
 		}
 	})
 
-	return AsSafeValue(newOutput.String()), nil
+	return withInputSafety(in, newOutput.String()), nil
 }
 
 // filterTruncatewords truncates a string after a certain number of words.
@@ -504,13 +510,12 @@ func filterTruncatewords(in *Value, param *Value) (*Value, error) {
 // preserving HTML tags. HTML tags are not counted towards the word limit.
 // If truncated, an ellipsis ("...") is appended. Open HTML tags are properly closed.
 //
-// Verified against Django 4.2 with script.
-// Django difference: Returns AsSafeValue() to prevent double-escaping of preserved
-// HTML tags. Django uses is_safe=True (preserves input safety status) instead.
+// Verified against Django 4.2 with script. Like Django (is_safe=True), the output
+// is only marked safe if the input was; use |safe before it for trusted HTML.
 //
 // Usage:
 //
-//	{{ "<p>Hello beautiful world</p>"|truncatewords_html:2 }}
+//	{{ "<p>Hello beautiful world</p>"|safe|truncatewords_html:2 }}
 //
 // Output: "<p>Hello beautiful …</p>"
 func filterTruncatewordsHTML(in *Value, param *Value) (*Value, error) {
@@ -561,7 +566,7 @@ func filterTruncatewordsHTML(in *Value, param *Value) (*Value, error) {
 		}
 	})
 
-	return AsSafeValue(newOutput.String()), nil
+	return withInputSafety(in, newOutput.String()), nil
 }
 
 // filterEscape escapes a string's HTML characters. Specifically, it makes these replacements:

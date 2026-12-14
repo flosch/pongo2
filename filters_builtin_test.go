@@ -4762,6 +4762,20 @@ func TestFilterSafeOnlyMarksStrings(t *testing.T) {
 	})
 }
 
+// TestFilterTruncateHTMLKeepsInputSafety ensures truncatechars_html and
+// truncatewords_html mark their output safe only if the input was safe
+// (like Django's is_safe=True), so untrusted HTML gets escaped.
+func TestFilterTruncateHTMLKeepsInputSafety(t *testing.T) {
+	runFilterEscapingCases(t, []filterEscapingCase{
+		{"chars escapes unsafe input", "{{ d|truncatechars_html:100 }}", "<script>alert(1)</script>", "&lt;script&gt;alert(1)&lt;/script&gt;"},
+		{"chars escapes truncated unsafe input", "{{ d|truncatechars_html:5 }}", "<b>hello world</b>", "&lt;b&gt;hell…&lt;/b&gt;"},
+		{"words escapes unsafe input", "{{ d|truncatewords_html:1 }}", "<b>one two</b>", "&lt;b&gt;one …&lt;/b&gt;"},
+		{"chars keeps safe input", "{{ d|safe|truncatechars_html:5 }}", "<b>hello world</b>", "<b>hell…</b>"},
+		{"chars keeps untruncated safe input", "{{ d|safe|truncatechars_html:100 }}", "<b>hi</b>", "<b>hi</b>"},
+		{"words keeps safe input", "{{ d|safe|truncatewords_html:1 }}", "<b>one two</b>", "<b>one …</b>"},
+	})
+}
+
 // safeFilterStringer is a struct whose String() returns trusted HTML.
 type safeFilterStringer struct{ Bio string }
 

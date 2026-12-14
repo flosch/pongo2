@@ -85,10 +85,10 @@ ellipsis (`…`) if truncated.
 
 ### truncatechars_html
 
-Like `truncatechars`, but preserves HTML tags.
+Like `truncatechars`, but preserves HTML tags. The output is only marked safe if the input is (like Django), so mark trusted HTML with `|safe` first; untrusted input is escaped under autoescape.
 
 ```django
-{{ "<p>Hello World</p>"|truncatechars_html:8 }}  {# <p>Hello W…</p> #}
+{{ html|safe|truncatechars_html:8 }}  {# html = "<p>Hello World</p>" → <p>Hello W…</p> #}
 ```
 
 ### truncatewords
@@ -101,11 +101,11 @@ Truncates a string after a specified number of words.
 
 ### truncatewords_html
 
-Like `truncatewords`, but preserves HTML tags.
+Like `truncatewords`, but preserves HTML tags. The output is only marked safe if the input is (like Django), so mark trusted HTML with `|safe` first; untrusted input is escaped under autoescape.
 
 ```django
-{{ "<p>One two three four five</p>"|truncatewords_html:3 }}
-{# <p>One two three …</p> #}
+{{ html|safe|truncatewords_html:3 }}
+{# html = "<p>One two three four five</p>" → <p>One two three …</p> #}
 ```
 
 ### wordcount
