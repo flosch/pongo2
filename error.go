@@ -85,7 +85,9 @@ func (e *Error) RawLine() (line string, available bool, outErr error) {
 		return "", false, nil
 	}
 
-	_, _, reader, err := e.Template.set.resolveTemplate(e.Template, e.Filename)
+	// Filename is already the name the loader resolved (it may belong to another
+	// template, e.g. a base template), so it is not resolved relative to Template again.
+	_, _, reader, err := e.Template.set.resolveTemplate(nil, e.Filename)
 	if err != nil {
 		return "", false, err
 	}

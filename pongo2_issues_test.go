@@ -2,6 +2,7 @@ package pongo2_test
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"path"
@@ -3652,6 +3653,55 @@ func TestBugChainedSubscripts(t *testing.T) {
 			_, err = tpl.Execute(ctx)
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Errorf("Execute error = %v, want one containing %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// TestBugRawLineInFSSubdirectories checks that Error.RawLine finds the failing
+// line of templates loaded from a subdirectory of an fs.FS: the error's
+// filename is already the loader's resolved name and must not be resolved
+// again relative to the template's own directory.
+func TestBugRawLineInFSSubdirectories(t *testing.T) {
+	memFS := fstest.MapFS{
+		"templates/compile.tpl":       &fstest.MapFile{Data: []byte("first\n{{ \"unterminated }}\nlast")},
+		"templates/page.tpl":          &fstest.MapFile{Data: []byte("page\n{% include \"partials/part.tpl\" %}")},
+		"templates/partials/part.tpl": &fstest.MapFile{Data: []byte("part\n{% if %}{% endif %}")},
+		"layouts/base.tpl":            &fstest.MapFile{Data: []byte("header\n{{ 1/0 }}\n{% block content %}{% endblock %}")},
+		"pages/child.tpl":             &fstest.MapFile{Data: []byte(`{% extends "../layouts/base.tpl" %}{% block content %}child{% endblock %}`)},
+		// Decoys at the paths a second resolution relative to the template would read.
+		"templates/templates/compile.tpl":                &fstest.MapFile{Data: []byte("decoy 1\ndecoy 2")},
+		"templates/partials/templates/partials/part.tpl": &fstest.MapFile{Data: []byte("decoy 1\ndecoy 2")},
+		"pages/layouts/base.tpl":                         &fstest.MapFile{Data: []byte("decoy 1\ndecoy 2")},
+	}
+
+	tests := []struct {
+		name         string
+		file         string
+		wantFilename string
+		wantLine     string
+	}{
+		{"compile error", "templates/compile.tpl", "templates/compile.tpl", `{{ "unterminated }}`},
+		{"error in included template", "templates/page.tpl", "templates/partials/part.tpl", "{% if %}{% endif %}"},
+		{"execution error in base template", "pages/child.tpl", "layouts/base.tpl", "{{ 1/0 }}"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			set := pongo2.NewSet("rawline-"+tt.name, pongo2.NewFSLoader(memFS))
+			tpl, err := set.FromFile(tt.file)
+			if err == nil {
+				_, err = tpl.Execute(nil)
+			}
+			var e *pongo2.Error
+			if !errors.As(err, &e) {
+				t.Fatalf("got error %v, want a *pongo2.Error", err)
+			}
+			if e.Filename != tt.wantFilename {
+				t.Fatalf("Filename = %q, want %q", e.Filename, tt.wantFilename)
+			}
+			line, available, rawErr := e.RawLine()
+			if rawErr != nil || !available || line != tt.wantLine {
+				t.Errorf("RawLine = %q, %v, %v; want %q, true, <nil>", line, available, rawErr, tt.wantLine)
 			}
 		})
 	}

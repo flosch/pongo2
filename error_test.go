@@ -94,6 +94,23 @@ func TestErrorRawLine(t *testing.T) {
 		}
 	})
 
+	t.Run("FSLoader subdirectory", func(t *testing.T) {
+		memFS := fstest.MapFS{
+			"sub/test.tpl":     &fstest.MapFile{Data: []byte("sub line 1\nsub line 2")},
+			"sub/sub/test.tpl": &fstest.MapFile{Data: []byte("decoy line 1\ndecoy line 2")},
+		}
+		tpl, err := NewSet("test", NewFSLoader(memFS)).FromFile("sub/test.tpl")
+		if err != nil {
+			t.Fatalf("Failed to load template: %v", err)
+		}
+
+		e := &Error{Template: tpl, Filename: tpl.name, Line: 2}
+		line, available, err := e.RawLine()
+		if err != nil || !available || line != "sub line 2" {
+			t.Errorf("RawLine = %q, %v, %v; want %q, true, <nil>", line, available, err, "sub line 2")
+		}
+	})
+
 	t.Run("FSLoader virtual filesystem", func(t *testing.T) {
 		// Create an in-memory filesystem with a template
 		memFS := fstest.MapFS{
