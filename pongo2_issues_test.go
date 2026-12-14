@@ -2507,3 +2507,74 @@ func TestIssue389SliceArray(t *testing.T) {
 		})
 	}
 }
+
+// TestIssue386TrimBlocksRepeatedRender tests that rendering the same template
+// repeatedly with TrimBlocks/LStripBlocks yields identical output.
+// Bug: whitespace trimming mutated the shared tokens on every execution, so
+// each render removed one more newline after a block tag.
+func TestIssue386TrimBlocksRepeatedRender(t *testing.T) {
+	set := pongo2.NewSet("issue386", &pongo2.DummyLoader{})
+	set.Options.TrimBlocks = true
+	set.Options.LStripBlocks = true
+
+	tpl, err := set.FromString("a\n{% if x %}\nb\n{% endif %}\n\nc\n")
+	if err != nil {
+		t.Fatalf("parse error: %v", err)
+	}
+
+	const want = "a\nb\n\nc\n"
+	for i := 1; i <= 3; i++ {
+		got, err := tpl.Execute(pongo2.Context{"x": true})
+		if err != nil {
+			t.Fatalf("render %d: execute error: %v", i, err)
+		}
+		if got != want {
+			t.Errorf("render %d: got %q, want %q", i, got, want)
+		}
+	}
+}
+
+// TestIssue386TrimBlocksExtendsStableAcrossExecuteBlocks tests that a child
+// template renders the same before and after ExecuteBlocks, with the parent's
+// content trimmed as well.
+// Bug: trimming was applied only to the executed template, so the parent was
+// untrimmed in a full render until ExecuteBlocks executed it directly.
+func TestIssue386TrimBlocksExtendsStableAcrossExecuteBlocks(t *testing.T) {
+	memFS := fstest.MapFS{
+		"base.tpl": &fstest.MapFile{
+			Data: []byte("a\n{% block h %}H{% endblock %}\n\n{% block b %}\nX\n{% endblock %}\n\nc\n"),
+		},
+		"child.tpl": &fstest.MapFile{
+			Data: []byte(`{% extends "base.tpl" %}{% block b %}` + "\ny\n{% endblock %}"),
+		},
+	}
+	set := pongo2.NewSet("issue386", pongo2.NewFSLoader(memFS))
+	set.Options.TrimBlocks = true
+	set.Options.LStripBlocks = true
+
+	tpl, err := set.FromFile("child.tpl")
+	if err != nil {
+		t.Fatalf("parse error: %v", err)
+	}
+
+	const want = "a\nH\ny\n\nc\n"
+	before, err := tpl.Execute(nil)
+	if err != nil {
+		t.Fatalf("execute error: %v", err)
+	}
+	if before != want {
+		t.Errorf("before ExecuteBlocks: got %q, want %q", before, want)
+	}
+
+	if _, err := tpl.ExecuteBlocks(nil, []string{"h"}); err != nil {
+		t.Fatalf("ExecuteBlocks error: %v", err)
+	}
+
+	after, err := tpl.Execute(nil)
+	if err != nil {
+		t.Fatalf("execute error: %v", err)
+	}
+	if after != want {
+		t.Errorf("after ExecuteBlocks: got %q, want %q", after, want)
+	}
+}

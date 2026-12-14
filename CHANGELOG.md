@@ -15,6 +15,7 @@ This release brings pongo2 significantly closer to Django template behavior.
 - **`center`**: Corrected padding direction to match Django/Python `str.center()`.
 - **`wordwrap`**: Wraps at character width instead of word count; normalize `\r\n` and `\r` to `\n` before wrapping.
 - **`truncatewords`/`truncatewords_html`**: Use unicode ellipsis (\u2026) instead of three dots.
+- **`TrimBlocks`/`LStripBlocks`**: Also applied to parent templates of an `{% extends %}` chain, not only to the executed child template (#386).
 
 ### Bug Fixes
 
@@ -37,7 +38,7 @@ This release brings pongo2 significantly closer to Django template behavior.
 - **`filters`**: Mark HTML-producing filters (`escape`, `escapejs`, `linebreaks`, `linebreaksbr`, `urlize`, `urlizetrunc`) as safe to prevent double-escaping with autoescape.
 - **`include`**: Use start token for lazy parse errors (fixes panic); support `{% include "file" only %}` without `with` keyword.
 - **`macro`**: Store default values consistently with positional arguments.
-- **`template`**: Use `sync.Once` for TrimBlocks/LStripBlocks token trimming (fixes race condition).
+- **`template`**: Use `sync.Once` for TrimBlocks/LStripBlocks token trimming (fixes race condition and newlines eroding when a template is rendered more than once, #386).
 - **`template_sets`**: Close `io.ReadCloser` in `FromFile` (fixes resource leak with file-based loaders).
 - **`template_sets`**: Detect recursive includes at parse time (falls back to lazy evaluation instead of infinite recursion).
 - **`value`**: Add bounds checking to `Index()` and `Slice()` public API; return nil for unsupported types.

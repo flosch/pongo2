@@ -178,10 +178,11 @@ func newTemplate(set *TemplateSet, name string, isTplString bool, tpl []byte) (*
 }
 
 // applyWhitespaceOptions applies TrimBlocks/LStripBlocks whitespace options
-// to the template's token list. This is called once at parse time to avoid
-// race conditions with concurrent template execution.
+// to the template's token list. It mutates the tokens in place, so it must run
+// only once per template (via whitespaceOnce) on its first execution.
 //
 // Issue #94 https://github.com/flosch/pongo2/issues/94
+// Issue #386 https://github.com/flosch/pongo2/issues/386
 func (tpl *Template) applyWhitespaceOptions() {
 	if !tpl.Options.TrimBlocks && !tpl.Options.LStripBlocks {
 		return
@@ -213,21 +214,22 @@ func (tpl *Template) applyWhitespaceOptions() {
 
 // newContextForExecution prepares the template and context for execution.
 // It performs several tasks:
-//  1. Walks up the inheritance chain to find the root parent template
+//  1. Walks up the inheritance chain to find the root parent template,
+//     applying whitespace options to every template on the way
 //  2. Merges global variables with the provided context
 //  3. Validates context keys are valid identifiers
 //  4. Checks for naming conflicts between context keys and macros
 //
 // Returns the root parent template to execute, the execution context, and any error.
 func (tpl *Template) newContextForExecution(context Context) (*Template, *ExecutionContext, error) {
-	// Apply TrimBlocks/LStripBlocks whitespace options exactly once.
-	// Using sync.Once ensures thread-safety for concurrent execution.
-	tpl.whitespaceOnce.Do(tpl.applyWhitespaceOptions)
-
-	// Determine the parent to be executed (for template inheritance)
+	// Apply TrimBlocks/LStripBlocks exactly once to every template in the
+	// inheritance chain, so the output never depends on which template of the
+	// chain was executed first (e.g. via ExecuteBlocks). sync.Once keeps this
+	// safe under concurrent execution.
 	parent := tpl
-	for parent.parent != nil {
-		parent = parent.parent
+	for t := tpl; t != nil; t = t.parent {
+		t.whitespaceOnce.Do(t.applyWhitespaceOptions)
+		parent = t
 	}
 
 	// Create context if none is given
