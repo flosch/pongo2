@@ -989,7 +989,16 @@ func FuzzFilterIriencode(f *testing.F) {
 		if err != nil {
 			t.Fatalf("iriencode error: %v", err)
 		}
-		_ = result.String()
+		if got, want := result.String(), urlQuote(input, filterIRIChars); got != want {
+			t.Fatalf("iriencode(%q) = %q, want %q", input, got, want)
+		}
+		// Unescaping restores the input unless it had percent signs, which iriencode keeps.
+		if strings.Contains(input, "%") {
+			return
+		}
+		if back, err := url.PathUnescape(result.String()); err != nil || back != input {
+			t.Fatalf("PathUnescape(iriencode(%q)) = %q, %v", input, back, err)
+		}
 	})
 }
 

@@ -4965,6 +4965,23 @@ func BenchmarkFilterUrlencode(b *testing.B) {
 	}
 }
 
+// BenchmarkFilterIriencode measures iriencode on typical and long inputs.
+func BenchmarkFilterIriencode(b *testing.B) {
+	for _, bc := range []struct{ name, in string }{
+		{"plain", "/path/to/page?a=1&b=2"},
+		{"spaces", "/path with spaces/file name.txt"},
+		{"unicode", "https://example.com/Grüße/東京"},
+		{"long", strings.Repeat("/a b?c=ä", 150)},
+	} {
+		b.Run(bc.name, func(b *testing.B) {
+			in, param := AsValue(bc.in), AsValue(nil)
+			for b.Loop() {
+				_, _ = filterIriencode(in, param)
+			}
+		})
+	}
+}
+
 // BenchmarkFilterTruncateHTMLManyTags measures the HTML truncate filters on
 // input with many open tags and close tags that skip them.
 func BenchmarkFilterTruncateHTMLManyTags(b *testing.B) {

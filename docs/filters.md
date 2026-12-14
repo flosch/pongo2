@@ -266,13 +266,11 @@ Like `urlize`, but truncates URLs longer than the given limit.
 
 ### iriencode
 
-Encodes an IRI (Internationalized Resource Identifier) using Go's `url.QueryEscape`
-for non-IRI characters. IRI-safe characters (`/#%[]=:;$&()+,!?*@'~`) are preserved.
-
-> **Django difference:** Django's `iri_to_uri()` encodes spaces as `%20`. Go's `url.QueryEscape` encodes spaces as `+`.
+Encodes an IRI (Internationalized Resource Identifier) for use in a URL, like Django: the characters that are valid in IRIs (`/#%[]=:;$&()+,!?*@'~`), letters, digits and `-._` are kept, everything else is percent-encoded as UTF-8 bytes, spaces as `%20`.
 
 ```django
-{{ "path/to file"|iriencode }}  {# path/to+file #}
+{{ "path/to file"|iriencode }}       {# path/to%20file #}
+{{ "/search?q=Köln"|iriencode }}     {# /search?q=K%C3%B6ln #}
 ```
 
 ### urlencode

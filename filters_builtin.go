@@ -61,9 +61,8 @@ package pongo2
    - urlencode: Encodes like Django's urllib.parse.quote, but escapes / unless
      the argument lists it as safe; Django keeps / by default.
 
-   - iriencode: Uses Go's url.QueryEscape for non-IRI characters. Django
-     difference: Django's iri_to_uri() uses urllib.parse.quote() which encodes
-     spaces as %20. Go's url.QueryEscape encodes spaces as +.
+   - iriencode: Encodes like Django's iri_to_uri, i.e. urllib.parse.quote with
+     the IRI characters /#%[]=:;$&()+,!?*@'~ as safe.
 
    - truncatewords: Verified against Django 4.2 with script. Matches Django's
      Truncator(value).words(length, truncate=" …") — space before ellipsis is
@@ -103,7 +102,6 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
-	"net/url"
 	"reflect"
 	"regexp"
 	"sort"
@@ -1368,39 +1366,25 @@ func filterGetdigit(in *Value, param *Value) (*Value, error) {
 	return AsValue(int(digits[l-i] - '0')), nil
 }
 
+// filterIRIChars are the characters iriencode keeps besides the unreserved
+// ones, as in Django's iri_to_uri.
 const filterIRIChars = "/#%[]=:;$&()+,!?*@'~"
 
-// filterIriencode encodes an IRI (Internationalized Resource Identifier) for safe
-// use in URLs. Unlike urlencode, it preserves characters that are valid in IRIs
-// (such as /, #, %, etc.) while encoding other special characters using
-// Go's url.QueryEscape.
-//
-// Django difference: Django's iri_to_uri() uses urllib.parse.quote() which encodes
-// spaces as %20. Go's url.QueryEscape encodes spaces as +. Both are valid
-// percent-encoding for query strings, but %20 is preferred in path segments.
+// filterIriencode encodes an IRI (Internationalized Resource Identifier) for
+// use in URLs like Django's iriencode: it keeps the characters that are valid
+// in IRIs (such as /, #, %, etc.) and percent-encodes the others like urlencode.
 //
 // Usage:
 //
 //	{{ "https://example.com/path with spaces"|iriencode }}
 //
-// Output: "https://example.com/path+with+spaces"
+// Output: "https://example.com/path%20with%20spaces"
 //
 //	{{ "/search?q=hello world"|iriencode }}
 //
-// Output: "/search?q=hello+world"
+// Output: "/search?q=hello%20world"
 func filterIriencode(in *Value, param *Value) (*Value, error) {
-	var b strings.Builder
-
-	sin := in.String()
-	for _, r := range sin {
-		if strings.ContainsRune(filterIRIChars, r) {
-			b.WriteRune(r)
-		} else {
-			b.WriteString(url.QueryEscape(string(r)))
-		}
-	}
-
-	return AsValue(b.String()), nil
+	return AsValue(urlQuote(in.String(), filterIRIChars)), nil
 }
 
 // filterJoinCore joins the items of in, or the runes of a string, with param,
