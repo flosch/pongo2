@@ -952,6 +952,26 @@ func TestFilterTagAutoescapeAndValidation(t *testing.T) {
 		}
 	})
 
+	t.Run("filter tag replaced upper does not keep safe body", func(t *testing.T) {
+		set := NewSet("filter-replaced-upper", &DummyLoader{})
+		if err := set.ReplaceFilter("upper", func(in, _ *Value) (*Value, error) {
+			return AsValue(in.String() + "<i>"), nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		tpl, err := set.FromString(`{% filter upper %}<b>{% endfilter %}`)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		out, err := tpl.Execute(nil)
+		if err != nil {
+			t.Fatalf("execute: %v", err)
+		}
+		if out != "&lt;b&gt;&lt;i&gt;" {
+			t.Errorf("got %q, want %q", out, "&lt;b&gt;&lt;i&gt;")
+		}
+	})
+
 	t.Run("filter tag respects autoescape off for autoescaping filters", func(t *testing.T) {
 		tpl, err := FromString(`{% autoescape off %}{% filter upper|linebreaksbr %}<b>hello</b>{% endfilter %}{% endautoescape %}`)
 		if err != nil {

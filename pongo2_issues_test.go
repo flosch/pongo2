@@ -3211,7 +3211,8 @@ func TestBugWrappedListItemsKeepTheirType(t *testing.T) {
 // escapes its separator itself under autoescape, so |safe after it is too late.
 // Bug: |safe anywhere in a filter chain disabled escaping for the whole
 // expression, so {{ x|safe|upper }} or a custom filter after |safe rendered
-// unescaped although Django escapes it.
+// unescaped although Django escapes it; later, upper kept the marking only
+// when MaxValueBytes forced the general filter path.
 func TestBugSafeFilterChainLikeDjango(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -3239,32 +3240,39 @@ func TestBugSafeFilterChainLikeDjango(t *testing.T) {
 		{name: "stringformat does not keep safe with unsafe format", template: `{{ x|safe|stringformat:f }}`, expected: "&lt;b&gt;a&lt;/b&gt;&lt;i&gt;"},
 	}
 
-	set := pongo2.NewSet("safe-chain", &pongo2.DummyLoader{})
-	if err := set.RegisterFilter("bang", func(in, param *pongo2.Value) (*pongo2.Value, error) {
-		return pongo2.AsValue(in.String() + "!"), nil
-	}); err != nil {
-		t.Fatalf("register filter: %v", err)
-	}
-	if err := set.ReplaceFilter("title", func(in, param *pongo2.Value) (*pongo2.Value, error) {
-		return pongo2.AsValue(in.String() + "?"), nil
-	}); err != nil {
-		t.Fatalf("replace filter: %v", err)
-	}
+	// MaxValueBytes skips the builtin fast paths, which must agree with the
+	// general filter path.
+	for _, limits := range []pongo2.Limits{{}, {MaxValueBytes: 1 << 20}} {
+		set := pongo2.NewSet("safe-chain", &pongo2.DummyLoader{})
+		if err := set.SetLimits(limits); err != nil {
+			t.Fatalf("set limits: %v", err)
+		}
+		if err := set.RegisterFilter("bang", func(in, param *pongo2.Value) (*pongo2.Value, error) {
+			return pongo2.AsValue(in.String() + "!"), nil
+		}); err != nil {
+			t.Fatalf("register filter: %v", err)
+		}
+		if err := set.ReplaceFilter("title", func(in, param *pongo2.Value) (*pongo2.Value, error) {
+			return pongo2.AsValue(in.String() + "?"), nil
+		}); err != nil {
+			t.Fatalf("replace filter: %v", err)
+		}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			tpl, err := set.FromString(tt.template)
-			if err != nil {
-				t.Fatalf("parse error: %v", err)
-			}
-			result, err := tpl.Execute(pongo2.Context{"x": "<b>a</b>", "y": "<i>", "l": []string{"a", "b"}, "f": "%s<i>", "seq": []int{1}})
-			if err != nil {
-				t.Fatalf("execute error: %v", err)
-			}
-			if result != tt.expected {
-				t.Errorf("got %q, want %q", result, tt.expected)
-			}
-		})
+		for _, tt := range tests {
+			t.Run(fmt.Sprintf("%s/MaxValueBytes=%d", tt.name, limits.MaxValueBytes), func(t *testing.T) {
+				tpl, err := set.FromString(tt.template)
+				if err != nil {
+					t.Fatalf("parse error: %v", err)
+				}
+				result, err := tpl.Execute(pongo2.Context{"x": "<b>a</b>", "y": "<i>", "l": []string{"a", "b"}, "f": "%s<i>", "seq": []int{1}})
+				if err != nil {
+					t.Fatalf("execute error: %v", err)
+				}
+				if result != tt.expected {
+					t.Errorf("got %q, want %q", result, tt.expected)
+				}
+			})
+		}
 	}
 }
 

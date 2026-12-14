@@ -11,6 +11,13 @@ type nodeFilterCall struct {
 	paramExpr IEvaluator
 }
 
+// bodySafeFilters are builtin filters that Django does not declare is_safe but
+// that the filter tag lets keep the safe marking of its rendered body, which
+// Django's filter tag never escapes, because they only change its letter case.
+var bodySafeFilters = map[string]bool{
+	"upper": true,
+}
+
 // tagFilterNode represents the {% filter %} tag.
 //
 // The filter tag applies one or more filters to a block of template content.
@@ -86,13 +93,17 @@ func (node *tagFilterNode) Execute(ctx *ExecutionContext, writer TemplateWriter)
 		if !ctx.Autoescape && autoescapingFilters[call.name] && !ctx.template.set.isFilterReplaced(call.name) && !in.safe {
 			in = &Value{val: in.val, safe: true}
 		}
-		value, err = ctx.applyFilter(call.name, func(in, param *Value) (*Value, error) {
+		var fn FilterFunction = func(in, param *Value) (*Value, error) {
 			unescaped := unescapedFilters[call.name]
 			if unescaped != nil && !ctx.Autoescape && !ctx.template.set.isFilterReplaced(call.name) {
 				return unescaped(in, param)
 			}
 			return ctx.template.set.ApplyFilter(call.name, in, param)
-		}, in, param, node.position)
+		}
+		if bodySafeFilters[call.name] && !ctx.template.set.isFilterReplaced(call.name) {
+			fn = preserveSafety(fn)
+		}
+		value, err = ctx.applyFilter(call.name, fn, in, param, node.position)
 		if err != nil {
 			return ctx.Error(err.Error(), node.position)
 		}
