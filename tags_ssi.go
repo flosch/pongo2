@@ -3,6 +3,7 @@ package pongo2
 import (
 	"fmt"
 	"io"
+	"math"
 )
 
 // tagSSINode represents the {% ssi %} tag.
@@ -40,10 +41,11 @@ type tagSSINode struct {
 // is executed as a template with the current context; otherwise it's output as-is.
 func (node *tagSSINode) Execute(ctx *ExecutionContext, writer TemplateWriter) error {
 	if node.template != nil {
-		if !ctx.enterNested() {
+		ok := ctx.enterNested()
+		defer ctx.leaveNested()
+		if !ok {
 			return ctx.Error(fmt.Sprintf("maximum ssi nesting depth reached (max is %v)", maxRenderDepth), node.position)
 		}
-		defer ctx.leaveNested()
 
 		// Execute the template within the current context
 		includeCtx := make(Context, len(ctx.Public)+len(ctx.Private))
@@ -81,7 +83,7 @@ func tagSSIParser(doc *Parser, start *Token, arguments *Parser) (INodeTag, error
 	}
 
 	if parsed {
-		temporaryTpl, err := doc.template.set.fromFileLoadedBy(doc.template, fileToken.Val)
+		temporaryTpl, err := doc.template.set.fromFileLoadedBy(doc.template, fileToken.Val, true)
 		if err != nil {
 			return nil, updateErrorToken(err, doc.template, fileToken)
 		}
@@ -100,7 +102,11 @@ func tagSSIParser(doc *Parser, start *Token, arguments *Parser) (INodeTag, error
 	reader := fd
 	maxBytes := doc.template.set.getLimits().MaxOutputBytes
 	if maxBytes > 0 {
-		reader = io.LimitReader(fd, int64(maxBytes)+1)
+		limit := int64(maxBytes)
+		if limit < math.MaxInt64 {
+			limit++
+		}
+		reader = io.LimitReader(fd, limit)
 	}
 	buf, err := io.ReadAll(reader)
 	if closer, ok := fd.(io.Closer); ok {

@@ -36,6 +36,16 @@ func (tw *templateWriter) Write(b []byte) (int, error) {
 	return n, nil
 }
 
+// maxLoadDepth caps the chain of templates loading one another during parsing
+// (extends, include, import, ssi parsed) to prevent stack overflow.
+const maxLoadDepth = maxParseDepth
+
+// compileState is shared across all templates parsed as part of one root
+// compilation so diamond-shaped include/import/ssi graphs are parsed linearly.
+type compileState struct {
+	parsed map[string]*Template // immutable sub-templates by resolved filename
+}
+
 // Template represents a parsed pongo2 template ready for execution.
 // It holds the parsed AST (Abstract Syntax Tree) and supports template
 // inheritance through parent/child relationships and block overrides.
@@ -103,6 +113,10 @@ type Template struct {
 	// parsed and lets the tags detect cyclic template references.
 	loadedBy *Template
 
+	// compile holds per-compilation memoization state shared across sub-templates
+	// during parsing; cleared to nil once parsing finishes.
+	compile *compileState
+
 	// blocks maps block names to their NodeWrapper implementations. When a
 	// child template defines {% block name %}...{% endblock %}, it registers
 	// here. During execution, the most-derived (child-most) block is rendered.
@@ -153,6 +167,15 @@ type templateSource struct {
 	loadedBy    *Template // template whose parsing loads this one, if any
 }
 
+// loadDepth returns the number of templates in the active loadedBy chain.
+func (tpl *Template) loadDepth() int {
+	depth := 0
+	for t := tpl; t != nil; t = t.loadedBy {
+		depth++
+	}
+	return depth
+}
+
 // findLoading returns the template currently being parsed on the loadedBy chain
 // whose file name matches name, or nil.
 func (tpl *Template) findLoading(name string) *Template {
@@ -190,12 +213,18 @@ func newTemplate(set *TemplateSet, ts templateSource) (*Template, error) {
 	set.initOnce.Do(set.initBuiltins)
 	set.configMu.Unlock()
 
+	cs := &compileState{parsed: make(map[string]*Template)}
+	if ts.loadedBy != nil && ts.loadedBy.compile != nil {
+		cs = ts.loadedBy.compile
+	}
+
 	// Create the template
 	t := &Template{
 		set:            set,
 		isTplString:    ts.isTplString,
 		name:           ts.name,
 		loadedBy:       ts.loadedBy,
+		compile:        cs,
 		size:           len(strTpl),
 		blocks:         make(map[string]*NodeWrapper),
 		exportedMacros: make(map[string]*tagMacroNode),
@@ -211,13 +240,16 @@ func newTemplate(set *TemplateSet, ts templateSource) (*Template, error) {
 		if e, ok := err.(*Error); ok && e.Template == nil {
 			e.Template = t
 		}
+		t.loadedBy = nil
+		t.compile = nil
 		return nil, err
 	}
 	t.tokens = tokens
 
-	// Parse it; the loading chain is only needed while parsing.
+	// Parse it; the loading chain and compile state are only needed while parsing.
 	err = t.parse()
 	t.loadedBy = nil
+	t.compile = nil
 	if err != nil {
 		return nil, err
 	}

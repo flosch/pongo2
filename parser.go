@@ -270,6 +270,7 @@ func (p *Parser) WrapUntilTag(names ...string) (*NodeWrapper, *Parser, error) {
 							// Okay, end the wrapping here
 							wrapper.Endtag = tagIdent.Val
 							argParser := newParser(p.template.name, tagArgs, p.template)
+							argParser.depth = p.depth
 							if len(tagArgs) == 0 {
 								argParser.lastToken = tagIdent
 							}

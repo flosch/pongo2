@@ -118,6 +118,7 @@ func (p *Parser) parseTagElement() (INodeTag, error) {
 	p.Match(TokenSymbol, "%}")
 
 	argParser := newParser(p.name, argsToken, p.template)
+	argParser.depth = p.depth
 	if len(argsToken) == 0 {
 		// This is done to have nice EOF error messages
 		argParser.lastToken = tokenName

@@ -1,7 +1,6 @@
 package pongo2
 
 import (
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -243,21 +242,18 @@ func TestSSILimitsDepthAndArgValidation(t *testing.T) {
 	})
 
 	t.Run("parsed ssi enforces maxRenderDepth", func(t *testing.T) {
-		chain := fstest.MapFS{}
-		for i := range maxRenderDepth + 5 {
-			name := fmt.Sprintf("t%d.tpl", i)
-			next := fmt.Sprintf("t%d.tpl", i+1)
-			chain[name] = &fstest.MapFile{Data: []byte(fmt.Sprintf(`{%% ssi "%s" parsed %%}`, next))}
+		fsys := fstest.MapFS{
+			"main.tpl": {Data: []byte(`{% macro m() %}{% ssi "step.tpl" parsed %}{% endmacro %}{{ m() }}`)},
+			"step.tpl": {Data: []byte(`{{ m() }}`)},
 		}
-		chain[fmt.Sprintf("t%d.tpl", maxRenderDepth+5)] = &fstest.MapFile{Data: []byte("BOTTOM")}
 
-		set := NewSet("ssi-depth", NewFSLoader(chain))
-		tpl, err := set.FromFile("t0.tpl")
+		set := NewSet("ssi-depth", NewFSLoader(fsys))
+		tpl, err := set.FromFile("main.tpl")
 		if err != nil {
 			t.Fatalf("FromFile: %v", err)
 		}
 		if _, err := tpl.Execute(nil); err == nil {
-			t.Error("expected maxRenderDepth error for deep ssi parsed chain")
+			t.Error("expected maxRenderDepth error for recursive macro/ssi parsed loop")
 		}
 	})
 }

@@ -122,7 +122,7 @@ func (node *tagIncludeNode) Execute(ctx *ExecutionContext, writer TemplateWriter
 			set := ctx.template.set
 			resolvedName, fd, openErr := set.openTemplateFile(node.base, name)
 			if openErr != nil {
-				if node.ifExists {
+				if node.ifExists && !isNonMissingOpenError(openErr) {
 					return nil
 				}
 				return openErr
@@ -164,7 +164,7 @@ func (node *tagIncludeNode) parseStatic(doc *Parser, filenameToken *Token) (bool
 	// Open the included template through the first loader resolving it
 	includedFilename, fd, err := set.openTemplateFile(doc.template, filenameToken.Val)
 	if err != nil {
-		if node.ifExists {
+		if node.ifExists && !isNonMissingOpenError(err) {
 			return false, nil
 		}
 		return false, updateErrorToken(err, doc.template, filenameToken)
@@ -186,6 +186,31 @@ func (node *tagIncludeNode) parseStatic(doc *Parser, filenameToken *Token) (bool
 		return true, nil
 	}
 
+	// Reuse already-compiled sub-templates within the same root compilation so
+	// diamond-shaped include graphs parse in linear time instead of O(2^N).
+	if doc.template.compile != nil {
+		if cached, ok := doc.template.compile.parsed[includedFilename]; ok {
+			node.tpl = cached
+			if err := closeTemplateFile(fd); err != nil {
+				return false, updateErrorToken(&Error{
+					Filename:  includedFilename,
+					Sender:    "fromfile",
+					OrigError: err,
+				}, doc.template, filenameToken)
+			}
+			return true, nil
+		}
+	}
+
+	if doc.template.loadDepth() >= maxLoadDepth {
+		_ = closeTemplateFile(fd)
+		return false, updateErrorToken(&Error{
+			Filename:  set.errorFilename(doc.template, filenameToken.Val),
+			Sender:    "parser",
+			OrigError: fmt.Errorf("maximum template load depth reached (max is %d)", maxLoadDepth),
+		}, doc.template, filenameToken)
+	}
+
 	// Parse the included template. openTemplateFile already handled missing
 	// target files for if_exists, so errors here (such as nested missing
 	// extends/include/import) must always be reported.
@@ -193,6 +218,9 @@ func (node *tagIncludeNode) parseStatic(doc *Parser, filenameToken *Token) (bool
 	includedTpl, err := set.parseTemplateFile(errorFilename, includedFilename, fd, doc.template)
 	if err != nil {
 		return false, updateErrorToken(err, doc.template, filenameToken)
+	}
+	if doc.template.compile != nil {
+		doc.template.compile.parsed[includedFilename] = includedTpl
 	}
 	node.tpl = includedTpl
 	return true, nil

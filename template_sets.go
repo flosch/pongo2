@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"os"
 	"strings"
@@ -419,15 +420,34 @@ func (set *TemplateSet) resolveTemplate(tpl *Template, path string) (name string
 	}
 
 	// iterate over loaders until we appear to have a valid template
+	var lastErr error
 	for _, loader = range set.getLoaders() {
 		name = set.resolveFilenameForLoader(loader, tpl, path)
 		fd, err = loader.Get(name)
 		if err == nil {
 			return
 		}
+		lastErr = err
 	}
 
+	if lastErr != nil {
+		return path, nil, nil, fmt.Errorf("unable to resolve template: %w", lastErr)
+	}
 	return path, nil, nil, fmt.Errorf("unable to resolve template")
+}
+
+// isNonMissingOpenError reports whether err is a concrete filesystem error other
+// than a missing or invalid path (such as permission denied or a symlink loop),
+// which if_exists must not silently suppress.
+func isNonMissingOpenError(err error) bool {
+	if errors.Is(err, fs.ErrPermission) {
+		return true
+	}
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		return !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, fs.ErrInvalid)
+	}
+	return false
 }
 
 // cacheKey returns the template cache key of filename: the paths all loaders
@@ -523,13 +543,23 @@ func (set *TemplateSet) fromFileRelative(base *Template, filename string) (*Temp
 
 // fromFileLoadedBy loads the template filename for a tag of tpl while tpl is
 // parsed: relative to tpl, rejecting files already being parsed in its chain
-// of loading templates (cyclic extends, import or ssi).
-func (set *TemplateSet) fromFileLoadedBy(tpl *Template, filename string) (*Template, error) {
+// of loading templates (cyclic extends, import or ssi) and chains deeper than
+// maxLoadDepth. When shareable is true (for immutable import/ssi sub-templates),
+// already-parsed templates from the same compilation are reused to avoid
+// exponential diamond-DAG re-parsing.
+func (set *TemplateSet) fromFileLoadedBy(tpl *Template, filename string, shareable bool) (*Template, error) {
+	errorFilename := set.errorFilename(tpl, filename)
+	if tpl.loadDepth() >= maxLoadDepth {
+		return nil, &Error{
+			Filename:  errorFilename,
+			Sender:    "parser",
+			OrigError: fmt.Errorf("maximum template load depth reached (max is %d)", maxLoadDepth),
+		}
+	}
 	resolvedName, fd, err := set.openTemplateFile(tpl, filename)
 	if err != nil {
 		return nil, err
 	}
-	errorFilename := set.errorFilename(tpl, filename)
 	if tpl.isLoading(resolvedName) {
 		_ = closeTemplateFile(fd) // the cycle is the error to report
 		return nil, &Error{
@@ -538,7 +568,20 @@ func (set *TemplateSet) fromFileLoadedBy(tpl *Template, filename string) (*Templ
 			OrigError: fmt.Errorf("template cycle detected: '%s' is already being parsed", resolvedName),
 		}
 	}
-	return set.parseTemplateFile(errorFilename, resolvedName, fd, tpl)
+	if shareable && tpl.compile != nil {
+		if cached, ok := tpl.compile.parsed[resolvedName]; ok {
+			_ = closeTemplateFile(fd)
+			return cached, nil
+		}
+	}
+	sub, err := set.parseTemplateFile(errorFilename, resolvedName, fd, tpl)
+	if err != nil {
+		return nil, err
+	}
+	if shareable && tpl.compile != nil {
+		tpl.compile.parsed[resolvedName] = sub
+	}
+	return sub, nil
 }
 
 // openTemplateFile opens the template filename through the first loader that
