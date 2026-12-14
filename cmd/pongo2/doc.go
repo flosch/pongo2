@@ -21,6 +21,10 @@
 // or child elements under "#text", and repeated elements become lists.
 //
 // Unlike the pongo2 library, the command does not HTML-escape values unless
-// -autoescape is given, because its output is usually not HTML. Templates and
-// data files are trusted input: templates can include any file the user can read.
+// -autoescape is given, because its output is usually not HTML.
+//
+// Templates are trusted input: they can include any file the user can read.
+// Data may be untrusted: it is never evaluated as template code, XML entities
+// are not resolved, nesting is limited, and error messages do not repeat
+// values from .env files or -D arguments.
 package main

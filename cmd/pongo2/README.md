@@ -141,8 +141,7 @@ to the template that contains them, or to the working directory for a template
 read from stdin.
 
 Values are not HTML-escaped unless `-autoescape` is given, because the output
-is usually not HTML. Templates and data files are trusted input: a template can
-include any file you can read.
+is usually not HTML; see [Security](#security) for rendering untrusted data.
 
 ## Good to know
 
@@ -151,6 +150,33 @@ include any file you can read.
   with a subscript: `{{ config["my-key"] }}`.
 - Floats render with six decimals (`0.500000`); format them with
   `floatformat`, as in `{{ ratio|floatformat:2 }}`.
+
+## Security
+
+Templates are trusted input, like shell scripts: `{% include %}`,
+`{% extends %}`, `{% import %}` and `{% ssi %}` can read any file you can
+read. Never build their file names from untrusted data.
+
+Data may come from untrusted sources, such as an API response piped from
+`curl`:
+
+- Values are never evaluated as template code.
+- XML entities and DTDs are not resolved, so external entities (XXE) and
+  entity expansion fail.
+- Nesting is limited: JSON, YAML and XML to 10,000 levels, TOML to 128
+  nested tables. YAML aliases that expand excessively are rejected.
+- Values are inserted as they are. Pass `-autoescape` when you render HTML
+  from untrusted data; for other output, such as shell scripts or YAML, quote
+  or validate the values yourself.
+- Data is read into memory completely, so limit the size of untrusted input,
+  for example with `curl --max-filesize`.
+- Error messages do not repeat values from `.env` files or `-D` arguments,
+  so secrets with a typo do not end up in logs.
+
+`-o` creates a new file with the permissions your umask allows, like shell
+redirection does, and an existing file keeps its permissions. Create the file
+with restrictive permissions first, or run with `umask 077`, when the output
+contains secrets.
 
 ## Exit status
 
