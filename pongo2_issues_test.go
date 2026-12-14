@@ -2471,3 +2471,39 @@ func TestBugAndOrPrecedence(t *testing.T) {
 		})
 	}
 }
+
+// TestIssue389SliceArray tests that the slice filter works on array values.
+// Bug: Value.Slice called reflect.Value.Slice on an unaddressable array,
+// which panics with "slice of unaddressable array".
+func TestIssue389SliceArray(t *testing.T) {
+	arr := [4]int{1, 2, 3, 4}
+	tests := []struct {
+		name     string
+		items    any
+		param    string
+		expected string
+	}{
+		{name: "array", items: arr, param: "1:3", expected: "2,3"},
+		{name: "array open end", items: arr, param: "2:", expected: "3,4"},
+		{name: "array negative", items: arr, param: "-3:-1", expected: "2,3"},
+		{name: "pointer to array", items: &arr, param: "1:3", expected: "2,3"},
+		{name: "slice", items: arr[:], param: "1:3", expected: "2,3"},
+	}
+
+	set := pongo2.NewSet("test", &pongo2.DummyLoader{})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tpl, err := set.FromString(`{{ items|slice:p|join:"," }}`)
+			if err != nil {
+				t.Fatalf("parse error: %v", err)
+			}
+			result, err := tpl.Execute(pongo2.Context{"items": tt.items, "p": tt.param})
+			if err != nil {
+				t.Fatalf("execute error: %v", err)
+			}
+			if result != tt.expected {
+				t.Errorf("got %q, want %q", result, tt.expected)
+			}
+		})
+	}
+}

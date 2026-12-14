@@ -308,6 +308,12 @@ func (v *Value) Slice(i, j int) *Value {
 		j = max(j, i)
 		j = min(j, length)
 		i = min(i, j)
+		if rv.Kind() == reflect.Array && !rv.CanAddr() {
+			// reflect can only slice addressable arrays, so slice a copy.
+			cp := reflect.New(rv.Type()).Elem()
+			cp.Set(rv)
+			rv = cp
+		}
 		return AsValue(rv.Slice(i, j).Interface())
 	case reflect.String:
 		runes := []rune(rv.String())
