@@ -46,16 +46,22 @@ func (l *stringList) Set(v string) error {
 	return nil
 }
 
-// main runs the command and exits with 1 on errors and 2 on invalid usage.
+// main runs the command and exits with the status exitCode picks.
 func main() {
-	err := run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
+	os.Exit(exitCode(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr), os.Stderr))
+}
+
+// exitCode returns 0 on success and for -h, 2 for invalid usage, which the
+// flag set has already reported, and 1 for other errors, which it prints to stderr.
+func exitCode(err error, stderr io.Writer) int {
 	switch {
 	case err == nil, errors.Is(err, flag.ErrHelp):
+		return 0
 	case errors.Is(err, errUsage):
-		os.Exit(2)
+		return 2
 	default:
-		fmt.Fprintln(os.Stderr, "pongo2:", err)
-		os.Exit(1)
+		_, _ = fmt.Fprintln(stderr, "pongo2:", err)
+		return 1
 	}
 }
 
