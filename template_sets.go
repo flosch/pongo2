@@ -65,10 +65,6 @@ type TemplateSet struct {
 	// Template cache (for FromCache()), keyed by cacheKey()
 	templateCache      map[string]*Template
 	templateCacheMutex sync.Mutex
-
-	// Track templates currently being parsed to detect recursive includes
-	templatesParsing      map[string]bool
-	templatesParsingMutex sync.Mutex
 }
 
 // NewSet can be used to create sets with different kind of templates
@@ -90,38 +86,15 @@ func NewSet(name string, loaders ...TemplateLoader) *TemplateSet {
 		Globals:    make(Context),
 		autoescape: true,
 		// tags and filters are lazily initialized via initOnce
-		bannedTags:       make(map[string]bool),
-		bannedFilters:    make(map[string]bool),
-		templateCache:    make(map[string]*Template),
-		templatesParsing: make(map[string]bool),
-		Options:          newOptions(),
+		bannedTags:    make(map[string]bool),
+		bannedFilters: make(map[string]bool),
+		templateCache: make(map[string]*Template),
+		Options:       newOptions(),
 	}
 }
 
 func (set *TemplateSet) AddLoader(loaders ...TemplateLoader) {
 	set.loaders = append(set.loaders, loaders...)
-}
-
-// isTemplateParsing checks if a template is currently being parsed.
-// This is used to detect recursive includes at parse time.
-func (set *TemplateSet) isTemplateParsing(filename string) bool {
-	set.templatesParsingMutex.Lock()
-	defer set.templatesParsingMutex.Unlock()
-	return set.templatesParsing[filename]
-}
-
-// markTemplateParsing marks a template as currently being parsed.
-func (set *TemplateSet) markTemplateParsing(filename string) {
-	set.templatesParsingMutex.Lock()
-	defer set.templatesParsingMutex.Unlock()
-	set.templatesParsing[filename] = true
-}
-
-// unmarkTemplateParsing removes a template from the parsing set.
-func (set *TemplateSet) unmarkTemplateParsing(filename string) {
-	set.templatesParsingMutex.Lock()
-	defer set.templatesParsingMutex.Unlock()
-	delete(set.templatesParsing, filename)
 }
 
 // initBuiltins copies the builtin tags and filters into this template set.
@@ -386,7 +359,27 @@ func (set *TemplateSet) fromFileRelative(base *Template, filename string) (*Temp
 	if err != nil {
 		return nil, err
 	}
-	return set.parseTemplateFile(set.errorFilename(base, filename), resolvedName, fd)
+	return set.parseTemplateFile(set.errorFilename(base, filename), resolvedName, fd, nil)
+}
+
+// fromFileLoadedBy loads the template filename for a tag of tpl while tpl is
+// parsed: relative to tpl, rejecting files already being parsed in its chain
+// of loading templates (cyclic extends, import or ssi).
+func (set *TemplateSet) fromFileLoadedBy(tpl *Template, filename string) (*Template, error) {
+	resolvedName, fd, err := set.openTemplateFile(tpl, filename)
+	if err != nil {
+		return nil, err
+	}
+	errorFilename := set.errorFilename(tpl, filename)
+	if tpl.isLoading(resolvedName) {
+		_ = closeTemplateFile(fd) // the cycle is the error to report
+		return nil, &Error{
+			Filename:  errorFilename,
+			Sender:    "parser",
+			OrigError: fmt.Errorf("template cycle detected: '%s' is already being parsed", resolvedName),
+		}
+	}
+	return set.parseTemplateFile(errorFilename, resolvedName, fd, tpl)
 }
 
 // openTemplateFile opens the template filename through the first loader that
@@ -417,8 +410,9 @@ func (set *TemplateSet) errorFilename(base *Template, filename string) string {
 }
 
 // parseTemplateFile reads and closes fd and parses it as the template
-// resolvedName, reporting errors for filename.
-func (set *TemplateSet) parseTemplateFile(filename, resolvedName string, fd io.Reader) (*Template, error) {
+// resolvedName loaded by the template loadedBy (nil for none), reporting
+// errors for filename.
+func (set *TemplateSet) parseTemplateFile(filename, resolvedName string, fd io.Reader, loadedBy *Template) (*Template, error) {
 	buf, err := io.ReadAll(fd)
 	if closeErr := closeTemplateFile(fd); closeErr != nil && err == nil {
 		err = closeErr
@@ -431,11 +425,7 @@ func (set *TemplateSet) parseTemplateFile(filename, resolvedName string, fd io.R
 		}
 	}
 
-	// Mark this template as being parsed to detect recursive includes
-	set.markTemplateParsing(resolvedName)
-	defer set.unmarkTemplateParsing(resolvedName)
-
-	return newTemplate(set, resolvedName, false, buf)
+	return newTemplate(set, templateSource{name: resolvedName, src: buf, loadedBy: loadedBy})
 }
 
 // closeTemplateFile closes fd if the loader returned an io.Closer.

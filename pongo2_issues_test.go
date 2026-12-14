@@ -3243,3 +3243,30 @@ func TestIssue313Tags(t *testing.T) {
 		})
 	}
 }
+
+// TestTemplateCyclesAreRejected ensures cyclic extends, import and parsed ssi
+// tags return an error at parse time instead of recursing until the stack
+// overflows, which crashes the whole process.
+func TestTemplateCyclesAreRejected(t *testing.T) {
+	cases := map[string]map[string]string{
+		"self extends":    {"a.html": `{% extends "a.html" %}`},
+		"extends cycle":   {"a.html": `{% extends "b.html" %}`, "b.html": `{% extends "a.html" %}`},
+		"self import":     {"a.html": `{% import "a.html" m %}{% macro m() export %}m{% endmacro %}`},
+		"import cycle":    {"a.html": `{% import "b.html" m %}{% macro n() export %}n{% endmacro %}`, "b.html": `{% import "a.html" n %}{% macro m() export %}m{% endmacro %}`},
+		"self ssi parsed": {"a.html": `{% ssi "a.html" parsed %}`},
+		"mixed cycle":     {"a.html": `{% extends "b.html" %}`, "b.html": `{% ssi "a.html" parsed %}`},
+	}
+	for name, files := range cases {
+		t.Run(name, func(t *testing.T) {
+			fsys := fstest.MapFS{}
+			for fn, src := range files {
+				fsys[fn] = &fstest.MapFile{Data: []byte(src)}
+			}
+			set := pongo2.NewSet(name, pongo2.NewFSLoader(fsys))
+			_, err := set.FromFile("a.html")
+			if err == nil || !strings.Contains(err.Error(), "cycle") {
+				t.Errorf("FromFile error = %v, want a cycle error", err)
+			}
+		})
+	}
+}

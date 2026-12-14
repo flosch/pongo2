@@ -72,7 +72,7 @@ func tagImportParser(doc *Parser, start *Token, arguments *Parser) (INodeTag, er
 	}
 
 	// Compile the given template, resolved by the first loader that finds it
-	tpl, err := doc.template.set.fromFileRelative(doc.template, filenameToken.Val)
+	tpl, err := doc.template.set.fromFileLoadedBy(doc.template, filenameToken.Val)
 	if err != nil {
 		return nil, updateErrorToken(err, doc.template, start)
 	}

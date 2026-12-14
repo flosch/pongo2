@@ -127,7 +127,7 @@ func (node *tagIncludeNode) parseStatic(doc *Parser, filenameToken *Token) (bool
 
 	// Check if this template is currently being parsed (recursive include)
 	// If so, we must use lazy evaluation to avoid infinite recursion at parse time
-	if set.isTemplateParsing(includedFilename) {
+	if doc.template.isLoading(includedFilename) {
 		node.lazy = true
 		// Create a simple evaluator that returns the static filename
 		node.filenameEvaluator = &stringResolver{locationToken: filenameToken, val: filenameToken.Val}
@@ -143,7 +143,7 @@ func (node *tagIncludeNode) parseStatic(doc *Parser, filenameToken *Token) (bool
 
 	// Parse the included template
 	errorFilename := set.errorFilename(doc.template, filenameToken.Val)
-	includedTpl, err := set.parseTemplateFile(errorFilename, includedFilename, fd)
+	includedTpl, err := set.parseTemplateFile(errorFilename, includedFilename, fd, doc.template)
 	if err != nil {
 		// if this is ReadFile error, and "if_exists" token presents we should create and empty node
 		if e, ok := err.(*Error); ok && e.Sender == "fromfile" && node.ifExists {

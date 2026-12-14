@@ -62,7 +62,7 @@ func tagExtendsParser(doc *Parser, start *Token, arguments *Parser) (INodeTag, e
 		// prepared, static template
 
 		// Parse the parent, resolved by the first loader that finds it
-		parentTemplate, err := doc.template.set.fromFileRelative(doc.template, filenameToken.Val)
+		parentTemplate, err := doc.template.set.fromFileLoadedBy(doc.template, filenameToken.Val)
 		if err != nil {
 			return nil, err
 		}

@@ -94,6 +94,11 @@ type Template struct {
 	// nil if no template extends this one.
 	child *Template
 
+	// loadedBy points to the template whose parsing loaded this one through
+	// extends, include, import or ssi. It is set only while this template is
+	// parsed and lets the tags detect cyclic template references.
+	loadedBy *Template
+
 	// blocks maps block names to their NodeWrapper implementations. When a
 	// child template defines {% block name %}...{% endblock %}, it registers
 	// here. During execution, the most-derived (child-most) block is rendered.
@@ -124,7 +129,26 @@ type Template struct {
 // The template is marked as a string template (not file-based), which affects path
 // resolution for include/extends tags. Returns the parsed template or an error.
 func newTemplateString(set *TemplateSet, tpl []byte) (*Template, error) {
-	return newTemplate(set, "<string>", true, tpl)
+	return newTemplate(set, templateSource{name: "<string>", isTplString: true, src: tpl})
+}
+
+// templateSource describes the source of a template to compile.
+type templateSource struct {
+	name        string    // file path, or "<string>" for string templates
+	isTplString bool      // true if created from a string instead of a file
+	src         []byte    // raw template source
+	loadedBy    *Template // template whose parsing loads this one, if any
+}
+
+// isLoading reports whether the file template name is being parsed by this
+// template or by one of the templates that loaded it.
+func (tpl *Template) isLoading(name string) bool {
+	for t := tpl; t != nil; t = t.loadedBy {
+		if !t.isTplString && t.name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // newTemplate creates a new template with the given name and source.
@@ -136,11 +160,9 @@ func newTemplateString(set *TemplateSet, tpl []byte) (*Template, error) {
 //
 // Parameters:
 //   - set: The TemplateSet this template belongs to
-//   - name: Template identifier (file path or "<string>")
-//   - isTplString: true if created from string, false if from file
-//   - tpl: The raw template source bytes
-func newTemplate(set *TemplateSet, name string, isTplString bool, tpl []byte) (*Template, error) {
-	strTpl := string(tpl)
+//   - ts: The template's name, kind, source and loading template
+func newTemplate(set *TemplateSet, ts templateSource) (*Template, error) {
+	strTpl := string(ts.src)
 
 	// Mark that a template has been created (prevents further tag/filter banning)
 	set.firstTemplateCreated.Store(true)
@@ -151,8 +173,9 @@ func newTemplate(set *TemplateSet, name string, isTplString bool, tpl []byte) (*
 	// Create the template
 	t := &Template{
 		set:            set,
-		isTplString:    isTplString,
-		name:           name,
+		isTplString:    ts.isTplString,
+		name:           ts.name,
+		loadedBy:       ts.loadedBy,
 		size:           len(strTpl),
 		blocks:         make(map[string]*NodeWrapper),
 		exportedMacros: make(map[string]*tagMacroNode),
@@ -162,7 +185,7 @@ func newTemplate(set *TemplateSet, name string, isTplString bool, tpl []byte) (*
 	t.Options.Update(set.Options)
 
 	// Tokenize it
-	tokens, err := lex(name, strTpl)
+	tokens, err := lex(ts.name, strTpl)
 	if err != nil {
 		// Attach the template so Error.RawLine can read the line through its loader.
 		if e, ok := err.(*Error); ok && e.Template == nil {
@@ -172,8 +195,9 @@ func newTemplate(set *TemplateSet, name string, isTplString bool, tpl []byte) (*
 	}
 	t.tokens = tokens
 
-	// Parse it
+	// Parse it; the loading chain is only needed while parsing.
 	err = t.parse()
+	t.loadedBy = nil
 	if err != nil {
 		return nil, err
 	}

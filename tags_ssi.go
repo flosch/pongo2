@@ -63,7 +63,7 @@ func tagSSIParser(doc *Parser, start *Token, arguments *Parser) (INodeTag, error
 
 		if arguments.Match(TokenIdentifier, "parsed") != nil {
 			// parsed
-			temporaryTpl, err := doc.template.set.fromFileRelative(doc.template, fileToken.Val)
+			temporaryTpl, err := doc.template.set.fromFileLoadedBy(doc.template, fileToken.Val)
 			if err != nil {
 				return nil, updateErrorToken(err, doc.template, fileToken)
 			}
