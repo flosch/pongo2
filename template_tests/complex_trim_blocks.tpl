@@ -19,7 +19,7 @@
 		<p>From: {{ comment.Author.Name }} ({{ comment.Author.Validated|yesno:"validated,not validated,unknown validation status" }})</p>
 
 		{% if complex.is_admin(comment.Author) %}
-			<p>This user is an admin (verify: {{ comment.Author.Is_admin }})!</p>
+			<p>This user is an admin (verify: {{ comment.Author.IsAdmin }})!</p>
 		{% else %}
 			<p>This user is not admin!</p>
 		{% endif %}

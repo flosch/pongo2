@@ -54,11 +54,11 @@ func isAdmin(u *user) bool {
 	return slices.Contains(adminList, u.Name)
 }
 
-func (u *user) Is_admin() *pongo2.Value {
+func (u *user) IsAdmin() *pongo2.Value {
 	return pongo2.AsValue(isAdmin(u))
 }
 
-func (u *user) Is_admin2() bool {
+func (u *user) IsAdmin2() bool {
 	return isAdmin(u)
 }
 
@@ -428,7 +428,7 @@ func TestTemplates(t *testing.T) {
 					t.Fatal(err.Error())
 				}
 				t.Logf("get a complete diff with command: 'diff -ya %s %s'", testFilename, errFilename)
-				t.Errorf("Failed: test_out != tpl_out for %s", match)
+				t.Errorf("Failed: test_out != tplOut for %s", match)
 			}
 		})
 	}
@@ -455,28 +455,28 @@ func TestBlockTemplates(t *testing.T) {
 			if rerr != nil {
 				t.Fatalf("Error on ReadFile('%s'): %s", testFilename, rerr.Error())
 			}
-			tpl_out, err := tpl.ExecuteBlocks(tplContext, []string{"content", "more_content"})
+			tplOut, err := tpl.ExecuteBlocks(tplContext, []string{"content", "more_content"})
 			if err != nil {
 				t.Fatalf("Error on ExecuteBlocks('%s'): %s", match, err.Error())
 			}
 
-			if _, ok := tpl_out["content"]; !ok {
-				t.Errorf("Failed: content not in tpl_out for %s", match)
+			if _, ok := tplOut["content"]; !ok {
+				t.Errorf("Failed: content not in tplOut for %s", match)
 			}
-			if _, ok := tpl_out["more_content"]; !ok {
-				t.Errorf("Failed: more_content not in tpl_out for %s", match)
+			if _, ok := tplOut["more_content"]; !ok {
+				t.Errorf("Failed: more_content not in tplOut for %s", match)
 			}
 			testString := string(testOut[:])
-			joinedString := strings.Join([]string{tpl_out["content"], tpl_out["more_content"]}, "")
+			joinedString := strings.Join([]string{tplOut["content"], tplOut["more_content"]}, "")
 			if testString != joinedString {
-				t.Logf("BlockTemplate (rendered) '%s': '%s'", match, tpl_out["content"])
+				t.Logf("BlockTemplate (rendered) '%s': '%s'", match, tplOut["content"])
 				errFilename := filepath.Base(fmt.Sprintf("%s.error", match))
 				err := os.WriteFile(errFilename, []byte(joinedString), 0o600)
 				if err != nil {
 					t.Fatal(err.Error())
 				}
 				t.Logf("get a complete diff with command: 'diff -ya %s %s'", testFilename, errFilename)
-				t.Errorf("Failed: test_out != tpl_out for %s", match)
+				t.Errorf("Failed: test_out != tplOut for %s", match)
 			}
 		})
 	}
