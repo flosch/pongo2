@@ -314,7 +314,7 @@ func init() {
 	mustRegisterFilter("truncatechars_html", preserveSafety(filterTruncatecharsHTML))
 	mustRegisterFilter("truncatewords", preserveSafety(filterTruncatewords))
 	mustRegisterFilter("truncatewords_html", preserveSafety(filterTruncatewordsHTML))
-	mustRegisterFilter("upper", filterUpper)
+	mustRegisterFilter("upper", preserveSafety(filterUpper))
 	mustRegisterFilter("urlencode", filterUrlencode)
 	mustRegisterFilter("urlize", preserveSafety(filterUrlize))
 	mustRegisterFilter("urlizetrunc", preserveSafety(filterUrlizetrunc))

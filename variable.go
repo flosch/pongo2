@@ -812,7 +812,7 @@ func (vr *variableResolver) callMacro(ctx *ExecutionContext, fn macroFunc, part 
 			named[i] = namedValue{name: arg.name, value: val}
 		}
 	}
-	return valueResult(fn(args, named))
+	return valueResult(fn(ctx, args, named))
 }
 
 // evaluateCallArgs evaluates the positional arguments of a call and appends

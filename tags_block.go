@@ -119,17 +119,21 @@ type tagBlockInformation struct {
 // Super renders and returns the parent block's content. This allows child
 // templates to include the parent's block content within their override.
 // Returns an empty safe value if there is no parent block.
-func (t tagBlockInformation) Super() (*Value, error) {
+func (t tagBlockInformation) Super(callCtx *ExecutionContext) (*Value, error) {
 	lenWrappers := len(t.wrappers)
 
 	if lenWrappers == 0 {
 		return valueSafeEmpty, nil
 	}
 
-	superCtx := acquireChildExecutionContext(t.ctx)
+	parentCtx := callCtx
+	if parentCtx == nil {
+		parentCtx = t.ctx
+	}
+	superCtx := acquireChildExecutionContext(parentCtx)
 	defer releaseChildExecutionContext(superCtx)
 	superCtx.Private["block"] = tagBlockInformation{
-		ctx:      t.ctx,
+		ctx:      superCtx,
 		wrappers: t.wrappers[0 : lenWrappers-1],
 	}
 
@@ -139,7 +143,10 @@ func (t tagBlockInformation) Super() (*Value, error) {
 	if err != nil {
 		return valueSafeEmpty, err
 	}
-	return AsSafeValue(buf.String()), nil
+	if superCtx.Autoescape {
+		return AsSafeValue(buf.String()), nil
+	}
+	return AsValue(buf.String()), nil
 }
 
 // tagBlockParser parses the {% block %} tag. It requires an identifier

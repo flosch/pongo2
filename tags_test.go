@@ -919,3 +919,188 @@ func TestTagForEdgeCases(t *testing.T) {
 		})
 	}
 }
+
+func TestFilterTagAutoescapeAndValidation(t *testing.T) {
+	xss := `<script>alert(1)</script>`
+	escapedXSS := `&lt;script&gt;alert(1)&lt;/script&gt;`
+
+	t.Run("filter tag escapes unsafe filter output", func(t *testing.T) {
+		tpl, err := FromString(`{% filter add:u %}Hello {% endfilter %}`)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		out, err := tpl.Execute(Context{"u": xss})
+		if err != nil {
+			t.Fatalf("execute: %v", err)
+		}
+		if out != "Hello "+escapedXSS {
+			t.Errorf("got %q, want %q", out, "Hello "+escapedXSS)
+		}
+	})
+
+	t.Run("filter tag upper preserves safe rendered body", func(t *testing.T) {
+		tpl, err := FromString(`{% filter upper %}<b>hi</b>{% endfilter %}`)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		out, err := tpl.Execute(nil)
+		if err != nil {
+			t.Fatalf("execute: %v", err)
+		}
+		if out != "<B>HI</B>" {
+			t.Errorf("got %q, want %q", out, "<B>HI</B>")
+		}
+	})
+
+	t.Run("filter tag respects autoescape off for autoescaping filters", func(t *testing.T) {
+		tpl, err := FromString(`{% autoescape off %}{% filter upper|linebreaksbr %}<b>hello</b>{% endfilter %}{% endautoescape %}`)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		out, err := tpl.Execute(nil)
+		if err != nil {
+			t.Fatalf("execute: %v", err)
+		}
+		if out != "<B>HELLO</B>" {
+			t.Errorf("got %q, want %q", out, "<B>HELLO</B>")
+		}
+	})
+
+	t.Run("filter tag handles nil return from custom filter", func(t *testing.T) {
+		set := NewSet("filter-nil", &DummyLoader{})
+		if err := set.RegisterFilter("nilret", func(_, _ *Value) (*Value, error) { return nil, nil }); err != nil {
+			t.Fatal(err)
+		}
+		tpl, err := set.FromString(`{% filter nilret %}hi{% endfilter %}`)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		out, err := tpl.Execute(nil)
+		if err != nil || out != "" {
+			t.Errorf("got %q, %v; want empty", out, err)
+		}
+	})
+
+	t.Run("filter tag parser validation", func(t *testing.T) {
+		bad := []string{
+			`{% filter upper| %}hi{% endfilter %}`,
+			`{% if false %}{% filter nonexistent_xyz %}hi{% endfilter %}{% endif %}`,
+			`{% filter upper %}hi{% endfilter garbage %}`,
+		}
+		for _, src := range bad {
+			if _, err := FromString(src); err == nil {
+				t.Errorf("FromString(%q): expected parse error, got nil", src)
+			}
+		}
+	})
+}
+
+func TestMacroBlockIncludeAutoescape(t *testing.T) {
+	xss := `<script>alert(1)</script>`
+	escapedXSS := `&lt;script&gt;alert(1)&lt;/script&gt;`
+
+	t.Run("macro respects autoescape on inside for loop", func(t *testing.T) {
+		set := NewSet("macro-ae", &DummyLoader{})
+		set.SetAutoescape(false)
+		tpl, err := set.FromString(`{% macro echo(x) %}{{ x }}{% endmacro %}{% for item in items %}{% autoescape on %}{{ echo(item) }}{% endautoescape %}{% endfor %}`)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		out, err := tpl.Execute(Context{"items": []string{xss}})
+		if err != nil {
+			t.Fatalf("execute: %v", err)
+		}
+		if out != escapedXSS {
+			t.Errorf("got %q, want %q", out, escapedXSS)
+		}
+	})
+
+	t.Run("macro rendered under autoescape off is not marked safe", func(t *testing.T) {
+		tpl, err := FromString(`{% macro echo(x) %}{{ x }}{% endmacro %}{% autoescape off %}{% set s = echo(u) %}{% endautoescape %}{{ s }}`)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		out, err := tpl.Execute(Context{"u": xss})
+		if err != nil {
+			t.Fatalf("execute: %v", err)
+		}
+		if out != escapedXSS {
+			t.Errorf("got %q, want %q", out, escapedXSS)
+		}
+	})
+
+	t.Run("block.Super rendered under autoescape off is not marked safe", func(t *testing.T) {
+		memFS := fstest.MapFS{
+			"base.html":  {Data: []byte(`{% block c %}{{ u }}{% endblock %}`)},
+			"child.html": {Data: []byte(`{% extends "base.html" %}{% block c %}{% autoescape off %}{% set s = block.Super %}{% endautoescape %}{{ s }}{% endblock %}`)},
+		}
+		set := NewSet("super-ae", NewFSLoader(memFS))
+		tpl, err := set.FromFile("child.html")
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		out, err := tpl.Execute(Context{"u": xss})
+		if err != nil {
+			t.Fatalf("execute: %v", err)
+		}
+		if out != escapedXSS {
+			t.Errorf("got %q, want %q", out, escapedXSS)
+		}
+	})
+
+	t.Run("macro default args lazy, sibling scope, and duplicate param rejected", func(t *testing.T) {
+		tpl, err := FromString(`{% macro div(a, b=1/0) %}{{ a }}/{{ b }}{% endmacro %}{{ div(10, 2) }}`)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		out, err := tpl.Execute(nil)
+		if err != nil || out != "10/2" {
+			t.Errorf("lazy default: got %q, %v; want %q", out, err, "10/2")
+		}
+
+		memFS := fstest.MapFS{
+			"lib.html":  {Data: []byte(`{% macro def() %}DEF{% endmacro %}{% macro btn(label=def()) export %}{{ label }}{% endmacro %}`)},
+			"main.html": {Data: []byte(`{% import "lib.html" btn %}{{ btn() }}`)},
+		}
+		set := NewSet("macro-def", NewFSLoader(memFS))
+		tpl2, err := set.FromFile("main.html")
+		if err != nil {
+			t.Fatalf("parse import: %v", err)
+		}
+		out2, err := tpl2.Execute(nil)
+		if err != nil || out2 != "DEF" {
+			t.Errorf("imported default sibling macro: got %q, %v; want %q", out2, err, "DEF")
+		}
+
+		if _, err := FromString(`{% macro dup(a="x", a) %}{{ a }}{% endmacro %}`); err == nil {
+			t.Error("expected parse error for duplicate macro parameter name")
+		}
+	})
+
+	t.Run("include inherits active autoescape state", func(t *testing.T) {
+		memFS := fstest.MapFS{
+			"on.html":      {Data: []byte(`{% autoescape on %}{% include "partial.html" %}{% endautoescape %}`)},
+			"off.html":     {Data: []byte(`{% autoescape off %}{% include "partial.html" %}{% endautoescape %}`)},
+			"partial.html": {Data: []byte(`{{ u }}`)},
+		}
+
+		setOff := NewSet("inc-ae-off", NewFSLoader(memFS))
+		setOff.SetAutoescape(false)
+		tplOn, err := setOff.FromFile("on.html")
+		if err != nil {
+			t.Fatalf("parse on.html: %v", err)
+		}
+		if out, err := tplOn.Execute(Context{"u": xss}); err != nil || out != escapedXSS {
+			t.Errorf("include under autoescape on: got %q, %v; want %q", out, err, escapedXSS)
+		}
+
+		setOn := NewSet("inc-ae-on", NewFSLoader(memFS))
+		tplOff, err := setOn.FromFile("off.html")
+		if err != nil {
+			t.Fatalf("parse off.html: %v", err)
+		}
+		if out, err := tplOff.Execute(Context{"u": xss}); err != nil || out != xss {
+			t.Errorf("include under autoescape off: got %q, %v; want %q", out, err, xss)
+		}
+	})
+}

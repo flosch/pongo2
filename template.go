@@ -322,11 +322,16 @@ func (tpl *Template) execute(context Context, writer TemplateWriter) error {
 // executeInRender renders the template as part of the render whose state is
 // render, or as a new render if render is nil.
 func (tpl *Template) executeInRender(context Context, writer TemplateWriter, render *renderState) error {
+	return tpl.executeInRenderWithAutoescape(context, writer, render, tpl.set.autoescape)
+}
+
+func (tpl *Template) executeInRenderWithAutoescape(context Context, writer TemplateWriter, render *renderState, autoescape bool) error {
 	parent, ctx, err := tpl.newContextForExecution(context, render)
 	if err != nil {
 		return err
 	}
 	defer releaseRootExecutionContext(ctx)
+	ctx.Autoescape = autoescape
 
 	// The root template registers its own macros while it runs; those of
 	// its children would not be available in their blocks otherwise.
@@ -407,7 +412,7 @@ func (tpl *Template) executeNested(ctx *ExecutionContext, context Context, write
 	if est := tpl.estimatedSize(); buf.Cap() < est {
 		buf.Grow(est)
 	}
-	err := tpl.executeInRender(context, buf, ctx.render)
+	err := tpl.executeInRenderWithAutoescape(context, buf, ctx.render, ctx.Autoescape)
 	if err == nil {
 		// The engine writer already wraps its errors.
 		_, err = uncountedWriter(writer).Write(buf.Bytes())

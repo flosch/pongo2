@@ -65,9 +65,12 @@ func (node *tagFilterNode) Execute(ctx *ExecutionContext, writer TemplateWriter)
 		return err
 	}
 
-	// The body is rendered template output (already escaped), so it is safe like
-	// Django's rendered nodelist; escaping filters must not escape it again.
-	value := AsSafeValue(temp.String())
+	// The body is rendered template output (already escaped when autoescaping is
+	// enabled), so it is marked safe only when ctx.Autoescape is active.
+	value := AsValue(temp.String())
+	if ctx.Autoescape {
+		value = AsSafeValue(temp.String())
+	}
 
 	for _, call := range node.filterChain {
 		var param *Value
@@ -79,16 +82,22 @@ func (node *tagFilterNode) Execute(ctx *ExecutionContext, writer TemplateWriter)
 		} else {
 			param = valueNil
 		}
+		in := value
+		if !ctx.Autoescape && autoescapingFilters[call.name] && !in.safe {
+			in = &Value{val: in.val, safe: true}
+		}
 		value, err = ctx.applyFilter(call.name, func(in, param *Value) (*Value, error) {
 			return ctx.template.set.ApplyFilter(call.name, in, param)
-		}, value, param, node.position)
+		}, in, param, node.position)
 		if err != nil {
 			return ctx.Error(err.Error(), node.position)
 		}
+		if value == nil {
+			value = valueNil
+		}
 	}
 
-	_, err = writer.WriteString(value.String())
-	return err
+	return writeValue(ctx, writer, *value)
 }
 
 // tagFilterParser parses the {% filter %} tag. It requires at least one filter
@@ -98,9 +107,12 @@ func tagFilterParser(doc *Parser, start *Token, arguments *Parser) (INodeTag, er
 		position: start,
 	}
 
-	wrapper, _, err := doc.WrapUntilTag("endfilter")
+	wrapper, endargs, err := doc.WrapUntilTag("endfilter")
 	if err != nil {
 		return nil, err
+	}
+	if endargs.Count() > 0 {
+		return nil, endargs.Error("Arguments not allowed here.", nil)
 	}
 	filterNode.bodyWrapper = wrapper
 
@@ -122,6 +134,9 @@ func tagFilterParser(doc *Parser, start *Token, arguments *Parser) (INodeTag, er
 		if _, isBanned := doc.template.set.bannedFilters[nameToken.Val]; isBanned {
 			return nil, arguments.Error(fmt.Sprintf("Usage of filter '%s' is not allowed (sandbox restriction active).", nameToken.Val), nameToken)
 		}
+		if _, exists := doc.template.set.filters[nameToken.Val]; !exists {
+			return nil, arguments.Error(fmt.Sprintf("Filter '%s' does not exist.", nameToken.Val), nameToken)
+		}
 
 		if arguments.MatchOne(TokenSymbol, ":") != nil {
 			// Filter parameter
@@ -135,9 +150,13 @@ func tagFilterParser(doc *Parser, start *Token, arguments *Parser) (INodeTag, er
 
 		filterNode.filterChain = append(filterNode.filterChain, filterCall)
 
-		if arguments.MatchOne(TokenSymbol, "|") == nil {
-			break
+		if pipe := arguments.MatchOne(TokenSymbol, "|"); pipe != nil {
+			if arguments.Remaining() == 0 {
+				return nil, arguments.Error("Expected a filter name (identifier).", pipe)
+			}
+			continue
 		}
+		break
 	}
 
 	if arguments.Remaining() > 0 {
