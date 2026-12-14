@@ -56,7 +56,7 @@ func (node *tagWidthratioNode) Execute(ctx *ExecutionContext, writer TemplateWri
 		return err
 	}
 
-	max, err := node.max.Evaluate(ctx)
+	maxValue, err := node.max.Evaluate(ctx)
 	if err != nil {
 		return err
 	}
@@ -67,7 +67,7 @@ func (node *tagWidthratioNode) Execute(ctx *ExecutionContext, writer TemplateWri
 	}
 
 	var value int
-	maxFloat := max.Float()
+	maxFloat := maxValue.Float()
 	if maxFloat == 0 {
 		value = 0
 	} else {
@@ -99,11 +99,11 @@ func tagWidthratioParser(doc *Parser, start *Token, arguments *Parser) (INodeTag
 	}
 	widthratioNode.current = current
 
-	max, err := arguments.ParseExpression()
+	maxValue, err := arguments.ParseExpression()
 	if err != nil {
 		return nil, err
 	}
-	widthratioNode.max = max
+	widthratioNode.max = maxValue
 
 	width, err := arguments.ParseExpression()
 	if err != nil {

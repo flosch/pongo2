@@ -651,9 +651,8 @@ func filterTruncatewordsHTML(in *Value, param *Value) (*Value, error) {
 			if c2 == ' ' || c2 == '.' || c2 == ',' || c2 == ';' {
 				// Word ends here, stop capturing it now
 				break
-			} else {
-				wordFound = true
 			}
+			wordFound = true
 		}
 
 		if wordFound {

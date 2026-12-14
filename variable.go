@@ -1203,11 +1203,10 @@ variableLoop:
 					if p.Match(TokenSymbol, ")") != nil {
 						// If there's a closing bracket after an expression, we will stop parsing the arguments
 						break argumentLoop
-					} else {
-						// If there's NO closing bracket, there MUST be an comma
-						if p.Match(TokenSymbol, ",") == nil {
-							return nil, p.Error("Missing comma or closing bracket after argument.", nil)
-						}
+					}
+					// If there's NO closing bracket, there MUST be an comma
+					if p.Match(TokenSymbol, ",") == nil {
+						return nil, p.Error("Missing comma or closing bracket after argument.", nil)
 					}
 				} else {
 					// We got a closing bracket, so stop parsing arguments
