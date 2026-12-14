@@ -37,21 +37,13 @@ type tagFirstofNode struct {
 // is marked safe (e.g. via |safe at the end of the filter chain).
 func (node *tagFirstofNode) Execute(ctx *ExecutionContext, writer TemplateWriter) error {
 	for _, arg := range node.args {
-		val, err := arg.Evaluate(ctx)
+		val, err := evalValue(arg, ctx)
 		if err != nil {
 			return err
 		}
 
 		if val.IsTrue() {
-			if ctx.Autoescape && !val.isMarkedSafe() {
-				val, err = ctx.template.set.ApplyFilter("escape", val, nil)
-				if err != nil {
-					return err
-				}
-			}
-
-			_, err = writer.WriteString(val.String())
-			return err
+			return writeValue(ctx, writer, val)
 		}
 	}
 

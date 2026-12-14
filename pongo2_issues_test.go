@@ -3325,3 +3325,233 @@ func TestRenderDepthIsLimited(t *testing.T) {
 		}
 	})
 }
+
+func TestReplaceFilterEscapeAndSafe(t *testing.T) {
+	t.Run("custom escape filter is honored across variable, firstof, and cycle", func(t *testing.T) {
+		set := pongo2.NewSet("custom-escape", &pongo2.DummyLoader{})
+		if err := set.ReplaceFilter("escape", func(in, param *pongo2.Value) (*pongo2.Value, error) {
+			return pongo2.AsSafeValue("[ESC:" + in.String() + "]"), nil
+		}); err != nil {
+			t.Fatalf("ReplaceFilter(escape): %v", err)
+		}
+
+		tpl, err := set.FromString(`{{ a }}|{{ b|safe }}|{% firstof "" a %}|{% cycle a %}`)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		got, err := tpl.Execute(pongo2.Context{"a": "<b>", "b": "<i>"})
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if want := "[ESC:<b>]|<i>|[ESC:<b>]|[ESC:<b>]"; got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	})
+
+	t.Run("custom safe filter bypasses inline safe shortcut", func(t *testing.T) {
+		set := pongo2.NewSet("custom-safe", &pongo2.DummyLoader{})
+		if err := set.ReplaceFilter("safe", func(in, param *pongo2.Value) (*pongo2.Value, error) {
+			return pongo2.AsSafeValue("[SAFE:" + in.String() + "]"), nil
+		}); err != nil {
+			t.Fatalf("ReplaceFilter(safe): %v", err)
+		}
+
+		tpl, err := set.FromString(`{{ a|safe }}`)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		got, err := tpl.Execute(pongo2.Context{"a": "<b>"})
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if want := "[SAFE:<b>]"; got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	})
+}
+
+func TestPolymorphicVariableLookupAndNilEmbeddedPointer(t *testing.T) {
+	type innerNamed struct {
+		Name string
+	}
+	type structA struct {
+		Name string
+	}
+	type structB struct {
+		Other int
+		Name  string
+	}
+	type outerEmbedded struct {
+		*innerNamed
+	}
+
+	set := pongo2.NewSet("poly-lookup", &pongo2.DummyLoader{})
+	tpl, err := set.FromString(`{% for item in items %}[{{ item.Name }}]{% endfor %}`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+
+	items := []any{
+		structA{Name: "A"},
+		structB{Name: "B"},
+		&structA{Name: "PA"},
+		(*structA)(nil),
+		map[string]any{"Name": "M"},
+		outerEmbedded{innerNamed: nil},
+		outerEmbedded{innerNamed: &innerNamed{Name: "EMB"}},
+		structA{Name: "A2"},
+	}
+
+	for range 3 {
+		got, err := tpl.Execute(pongo2.Context{"items": items})
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if want := "[A][B][PA][][M][][EMB][A2]"; got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+}
+
+type testSharedCounterTag struct {
+	emit bool
+}
+
+func (t *testSharedCounterTag) Execute(ctx *pongo2.ExecutionContext, writer pongo2.TemplateWriter) error {
+	if t.emit {
+		n, _ := ctx.Shared["count"].(int)
+		_, err := fmt.Fprintf(writer, "%d", n)
+		return err
+	}
+	n, _ := ctx.Shared["count"].(int)
+	ctx.Shared["count"] = n + 1
+	return nil
+}
+
+func TestIfchangedAndSharedContextWithPooledExecution(t *testing.T) {
+	set := pongo2.NewSet("pooled-exec", &pongo2.DummyLoader{})
+	if err := set.RegisterTag("inc_shared", func(doc *pongo2.Parser, start *pongo2.Token, arguments *pongo2.Parser) (pongo2.INodeTag, error) {
+		return &testSharedCounterTag{emit: false}, nil
+	}); err != nil {
+		t.Fatalf("RegisterTag(inc_shared): %v", err)
+	}
+	if err := set.RegisterTag("get_shared", func(doc *pongo2.Parser, start *pongo2.Token, arguments *pongo2.Parser) (pongo2.INodeTag, error) {
+		return &testSharedCounterTag{emit: true}, nil
+	}); err != nil {
+		t.Fatalf("RegisterTag(get_shared): %v", err)
+	}
+
+	tpl, err := set.FromString(
+		`{% for item in items %}{% ifchanged item %}[{{ item }}]{% endifchanged %}{% inc_shared %}{% endfor %}` +
+			`{% with x=1 %}{% inc_shared %}{% endwith %}:{% get_shared %}`,
+	)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+
+	cases := []struct {
+		items []string
+		want  string
+	}{
+		{[]string{"a", "a", "b", "b", "a"}, "[a][b][a]:6"},
+		{[]string{"x", "y"}, "[x][y]:3"},
+		{[]string{"a", "b", "b"}, "[a][b]:4"},
+	}
+	for _, tc := range cases {
+		got, err := tpl.Execute(pongo2.Context{"items": tc.items})
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if got != tc.want {
+			t.Errorf("items=%v: got %q, want %q", tc.items, got, tc.want)
+		}
+	}
+}
+
+func TestFilterStriptagsEdgeCases(t *testing.T) {
+	set := pongo2.NewSet("striptags-edge", &pongo2.DummyLoader{})
+	tpl, err := set.FromString(`{{ val|striptags }}`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+
+	cases := []struct {
+		name string
+		in   any
+		want string
+	}{
+		{"plain trimmed", "hello world", "hello world"},
+		{"plain with spaces", "  hello world  ", "hello world"},
+		{"simple tags", "<p>Hello <b>World</b>!</p>", "Hello World!"},
+		{"quoted angle bracket", `<a title="1>2">ok</a>`, "ok"},
+		{"unclosed quote", `<a title="foo>bar`, "bar"},
+		{"nested obfuscated", "<<script>script>x", "x"},
+		{"null byte inside tag", "<\x00script>x</script>", "x"},
+		{"null byte without tags", "0\x00", "0"},
+		{"safe plain string stays safe", pongo2.AsSafeValue("a & b"), "a & b"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tpl.Execute(pongo2.Context{"val": tc.in})
+			if err != nil {
+				t.Fatalf("Execute: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestBuiltinFilterFastPathsAndReplacements(t *testing.T) {
+	t.Run("replaced fast-path filters execute custom function in output, conditionals, and chains", func(t *testing.T) {
+		for _, name := range []string{"e", "upper", "lower", "yesno", "pluralize", "striptags", "default"} {
+			t.Run(name, func(t *testing.T) {
+				set := pongo2.NewSet("replace-"+name, &pongo2.DummyLoader{})
+				tag := "[" + name + "]"
+				if err := set.ReplaceFilter(name, func(in, param *pongo2.Value) (*pongo2.Value, error) {
+					return pongo2.AsSafeValue(tag + ":" + in.String()), nil
+				}); err != nil {
+					t.Fatalf("ReplaceFilter(%s): %v", name, err)
+				}
+
+				tpl, err := set.FromString(fmt.Sprintf(
+					`{{ v|%s }}|{{ v|%s|add:"!" }}|{%% if v|%s == %q %%}MATCH{%% endif %%}`,
+					name, name, name, tag+":raw",
+				))
+				if err != nil {
+					t.Fatalf("parse: %v", err)
+				}
+				got, err := tpl.Execute(pongo2.Context{"v": "raw"})
+				if err != nil {
+					t.Fatalf("Execute: %v", err)
+				}
+				want := fmt.Sprintf("%s:raw|%s:raw!|MATCH", tag, tag)
+				if got != want {
+					t.Errorf("got %q, want %q", got, want)
+				}
+			})
+		}
+	})
+
+	t.Run("safety propagation and escaping across fast-path filters", func(t *testing.T) {
+		set := pongo2.NewSet("filter-safety", &pongo2.DummyLoader{})
+		tpl, err := set.FromString(
+			`{{ safe_html|striptags|lower }}|{{ safe_html|striptags|upper }}|{{ unsafe_html|escape }}|{{ safe_html|escape }}`,
+		)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		got, err := tpl.Execute(pongo2.Context{
+			"safe_html":   pongo2.AsSafeValue("<p>A &amp; B</p>"),
+			"unsafe_html": "<script>",
+		})
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		want := `a &amp; b|A &amp;AMP; B|&lt;script&gt;|&lt;p&gt;A &amp;amp; B&lt;/p&gt;`
+		if got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	})
+}

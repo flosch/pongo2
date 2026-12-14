@@ -57,7 +57,11 @@ func (node *tagIncludeNode) Execute(ctx *ExecutionContext, writer TemplateWriter
 	}
 
 	// Building the context for the template
-	includeCtx := make(Context)
+	capHint := len(node.withPairs)
+	if !node.only {
+		capHint += len(ctx.Public) + len(ctx.Private)
+	}
+	includeCtx := make(Context, capHint)
 
 	// Fill the context with all data from the parent
 	if !node.only {
@@ -138,7 +142,7 @@ func (node *tagIncludeNode) parseStatic(doc *Parser, filenameToken *Token) (bool
 	if doc.template.isLoading(includedFilename) {
 		node.lazy = true
 		// Create a simple evaluator that returns the static filename
-		node.filenameEvaluator = &stringResolver{locationToken: filenameToken, val: filenameToken.Val}
+		node.filenameEvaluator = newStringResolver(filenameToken, filenameToken.Val)
 		if err := closeTemplateFile(fd); err != nil {
 			return false, updateErrorToken(&Error{
 				Filename:  includedFilename,

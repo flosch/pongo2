@@ -8,7 +8,48 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
+
+const (
+	minCachedInt = -16
+	maxCachedInt = 256
+)
+
+var (
+	valueNil       = &Value{}
+	valueTrue      = &Value{val: reflect.ValueOf(true)}
+	valueFalse     = &Value{val: reflect.ValueOf(false)}
+	valueEmpty     = &Value{val: reflect.ValueOf("")}
+	valueSafeEmpty = &Value{val: reflect.ValueOf(""), safe: true}
+	valueStrS      = &Value{val: reflect.ValueOf("s")}
+
+	cachedIntValues [maxCachedInt - minCachedInt + 1]Value
+
+	typeOfStringer         = reflect.TypeFor[fmt.Stringer]()
+	typeOfTime             = reflect.TypeFor[time.Time]()
+	typeOfTagCycleValuePtr = reflect.TypeFor[*tagCycleValue]()
+)
+
+func init() {
+	for i := minCachedInt; i <= maxCachedInt; i++ {
+		cachedIntValues[i-minCachedInt] = Value{val: reflect.ValueOf(i)}
+	}
+}
+
+func asBoolValue(b bool) *Value {
+	if b {
+		return valueTrue
+	}
+	return valueFalse
+}
+
+func asIntValue(n int) *Value {
+	if n >= minCachedInt && n <= maxCachedInt {
+		return &cachedIntValues[n-minCachedInt]
+	}
+	return &Value{val: reflect.ValueOf(n)}
+}
 
 type Value struct {
 	val  reflect.Value
@@ -23,6 +64,19 @@ type Value struct {
 //
 //	AsValue("my string")
 func AsValue(i any) *Value {
+	if i == nil {
+		return valueNil
+	}
+	switch v := i.(type) {
+	case bool:
+		return asBoolValue(v)
+	case int:
+		return asIntValue(v)
+	case string:
+		if v == "" {
+			return valueEmpty
+		}
+	}
 	return &Value{
 		val: reflect.ValueOf(i),
 	}
@@ -30,10 +84,21 @@ func AsValue(i any) *Value {
 
 // AsSafeValue works like AsValue, but does not apply the 'escape' filter.
 func AsSafeValue(i any) *Value {
+	if s, ok := i.(string); ok && s == "" {
+		return valueSafeEmpty
+	}
 	return &Value{
 		val:  reflect.ValueOf(i),
 		safe: true,
 	}
+}
+
+func (v *Value) unpackedValue() reflect.Value {
+	rv := v.val
+	for rv.IsValid() && rv.Kind() == reflect.Interface {
+		rv = rv.Elem()
+	}
+	return rv
 }
 
 // maxSafeUnwrapDepth bounds the wrapper chain isMarkedSafe inspects, so
@@ -47,13 +112,15 @@ func (v *Value) isMarkedSafe() bool {
 		if v.safe {
 			return true
 		}
-		if !v.val.IsValid() || !v.val.CanInterface() {
+		rv := v.unpackedValue()
+		if !rv.IsValid() || rv.Kind() != reflect.Pointer || !rv.CanInterface() {
 			return false
 		}
-		switch inner := v.val.Interface().(type) {
-		case *Value:
-			v = inner
-		case *tagCycleValue:
+		switch rv.Type() {
+		case typeOfValuePtr:
+			v = rv.Interface().(*Value)
+		case typeOfTagCycleValuePtr:
+			inner := rv.Interface().(*tagCycleValue)
 			if inner == nil {
 				return false
 			}
@@ -113,8 +180,8 @@ func (v *Value) IsNumber() bool {
 
 // IsTime checks whether the underlying value is a time.Time.
 func (v *Value) IsTime() bool {
-	_, ok := v.Interface().(time.Time)
-	return ok
+	rv := v.unpackedValue()
+	return rv.IsValid() && rv.Type() == typeOfTime
 }
 
 // IsNil checks whether the underlying value is NIL
@@ -141,8 +208,9 @@ func (v *Value) String() string {
 		return ""
 	}
 
-	if t, ok := v.Interface().(fmt.Stringer); ok {
-		return t.String()
+	ut := v.unpackedValue()
+	if ut.IsValid() && ut.CanInterface() && ut.Type().NumMethod() > 0 && ut.Type().Implements(typeOfStringer) {
+		return ut.Interface().(fmt.Stringer).String()
 	}
 
 	rv := v.getResolvedValue()
@@ -154,9 +222,9 @@ func (v *Value) String() string {
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
 		return strconv.FormatUint(rv.Uint(), 10)
 	case reflect.Float32, reflect.Float64:
-		return fmt.Sprintf("%f", rv.Float())
+		return strconv.FormatFloat(rv.Float(), 'f', 6, 64)
 	case reflect.Bool:
-		if v.Bool() {
+		if rv.Bool() {
 			return "True"
 		}
 		return "False"
@@ -237,9 +305,9 @@ func (v *Value) Bool() bool {
 // Time returns the underlying value as time.Time.
 // If the underlying value is not a time.Time, it returns the zero value of time.Time.
 func (v *Value) Time() time.Time {
-	tm, ok := v.Interface().(time.Time)
-	if ok {
-		return tm
+	rv := v.unpackedValue()
+	if rv.IsValid() && rv.Type() == typeOfTime && rv.CanInterface() {
+		return rv.Interface().(time.Time)
 	}
 	return time.Time{}
 }
@@ -290,23 +358,23 @@ func (v *Value) Negate() *Value {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
 		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
 		if v.Integer() != 0 {
-			return AsValue(0)
+			return asIntValue(0)
 		}
-		return AsValue(1)
+		return asIntValue(1)
 	case reflect.Float32, reflect.Float64:
 		if v.Float() != 0.0 {
 			return AsValue(float64(0.0))
 		}
 		return AsValue(float64(1.0))
 	case reflect.Array, reflect.Chan, reflect.Map, reflect.Slice, reflect.String:
-		return AsValue(rv.Len() == 0)
+		return asBoolValue(rv.Len() == 0)
 	case reflect.Bool:
-		return AsValue(!rv.Bool())
+		return asBoolValue(!rv.Bool())
 	case reflect.Struct:
-		return AsValue(false)
+		return valueFalse
 	default:
 		logf("Value.IsTrue() not available for type: %s\n", rv.Kind().String())
-		return AsValue(true)
+		return valueTrue
 	}
 }
 
@@ -318,8 +386,7 @@ func (v *Value) Len() int {
 	case reflect.Array, reflect.Chan, reflect.Map, reflect.Slice:
 		return rv.Len()
 	case reflect.String:
-		runes := []rune(rv.String())
-		return len(runes)
+		return utf8.RuneCountInString(rv.String())
 	default:
 		logf("Value.Len() not available for type: %s\n", rv.Kind().String())
 		return 0
@@ -354,7 +421,7 @@ func (v *Value) Slice(i, j int) *Value {
 		return AsValue(string(runes[i:j]))
 	default:
 		logf("Value.Slice() not available for type: %s\n", rv.Kind().String())
-		return AsValue(nil)
+		return valueNil
 	}
 }
 
@@ -365,18 +432,18 @@ func (v *Value) Index(i int) *Value {
 	switch rv.Kind() {
 	case reflect.Array, reflect.Slice:
 		if i < 0 || i >= rv.Len() {
-			return AsValue(nil)
+			return valueNil
 		}
 		return AsValue(rv.Index(i).Interface())
 	case reflect.String:
 		runes := []rune(rv.String())
 		if i < 0 || i >= len(runes) {
-			return AsValue("")
+			return valueEmpty
 		}
 		return AsValue(string(runes[i]))
 	default:
 		logf("Value.Index() not available for type: %s\n", rv.Kind().String())
-		return AsValue(nil)
+		return valueNil
 	}
 }
 
@@ -411,7 +478,11 @@ func (v *Value) Contains(other *Value) bool {
 	case reflect.Slice, reflect.Array:
 		for i := 0; i < baseValue.Len(); i++ {
 			item := baseValue.Index(i)
-			if other.EqualValueTo(AsValue(item.Interface())) {
+			if item.Kind() == reflect.Interface {
+				item = item.Elem()
+			}
+			itemVal := Value{val: item}
+			if other.EqualValueTo(&itemVal) {
 				return true
 			}
 		}
@@ -474,7 +545,7 @@ func exportedFieldByName(v reflect.Value, name string) reflect.Value {
 // Returns nil Value if the key/field doesn't exist or the type doesn't support item access.
 func (v *Value) GetItem(key *Value) *Value {
 	if key.IsNil() {
-		return AsValue(nil)
+		return valueNil
 	}
 
 	rv := v.getResolvedValue()
@@ -496,7 +567,7 @@ func (v *Value) GetItem(key *Value) *Value {
 			if keyResolved.IsValid() && keyResolved.Type().ConvertibleTo(mapKeyType) {
 				mapKey = keyResolved.Convert(mapKeyType)
 			} else {
-				return AsValue(nil)
+				return valueNil
 			}
 		}
 
@@ -504,17 +575,17 @@ func (v *Value) GetItem(key *Value) *Value {
 		if val.IsValid() {
 			return &Value{val: val}
 		}
-		return AsValue(nil)
+		return valueNil
 
 	case reflect.Struct:
 		field := exportedFieldByName(rv, key.String())
 		if field.IsValid() {
 			return &Value{val: field}
 		}
-		return AsValue(nil)
+		return valueNil
 
 	default:
-		return AsValue(nil)
+		return valueNil
 	}
 }
 
@@ -540,6 +611,11 @@ func (v *Value) IterateOrder(fn func(idx, count int, key, value *Value) bool, em
 	switch rv.Kind() {
 	case reflect.Map:
 		keys := sortedKeys(rv.MapKeys())
+		keyLen := len(keys)
+		if keyLen == 0 {
+			empty()
+			return
+		}
 		if sorted {
 			if reverse {
 				sort.Sort(sort.Reverse(keys))
@@ -547,47 +623,52 @@ func (v *Value) IterateOrder(fn func(idx, count int, key, value *Value) bool, em
 				sort.Sort(keys)
 			}
 		}
-		keyLen := len(keys)
+		kvVals := make([]Value, keyLen*2)
 		for idx, key := range keys {
-			value := rv.MapIndex(key)
-			if !fn(idx, keyLen, &Value{val: key}, &Value{val: value}) {
+			kvVals[idx*2] = Value{val: key}
+			kvVals[idx*2+1] = Value{val: rv.MapIndex(key)}
+			if !fn(idx, keyLen, &kvVals[idx*2], &kvVals[idx*2+1]) {
 				return
 			}
 		}
-		if keyLen == 0 {
-			empty()
-		}
 		return // done
 	case reflect.Array, reflect.Slice:
-		var items valuesList
-
 		itemCount := rv.Len()
-		for i := range itemCount {
-			items = append(items, &Value{val: rv.Index(i)})
+		if itemCount == 0 {
+			empty()
+			return
 		}
 
-		if sorted {
-			if reverse {
-				sort.Sort(sort.Reverse(items))
-			} else {
-				sort.Sort(items)
-			}
-		} else {
-			if reverse {
-				for i := 0; i < itemCount/2; i++ {
-					items[i], items[itemCount-1-i] = items[itemCount-1-i], items[i]
+		if !sorted {
+			vals := make([]Value, itemCount)
+			for i := range itemCount {
+				srcIdx := i
+				if reverse {
+					srcIdx = itemCount - 1 - i
 				}
-			}
-		}
-
-		if len(items) > 0 {
-			for idx, item := range items {
-				if !fn(idx, itemCount, item, nil) {
+				vals[i] = Value{val: rv.Index(srcIdx)}
+				if !fn(i, itemCount, &vals[i], nil) {
 					return
 				}
 			}
+			return
+		}
+
+		vals := make([]Value, itemCount)
+		items := make(valuesList, itemCount)
+		for i := range itemCount {
+			vals[i] = Value{val: rv.Index(i)}
+			items[i] = &vals[i]
+		}
+		if reverse {
+			sort.Sort(sort.Reverse(items))
 		} else {
-			empty()
+			sort.Sort(items)
+		}
+		for idx, item := range items {
+			if !fn(idx, itemCount, item, nil) {
+				return
+			}
 		}
 		return // done
 	case reflect.String:
@@ -607,8 +688,10 @@ func (v *Value) IterateOrder(fn func(idx, count int, key, value *Value) bool, em
 				}
 			}
 
+			charVals := make([]Value, charCount)
 			for i := range charCount {
-				if !fn(i, charCount, &Value{val: reflect.ValueOf(string(rs[i]))}, nil) {
+				charVals[i] = Value{val: reflect.ValueOf(string(rs[i]))}
+				if !fn(i, charCount, &charVals[i], nil) {
 					return
 				}
 			}
@@ -702,4 +785,127 @@ func (vl valuesList) Less(i, j int) bool {
 
 func (vl valuesList) Swap(i, j int) {
 	vl[i], vl[j] = vl[j], vl[i]
+}
+
+// writeEscapedHTML writes s to writer with HTML metacharacters escaped,
+// matching htmlEscapeReplacer without intermediate string allocations.
+func writeEscapedHTML(writer TemplateWriter, s string) error {
+	last := 0
+	for i := 0; i < len(s); i++ {
+		var esc string
+		switch s[i] {
+		case '&':
+			esc = "&amp;"
+		case '>':
+			esc = "&gt;"
+		case '<':
+			esc = "&lt;"
+		case '"':
+			esc = "&quot;"
+		case '\'':
+			esc = "&#39;"
+		default:
+			continue
+		}
+		if i > last {
+			if _, err := writer.WriteString(s[last:i]); err != nil {
+				return err
+			}
+		}
+		if _, err := writer.WriteString(esc); err != nil {
+			return err
+		}
+		last = i + 1
+	}
+	if last < len(s) {
+		_, err := writer.WriteString(s[last:])
+		return err
+	}
+	return nil
+}
+
+// writeValue renders v directly to writer, applying HTML escaping when autoescape
+// is active and v is not marked safe.
+func writeValue(ctx *ExecutionContext, writer TemplateWriter, v Value) error {
+	needsEscape := ctx.Autoescape && !v.isMarkedSafe()
+	if needsEscape && ctx.template.set.customEscape != nil {
+		vc := v
+		escaped, err := ctx.template.set.customEscape(&vc, valueNil)
+		if err != nil {
+			return err
+		}
+		_, err = writer.WriteString(escaped.String())
+		return err
+	}
+
+	ut := v.unpackedValue()
+	if !ut.IsValid() {
+		return nil
+	}
+	if ut.Type().NumMethod() == 0 || !ut.Type().Implements(typeOfStringer) {
+		rv := v.getResolvedValue()
+		switch rv.Kind() {
+		case reflect.String:
+			s := rv.String()
+			if s == "" {
+				return nil
+			}
+			if needsEscape {
+				return writeEscapedHTML(writer, s)
+			}
+			_, err := writer.WriteString(s)
+			return err
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+			b := strconv.AppendInt(ctx.numBuf[:0], rv.Int(), 10)
+			_, err := writer.Write(b)
+			return err
+		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+			b := strconv.AppendUint(ctx.numBuf[:0], rv.Uint(), 10)
+			_, err := writer.Write(b)
+			return err
+		case reflect.Bool:
+			if rv.Bool() {
+				_, err := writer.WriteString("True")
+				return err
+			}
+			_, err := writer.WriteString("False")
+			return err
+		case reflect.Float32, reflect.Float64:
+			b := strconv.AppendFloat(ctx.numBuf[:0], rv.Float(), 'f', 6, 64)
+			_, err := writer.Write(b)
+			return err
+		default:
+			// Nil pointers and unsupported types fall through to v.String().
+		}
+	}
+
+	s := v.String()
+	if s == "" {
+		return nil
+	}
+	if needsEscape {
+		return writeEscapedHTML(writer, s)
+	}
+	_, err := writer.WriteString(s)
+	return err
+}
+
+func writeStringValue(ctx *ExecutionContext, writer TemplateWriter, s string, safe bool) error {
+	needsEscape := ctx.Autoescape && !safe
+	if needsEscape && ctx.template.set.customEscape != nil {
+		escaped, err := ctx.template.set.customEscape(AsValue(s), valueNil)
+		if err != nil {
+			return err
+		}
+		_, err = writer.WriteString(escaped.String())
+		return err
+	}
+	if s == "" {
+		return nil
+	}
+	if needsEscape {
+		return writeEscapedHTML(writer, s)
+	}
+	_, err := writer.WriteString(s)
+	return err
 }

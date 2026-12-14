@@ -63,8 +63,9 @@ func (cv *tagCycleValue) String() string {
 // context and advances it. Each template execution gets its own independent
 // cycle state via ctx.tagState.
 func (node *tagCycleNode) cycleIdx(ctx *ExecutionContext) int {
-	idx, _ := ctx.tagState[node].(int)
-	ctx.tagState[node] = idx + 1
+	sm := ctx.stateMap()
+	idx, _ := sm[node].(int)
+	sm[node] = idx + 1
 	return idx
 }
 
@@ -117,15 +118,10 @@ func (node *tagCycleNode) Execute(ctx *ExecutionContext, writer TemplateWriter) 
 // writeCycleValue writes val, HTML-escaping it under autoescape unless it is
 // marked safe (like Django's render_value_in_context).
 func writeCycleValue(ctx *ExecutionContext, writer TemplateWriter, val *Value) error {
-	if ctx.Autoescape && !val.isMarkedSafe() {
-		escaped, err := ctx.template.set.ApplyFilter("escape", val, nil)
-		if err != nil {
-			return err
-		}
-		val = escaped
+	if val == nil {
+		return nil
 	}
-	_, err := writer.WriteString(val.String())
-	return err
+	return writeValue(ctx, writer, *val)
 }
 
 // tagCycleParser parses the {% cycle %} tag. It accepts multiple values

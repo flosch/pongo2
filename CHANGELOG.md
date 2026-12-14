@@ -57,6 +57,13 @@ This release brings pongo2 significantly closer to Django template behavior.
 - Fix `cycle` and `ifchanged` tags to use per-execution state instead of shared AST node state (fixes race conditions).
 - Fix `FSLoader` resolving templates with OS-specific separators, which broke `embed.FS` and other `fs.FS` loaders on Windows (#373).
 
+### Performance
+
+- Pool execution contexts and render buffers, stream HTML-escaped strings and formatted numbers directly to `TemplateWriter`, and cache common `Value` singletons and small integers (`~2x` faster complex template execution with `-94%` allocations).
+- Evaluate AST expressions and variables by value, cache literal values and monomorphic struct field/method lookups, lazily allocate expression operator nodes, and invoke macro functions without reflection.
+- Add by-value and direct-to-writer fast paths for built-in filters (`safe`, `escape`/`e`, `striptags`, `yesno`, `pluralize`, `upper`, `lower`, `capfirst`, `addslashes`, `cut`, `date`/`time`, `default`, `default_if_none`, `length`, `length_is`, `divisibleby`, `first`, `last`, `join`) and a linear single-pass HTML tag stripper in `striptags` for quote-free inputs.
+- Pre-trim `{{-`/`-}}`/`{%-`/`-%}` whitespace tokens at parse time, cache block inheritance chains, and use `sync.RWMutex` with a single-loader key fast path in `FromCache`.
+
 ### Refactoring
 
 - Extract `normalizeNewlines` helper to reduce duplication across newline-normalizing filters.

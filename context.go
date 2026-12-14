@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"sync"
 )
 
 // A Context type provides constants, variables, instances or functions to a template.
@@ -34,23 +35,26 @@ func (c Context) checkForValidIdentifiers() error {
 	return nil
 }
 
+var validIdentChars = [256]bool{
+	'_': true,
+	'0': true, '1': true, '2': true, '3': true, '4': true,
+	'5': true, '6': true, '7': true, '8': true, '9': true,
+	'A': true, 'B': true, 'C': true, 'D': true, 'E': true, 'F': true, 'G': true, 'H': true, 'I': true, 'J': true, 'K': true, 'L': true, 'M': true,
+	'N': true, 'O': true, 'P': true, 'Q': true, 'R': true, 'S': true, 'T': true, 'U': true, 'V': true, 'W': true, 'X': true, 'Y': true, 'Z': true,
+	'a': true, 'b': true, 'c': true, 'd': true, 'e': true, 'f': true, 'g': true, 'h': true, 'i': true, 'j': true, 'k': true, 'l': true, 'm': true,
+	'n': true, 'o': true, 'p': true, 'q': true, 'r': true, 's': true, 't': true, 'u': true, 'v': true, 'w': true, 'x': true, 'y': true, 'z': true,
+}
+
 func isValidIdentifier(s string) bool {
 	if len(s) == 0 {
 		return false
 	}
-	for i := range s {
-		if !isValidIdentifierChar(s[i]) {
+	for i := 0; i < len(s); i++ {
+		if !validIdentChars[s[i]] {
 			return false
 		}
 	}
 	return true
-}
-
-func isValidIdentifierChar(c byte) bool {
-	return (c >= 'a' && c <= 'z') ||
-		(c >= 'A' && c <= 'Z') ||
-		(c >= '0' && c <= '9') ||
-		c == '_'
 }
 
 // Update updates this context with the key/value-pairs from another context.
@@ -72,9 +76,13 @@ type ExecutionContext struct {
 	// The template being executed (provides config, inheritance, and TemplateSet access).
 	template *Template
 
+	// root points to the top-level ExecutionContext of this render.
+	root *ExecutionContext
+
 	// Nesting depth of macro calls and includes, shared by all contexts of
 	// one render; errors if exceeding maxRenderDepth.
-	depth *int
+	depth    *int
+	depthVal int
 
 	// When true, {{ variable }} output is HTML-escaped. Toggle with {% autoescape %}.
 	// The |safe filter bypasses escaping.
@@ -98,19 +106,40 @@ type ExecutionContext struct {
 	// shared across all child contexts within a single execution, so tags
 	// maintain consistent state regardless of nesting depth.
 	tagState map[any]any
+
+	// Preallocated scratch storage for {% for %} loop metadata and number formatting.
+	forLoop tagForLoopInformation
+	numBuf  [32]byte
 }
 
 var pongo2MetaContext = Context{
 	"version": Version,
 }
 
+var rootExecCtxPool = sync.Pool{
+	New: func() any {
+		return &ExecutionContext{
+			Private: make(Context, 8),
+			Shared:  make(Context),
+		}
+	},
+}
+
+var childExecCtxPool = sync.Pool{
+	New: func() any {
+		return &ExecutionContext{
+			Private: make(Context, 8),
+		}
+	},
+}
+
 func newExecutionContext(tpl *Template, ctx Context) *ExecutionContext {
-	privateCtx := make(Context)
+	privateCtx := make(Context, 4)
 
 	// Make the pongo2-related funcs/vars available to the context
 	privateCtx["pongo2"] = pongo2MetaContext
 
-	return &ExecutionContext{
+	ec := &ExecutionContext{
 		template: tpl,
 
 		Public:     ctx,
@@ -118,8 +147,86 @@ func newExecutionContext(tpl *Template, ctx Context) *ExecutionContext {
 		Shared:     make(Context),
 		Autoescape: tpl.set.autoescape,
 		tagState:   make(map[any]any),
-		depth:      new(int),
 	}
+	ec.root = ec
+	ec.depth = &ec.depthVal
+	return ec
+}
+
+func acquireRootExecutionContext(tpl *Template, public Context, depth *int) *ExecutionContext {
+	ctx := rootExecCtxPool.Get().(*ExecutionContext)
+	ctx.template = tpl
+	ctx.root = ctx
+	ctx.Autoescape = tpl.set.autoescape
+	ctx.Public = public
+	ctx.Private["pongo2"] = pongo2MetaContext
+	if depth != nil {
+		ctx.depth = depth
+	} else {
+		ctx.depthVal = 0
+		ctx.depth = &ctx.depthVal
+	}
+	return ctx
+}
+
+func releaseRootExecutionContext(ctx *ExecutionContext) {
+	if len(ctx.Private) > 64 {
+		ctx.Private = make(Context, 8)
+	} else {
+		clear(ctx.Private)
+	}
+	if len(ctx.Shared) > 64 {
+		ctx.Shared = make(Context)
+	} else {
+		clear(ctx.Shared)
+	}
+	if ctx.tagState != nil {
+		if len(ctx.tagState) > 64 {
+			ctx.tagState = nil
+		} else {
+			clear(ctx.tagState)
+		}
+	}
+	ctx.template = nil
+	ctx.root = nil
+	ctx.Public = nil
+	ctx.depth = nil
+	ctx.depthVal = 0
+	ctx.forLoop = tagForLoopInformation{}
+	rootExecCtxPool.Put(ctx)
+}
+
+func acquireChildExecutionContext(parent *ExecutionContext) *ExecutionContext {
+	ctx := childExecCtxPool.Get().(*ExecutionContext)
+	ctx.template = parent.template
+	if parent.root != nil {
+		ctx.root = parent.root
+	} else {
+		ctx.root = parent
+	}
+	ctx.depth = parent.depth
+	ctx.Autoescape = parent.Autoescape
+	ctx.Public = parent.Public
+	ctx.Shared = parent.Shared
+	ctx.tagState = parent.tagState
+	maps.Copy(ctx.Private, parent.Private)
+	return ctx
+}
+
+func releaseChildExecutionContext(ctx *ExecutionContext) {
+	if len(ctx.Private) > 64 {
+		ctx.Private = make(Context, 8)
+	} else {
+		clear(ctx.Private)
+	}
+	ctx.template = nil
+	ctx.root = nil
+	ctx.Public = nil
+	ctx.Shared = nil // Never clear parent's Shared map.
+	ctx.tagState = nil
+	ctx.depth = nil
+	ctx.forLoop = tagForLoopInformation{}
+	childExecCtxPool.Put(ctx)
 }
 
 // NewChildExecutionContext creates a new execution context that inherits from
@@ -128,11 +235,15 @@ func newExecutionContext(tpl *Template, ctx Context) *ExecutionContext {
 // copies of the parent's private data). This is useful for custom tags that need
 // to create isolated scopes while maintaining access to the template's data.
 func NewChildExecutionContext(parent *ExecutionContext) *ExecutionContext {
+	root := parent.root
+	if root == nil {
+		root = parent
+	}
 	newctx := &ExecutionContext{
-		template: parent.template,
-
+		template:   parent.template,
+		root:       root,
 		Public:     parent.Public,
-		Private:    make(Context),
+		Private:    make(Context, len(parent.Private)+2),
 		Autoescape: parent.Autoescape,
 		tagState:   parent.tagState,
 		depth:      parent.depth,
@@ -143,6 +254,17 @@ func NewChildExecutionContext(parent *ExecutionContext) *ExecutionContext {
 	newctx.Private.Update(parent.Private)
 
 	return newctx
+}
+
+func (ctx *ExecutionContext) stateMap() map[any]any {
+	target := ctx.root
+	if target == nil {
+		target = ctx
+	}
+	if target.tagState == nil {
+		target.tagState = make(map[any]any, 4)
+	}
+	return target.tagState
 }
 
 // enterNested counts a macro call or include into the render's nesting depth

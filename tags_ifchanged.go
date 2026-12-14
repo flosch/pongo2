@@ -59,11 +59,12 @@ type tagIfchangedNode struct {
 // creating it on first access. Each template execution gets its own
 // independent state via ctx.tagState.
 func (node *tagIfchangedNode) getState(ctx *ExecutionContext) *ifchangedState {
-	if s, ok := ctx.tagState[node].(*ifchangedState); ok {
+	sm := ctx.stateMap()
+	if s, ok := sm[node].(*ifchangedState); ok {
 		return s
 	}
 	s := &ifchangedState{}
-	ctx.tagState[node] = s
+	sm[node] = s
 	return s
 }
 

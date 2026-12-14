@@ -685,6 +685,32 @@ func BenchmarkExecuteComplex(b *testing.B) {
 	}
 }
 
+func BenchmarkExecuteStringComplex(b *testing.B) {
+	set := pongo2.NewSet("bench", pongo2.MustNewLocalFileSystemLoader(""))
+	tpl, err := set.FromFile("template_tests/complex.tpl")
+	if err != nil {
+		b.Fatal(err)
+	}
+	for b.Loop() {
+		if _, err := tpl.Execute(tplContext); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkExecuteWriterComplex(b *testing.B) {
+	set := pongo2.NewSet("bench", pongo2.MustNewLocalFileSystemLoader(""))
+	tpl, err := set.FromFile("template_tests/complex.tpl")
+	if err != nil {
+		b.Fatal(err)
+	}
+	for b.Loop() {
+		if err := tpl.ExecuteWriter(tplContext, io.Discard); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func BenchmarkCompileAndExecuteComplex(b *testing.B) {
 	set := pongo2.NewSet("bench", pongo2.MustNewLocalFileSystemLoader(""))
 	buf, err := readTestFile("template_tests/complex.tpl")

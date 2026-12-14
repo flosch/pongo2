@@ -49,7 +49,8 @@ type tagWithNode struct {
 // wrapped content. The with-pairs are only visible within the block.
 func (node *tagWithNode) Execute(ctx *ExecutionContext, writer TemplateWriter) error {
 	// new context for block
-	withctx := NewChildExecutionContext(ctx)
+	withctx := acquireChildExecutionContext(ctx)
+	defer releaseChildExecutionContext(withctx)
 
 	// Put all custom with-pairs into the context
 	for key, value := range node.withPairs {

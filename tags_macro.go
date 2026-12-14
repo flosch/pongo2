@@ -1,8 +1,8 @@
 package pongo2
 
 import (
-	"bytes"
 	"fmt"
+	"strings"
 )
 
 // maxRenderDepth limits how deeply macro calls (local or imported) and
@@ -90,46 +90,42 @@ func (node *tagMacroNode) callNested(ctx *ExecutionContext, args ...*Value) (*Va
 // call executes the macro body with the provided arguments and returns the
 // rendered output as a safe value. It creates an isolated context for execution.
 func (node *tagMacroNode) call(ctx *ExecutionContext, args ...*Value) (*Value, error) {
-	argsCtx := make(Context)
-
-	for k, v := range node.args {
-		if v == nil {
-			// User did not provided a default value
-			argsCtx[k] = nil
-		} else {
-			// Evaluate the default value
-			valueExpr, err := v.Evaluate(ctx)
-			if err != nil {
-				ctx.Logf(err.Error())
-				return AsSafeValue(""), err
-			}
-
-			argsCtx[k] = valueExpr
-		}
-	}
-
 	if len(args) > len(node.argsOrder) {
 		// Too many arguments, we're ignoring them and just logging into debug mode.
 		err := ctx.Error(fmt.Sprintf("Macro '%s' called with too many arguments (%d instead of %d).",
 			node.name, len(args), len(node.argsOrder)), node.position)
 
-		return AsSafeValue(""), err
+		return valueSafeEmpty, err
 	}
 
 	// Make a context for the macro execution
-	macroCtx := NewChildExecutionContext(ctx)
+	macroCtx := acquireChildExecutionContext(ctx)
+	defer releaseChildExecutionContext(macroCtx)
 
-	// Register all arguments in the private context
-	macroCtx.Private.Update(argsCtx)
+	for k, v := range node.args {
+		if v == nil {
+			// User did not provide a default value
+			macroCtx.Private[k] = nil
+		} else {
+			// Evaluate the default value
+			valueExpr, err := v.Evaluate(ctx)
+			if err != nil {
+				ctx.Logf(err.Error())
+				return valueSafeEmpty, err
+			}
+
+			macroCtx.Private[k] = valueExpr
+		}
+	}
 
 	for idx, argValue := range args {
 		macroCtx.Private[node.argsOrder[idx]] = argValue
 	}
 
-	var b bytes.Buffer
+	var b strings.Builder
 	err := node.wrapper.Execute(macroCtx, &b)
 	if err != nil {
-		return AsSafeValue(""), updateErrorToken(err, ctx.template, node.position)
+		return valueSafeEmpty, updateErrorToken(err, ctx.template, node.position)
 	}
 
 	return AsSafeValue(b.String()), nil

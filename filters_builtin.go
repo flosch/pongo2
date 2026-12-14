@@ -122,6 +122,20 @@ func mustRegisterFilter(name string, fn FilterFunction) {
 	}
 }
 
+func mustRegisterValFilter(name string, fn valFilterFunction) {
+	if _, existing := builtinValFilters[name]; existing {
+		panic(fmt.Sprintf("val filter with name '%s' is already registered", name))
+	}
+	builtinValFilters[name] = fn
+}
+
+func mustRegisterStrFilter(name string, fn strFilterFunction) {
+	if _, existing := builtinStrFilters[name]; existing {
+		panic(fmt.Sprintf("str filter with name '%s' is already registered", name))
+	}
+	builtinStrFilters[name] = fn
+}
+
 // preserveSafety wraps fn so its result stays marked safe when its input was,
 // like a Django filter registered with is_safe=True.
 func preserveSafety(fn FilterFunction) FilterFunction {
@@ -166,6 +180,9 @@ func escapeUnlessSafe(in *Value) string {
 // Returns an error if stripping doesn't converge within maxIterations.
 func stripTagsIteratively(s string, patterns []*regexp.Regexp, maxIterations int, filterName string) (string, error) {
 	for i := range maxIterations {
+		if strings.IndexByte(s, '<') < 0 {
+			return strings.TrimSpace(s), nil
+		}
 		prev := s
 		for _, re := range patterns {
 			s = re.ReplaceAllString(s, "")
@@ -173,6 +190,65 @@ func stripTagsIteratively(s string, patterns []*regexp.Regexp, maxIterations int
 		if s == prev {
 			return strings.TrimSpace(s), nil
 		}
+		if i == maxIterations-1 {
+			return "", &Error{
+				Sender:    filterName,
+				OrigError: fmt.Errorf("tag stripping did not converge after max iterations (%d); input may be maliciously crafted", maxIterations),
+			}
+		}
+	}
+	return strings.TrimSpace(s), nil
+}
+
+func isTagStartByte(c byte) bool {
+	return (c >= 'a' && c <= 'z') ||
+		(c >= 'A' && c <= 'Z') ||
+		c == '!' || c == '/' || c == '?' || c == '['
+}
+
+// stripSimpleTagsOnce strips <[a-zA-Z!/?\[][^>]*> in a single linear pass
+// for quote-free strings where quoted '>' attributes cannot appear.
+func stripSimpleTagsOnce(s string) string {
+	var b strings.Builder
+	last := 0
+	i := 0
+	for i < len(s) {
+		rel := strings.IndexByte(s[i:], '<')
+		if rel < 0 {
+			break
+		}
+		start := i + rel
+		if start+1 < len(s) && isTagStartByte(s[start+1]) {
+			endRel := strings.IndexByte(s[start+2:], '>')
+			if endRel >= 0 {
+				if last == 0 {
+					b.Grow(len(s))
+				}
+				b.WriteString(s[last:start])
+				last = start + 2 + endRel + 1
+				i = last
+				continue
+			}
+		}
+		i = start + 1
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+func stripAllTagsSimpleIteratively(s string, maxIterations int, filterName string) (string, error) {
+	for i := range maxIterations {
+		if strings.IndexByte(s, '<') < 0 {
+			return strings.TrimSpace(s), nil
+		}
+		next := stripSimpleTagsOnce(s)
+		if next == s {
+			return strings.TrimSpace(s), nil
+		}
+		s = next
 		if i == maxIterations-1 {
 			return "", &Error{
 				Sender:    filterName,
@@ -258,6 +334,28 @@ func init() {
 
 	mustRegisterFilter("float", filterFloat)     // pongo-specific
 	mustRegisterFilter("integer", filterInteger) // pongo-specific
+
+	mustRegisterStrFilter("striptags", filterStriptagsStr)
+	mustRegisterStrFilter("yesno", filterYesnoStr)
+	mustRegisterStrFilter("pluralize", filterPluralizeStr)
+	mustRegisterStrFilter("upper", filterUpperStr)
+	mustRegisterStrFilter("lower", filterLowerStr)
+	mustRegisterStrFilter("capfirst", filterCapfirstStr)
+	mustRegisterStrFilter("addslashes", filterAddslashesStr)
+	mustRegisterStrFilter("cut", filterCutStr)
+	mustRegisterStrFilter("date", filterDateStr)
+	mustRegisterStrFilter("time", filterDateStr)
+
+	mustRegisterValFilter("safe", filterSafeVal)
+	mustRegisterValFilter("default", filterDefaultVal)
+	mustRegisterValFilter("default_if_none", filterDefaultIfNoneVal)
+	mustRegisterValFilter("length", filterLengthVal)
+	mustRegisterValFilter("length_is", filterLengthisVal)
+	mustRegisterValFilter("divisibleby", filterDivisiblebyVal)
+	mustRegisterValFilter("first", filterFirstVal)
+	mustRegisterValFilter("last", filterLastVal)
+	mustRegisterValFilter("join", filterJoinVal)
+	mustRegisterValFilter("yesno", filterYesnoVal)
 }
 
 const ellipsis = "…"
@@ -622,6 +720,20 @@ func filterSafe(in *Value, param *Value) (*Value, error) {
 	return in, nil
 }
 
+func filterSafeVal(in Value, _ Value) (Value, error) {
+	if in.IsString() {
+		in.safe = true
+		return in, nil
+	}
+	if !in.IsNil() {
+		ut := in.unpackedValue()
+		if ut.IsValid() && ut.CanInterface() && ut.Type().NumMethod() > 0 && ut.Type().Implements(typeOfStringer) {
+			return *AsSafeValue(in.String()), nil
+		}
+	}
+	return in, nil
+}
+
 // filterEscapejs escapes characters for safe use in JavaScript string literals.
 // It converts special characters to their Unicode escape sequences (\uXXXX format).
 //
@@ -761,6 +873,10 @@ func filterAddslashes(in *Value, param *Value) (*Value, error) {
 	return AsValue(addslashesReplacer.Replace(in.String())), nil
 }
 
+func filterAddslashesStr(in Value, _ Value) (string, bool, error) {
+	return addslashesReplacer.Replace(in.String()), in.isMarkedSafe(), nil
+}
+
 // filterCut removes all occurrences of the argument from the string. Like
 // Django, a safe input stays safe unless ";" is cut (which can break entities).
 //
@@ -773,13 +889,23 @@ func filterAddslashes(in *Value, param *Value) (*Value, error) {
 //	{{ "String with spaces"|cut:" " }}
 //
 // Output: "Stringwithspaces"
-func filterCut(in *Value, param *Value) (*Value, error) {
+func filterCutCore(in Value, param Value) (string, bool) {
 	arg := param.String()
 	out := strings.ReplaceAll(in.String(), arg, "")
-	if arg != ";" && in.isMarkedSafe() {
+	return out, arg != ";" && in.isMarkedSafe()
+}
+
+func filterCut(in *Value, param *Value) (*Value, error) {
+	out, safe := filterCutCore(*in, *param)
+	if safe {
 		return AsSafeValue(out), nil
 	}
 	return AsValue(out), nil
+}
+
+func filterCutStr(in Value, param Value) (string, bool, error) {
+	out, safe := filterCutCore(in, param)
+	return out, safe, nil
 }
 
 // filterLength returns the length of the value. Works with strings (character count),
@@ -797,7 +923,11 @@ func filterCut(in *Value, param *Value) (*Value, error) {
 //
 // Output: 3
 func filterLength(in *Value, param *Value) (*Value, error) {
-	return AsValue(in.Len()), nil
+	return asIntValue(in.Len()), nil
+}
+
+func filterLengthVal(in Value, _ Value) (Value, error) {
+	return *asIntValue(in.Len()), nil
 }
 
 // filterLengthis returns true if the value's length equals the argument.
@@ -811,7 +941,11 @@ func filterLength(in *Value, param *Value) (*Value, error) {
 //
 // Output: True
 func filterLengthis(in *Value, param *Value) (*Value, error) {
-	return AsValue(in.Len() == param.Integer()), nil
+	return asBoolValue(in.Len() == param.Integer()), nil
+}
+
+func filterLengthisVal(in Value, param Value) (Value, error) {
+	return *asBoolValue(in.Len() == param.Integer()), nil
 }
 
 // filterDefault returns the argument if the value is falsy (empty string, 0,
@@ -828,6 +962,13 @@ func filterLengthis(in *Value, param *Value) (*Value, error) {
 //
 // Output: 42
 func filterDefault(in *Value, param *Value) (*Value, error) {
+	if !in.IsTrue() {
+		return param, nil
+	}
+	return in, nil
+}
+
+func filterDefaultVal(in Value, param Value) (Value, error) {
 	if !in.IsTrue() {
 		return param, nil
 	}
@@ -852,6 +993,13 @@ func filterDefaultIfNone(in *Value, param *Value) (*Value, error) {
 	return in, nil
 }
 
+func filterDefaultIfNoneVal(in Value, param Value) (Value, error) {
+	if in.IsNil() {
+		return param, nil
+	}
+	return in, nil
+}
+
 // filterDivisibleby returns true if the value is divisible by the argument.
 // Returns false if the argument is 0 (to avoid division by zero).
 //
@@ -863,10 +1011,19 @@ func filterDefaultIfNone(in *Value, param *Value) (*Value, error) {
 //
 //	{% if forloop.Counter|divisibleby:2 %}even{% else %}odd{% endif %}
 func filterDivisibleby(in *Value, param *Value) (*Value, error) {
-	if param.Integer() == 0 {
-		return AsValue(false), nil
+	d := param.Integer()
+	if d == 0 {
+		return valueFalse, nil
 	}
-	return AsValue(in.Integer()%param.Integer() == 0), nil
+	return asBoolValue(in.Integer()%d == 0), nil
+}
+
+func filterDivisiblebyVal(in Value, param Value) (Value, error) {
+	d := param.Integer()
+	if d == 0 {
+		return *valueFalse, nil
+	}
+	return *asBoolValue(in.Integer()%d == 0), nil
 }
 
 // filterFirst returns the first element of a slice/array or the first character
@@ -887,7 +1044,14 @@ func filterFirst(in *Value, param *Value) (*Value, error) {
 	if in.CanSlice() && in.Len() > 0 {
 		return in.Index(0), nil
 	}
-	return AsValue(""), nil
+	return valueEmpty, nil
+}
+
+func filterFirstVal(in Value, _ Value) (Value, error) {
+	if in.CanSlice() && in.Len() > 0 {
+		return *in.Index(0), nil
+	}
+	return *valueEmpty, nil
 }
 
 const maxFloatFormatDecimals = 1000
@@ -1047,32 +1211,64 @@ func filterIriencode(in *Value, param *Value) (*Value, error) {
 //	{{ "abc"|join:"-" }}
 //
 // Output: "a-b-c"
-func filterJoin(in *Value, param *Value) (*Value, error) {
+func filterJoinCore(in Value, param Value) (string, bool) {
 	if !in.CanSlice() {
-		return in, nil
+		return "", false
 	}
 	sep := param.String()
 	if sep == "" {
 		// An empty string separator returns the input string.
-		return AsValue(in.String()), nil
+		return in.String(), true
 	}
 
-	sl := make([]string, 0, in.Len())
-
-	// This is an optimization for very long strings. Index() splits `in` into runes with each
-	// function invocation which hurts performance. Hence we're doing it just once (with ranging
-	// over the string) and speeding things up.
+	var b strings.Builder
 	if in.IsString() {
-		for _, i := range in.String() {
-			sl = append(sl, string(i))
+		s := in.String()
+		b.Grow(len(s) + len(s)*len(sep))
+		first := true
+		for _, r := range s {
+			if !first {
+				b.WriteString(sep)
+			}
+			first = false
+			b.WriteRune(r)
 		}
-	} else {
-		for i := 0; i < in.Len(); i++ {
-			sl = append(sl, in.Index(i).String())
-		}
+		return b.String(), true
 	}
 
-	return AsValue(strings.Join(sl, sep)), nil
+	rv := in.getResolvedValue()
+	n := rv.Len()
+	for i := range n {
+		if i > 0 {
+			b.WriteString(sep)
+		}
+		item := rv.Index(i)
+		if item.Kind() == reflect.Interface {
+			item = item.Elem()
+		}
+		itemVal := Value{val: item}
+		b.WriteString(itemVal.String())
+	}
+	return b.String(), true
+}
+
+func filterJoin(in *Value, param *Value) (*Value, error) {
+	s, ok := filterJoinCore(*in, *param)
+	if !ok {
+		return in, nil
+	}
+	return AsValue(s), nil
+}
+
+func filterJoinVal(in Value, param Value) (Value, error) {
+	s, ok := filterJoinCore(in, param)
+	if !ok {
+		return in, nil
+	}
+	if s == "" {
+		return *valueEmpty, nil
+	}
+	return Value{val: reflect.ValueOf(s)}, nil
 }
 
 // filterLast returns the last element of a slice/array or the last character
@@ -1093,7 +1289,20 @@ func filterLast(in *Value, param *Value) (*Value, error) {
 	if in.CanSlice() && in.Len() > 0 {
 		return in.Index(in.Len() - 1), nil
 	}
-	return AsValue(""), nil
+	return valueEmpty, nil
+}
+
+func filterLastVal(in Value, _ Value) (Value, error) {
+	var out Value
+	if in.CanSlice() && in.Len() > 0 {
+		out = *in.Index(in.Len() - 1)
+	} else {
+		out = *valueEmpty
+	}
+	if !out.safe && in.isMarkedSafe() {
+		out.safe = true
+	}
+	return out, nil
 }
 
 // filterUpper converts a string to uppercase.
@@ -1107,6 +1316,10 @@ func filterUpper(in *Value, param *Value) (*Value, error) {
 	return AsValue(strings.ToUpper(in.String())), nil
 }
 
+func filterUpperStr(in Value, _ Value) (string, bool, error) {
+	return strings.ToUpper(in.String()), false, nil
+}
+
 // filterLower converts a string to lowercase.
 //
 // Usage:
@@ -1116,6 +1329,10 @@ func filterUpper(in *Value, param *Value) (*Value, error) {
 // Output: "hello world"
 func filterLower(in *Value, param *Value) (*Value, error) {
 	return AsValue(strings.ToLower(in.String())), nil
+}
+
+func filterLowerStr(in Value, _ Value) (string, bool, error) {
+	return strings.ToLower(in.String()), in.isMarkedSafe(), nil
 }
 
 // filterMakelist converts a string into a list of individual characters.
@@ -1151,13 +1368,21 @@ func filterMakelist(in *Value, param *Value) (*Value, error) {
 //	{{ "hELLO"|capfirst }}
 //
 // Output: "HELLO"
-func filterCapfirst(in *Value, param *Value) (*Value, error) {
+func filterCapfirstCore(in Value) string {
 	if in.Len() <= 0 {
-		return AsValue(""), nil
+		return ""
 	}
 	t := in.String()
 	r, size := utf8.DecodeRuneInString(t)
-	return AsValue(strings.ToUpper(string(r)) + t[size:]), nil
+	return strings.ToUpper(string(r)) + t[size:]
+}
+
+func filterCapfirst(in *Value, param *Value) (*Value, error) {
+	return AsValue(filterCapfirstCore(*in)), nil
+}
+
+func filterCapfirstStr(in Value, _ Value) (string, bool, error) {
+	return filterCapfirstCore(in), in.isMarkedSafe(), nil
 }
 
 const maxCharPadding = 10000
@@ -1219,15 +1444,31 @@ func filterCenter(in *Value, param *Value) (*Value, error) {
 //	{{ myTime|time:"15:04:05" }}
 //
 // Output: "14:30:00" (example)
-func filterDate(in *Value, param *Value) (*Value, error) {
+func filterDateCore(in Value, param Value) (string, error) {
 	t, isTime := in.Interface().(time.Time)
 	if !isTime {
-		return nil, &Error{
+		return "", &Error{
 			Sender:    "filter:date",
 			OrigError: errors.New("filter input argument must be of type 'time.Time'"),
 		}
 	}
-	return AsValue(t.Format(param.String())), nil
+	return t.Format(param.String()), nil
+}
+
+func filterDate(in *Value, param *Value) (*Value, error) {
+	s, err := filterDateCore(*in, *param)
+	if err != nil {
+		return nil, err
+	}
+	return AsValue(s), nil
+}
+
+func filterDateStr(in Value, param Value) (string, bool, error) {
+	s, err := filterDateCore(in, param)
+	if err != nil {
+		return "", false, err
+	}
+	return s, false, nil
 }
 
 // filterFloat converts a value to a floating-point number.
@@ -1595,6 +1836,7 @@ func stringformatArg(in *Value) any {
 // - > : closing angle bracket
 var reDoubleNewline = regexp.MustCompile(`\n{2,}`)
 var reStriptags = regexp.MustCompile(`<[a-zA-Z!/?\[](?:"[^"]*"|'[^']*'|[^>])*>`)
+var striptagsPatterns = []*regexp.Regexp{reStriptags}
 
 // filterStriptags strips all HTML/XML tags from the value, returning plain text.
 // Null bytes are removed from the input, and the result is trimmed of leading/trailing whitespace.
@@ -1612,18 +1854,43 @@ var reStriptags = regexp.MustCompile(`<[a-zA-Z!/?\[](?:"[^"]*"|'[^']*'|[^>])*>`)
 //	{{ "<a href='#'>Link</a>"|striptags }}
 //
 // Output: "Link"
-func filterStriptags(in *Value, param *Value) (*Value, error) {
-	s := in.String()
-
+func filterStriptagsCore(s string) (string, bool, error) {
 	// Remove null bytes which could be used to bypass filters
-	s = strings.ReplaceAll(s, "\x00", "")
+	hasNull := strings.IndexByte(s, 0) >= 0
+	if hasNull {
+		s = strings.ReplaceAll(s, "\x00", "")
+	}
 
-	result, err := stripTagsIteratively(s, []*regexp.Regexp{reStriptags}, 50, "filter:striptags")
+	if strings.IndexByte(s, '<') < 0 {
+		trimmed := strings.TrimSpace(s)
+		return trimmed, !hasNull && trimmed == s, nil
+	}
+
+	if !strings.ContainsAny(s, "\"'") {
+		result, err := stripAllTagsSimpleIteratively(s, 50, "filter:striptags")
+		return result, false, err
+	}
+	result, err := stripTagsIteratively(s, striptagsPatterns, 50, "filter:striptags")
+	return result, false, err
+}
+
+func filterStriptags(in *Value, param *Value) (*Value, error) {
+	result, unchanged, err := filterStriptagsCore(in.String())
 	if err != nil {
 		return nil, err
 	}
-
+	if unchanged && in.IsString() {
+		return in, nil
+	}
 	return AsValue(result), nil
+}
+
+func filterStriptagsStr(in Value, _ Value) (string, bool, error) {
+	result, _, err := filterStriptagsCore(in.String())
+	if err != nil {
+		return "", false, err
+	}
+	return result, in.isMarkedSafe(), nil
 }
 
 // https://en.wikipedia.org/wiki/Phoneword
@@ -1675,46 +1942,66 @@ func filterPhone2numeric(in *Value, param *Value) (*Value, error) {
 //
 // With count=1: "1 walrus."
 // With count=5: "5 walruses."
-func filterPluralize(in *Value, param *Value) (*Value, error) {
-	if in.IsNumber() {
-		// Use Float() comparison instead of Integer() to avoid truncating
-		// floats like 1.5 to 1, which would incorrectly treat them as singular.
-		isPlural := in.Float() != 1
-
-		// Works only on numbers
-		if param.Len() > 0 {
-			endings := strings.Split(param.String(), ",")
-			if len(endings) > 2 {
-				return nil, &Error{
-					Sender:    "filter:pluralize",
-					OrigError: errors.New("you cannot pass more than 2 arguments to filter 'pluralize'"),
-				}
-			}
-			if len(endings) == 1 {
-				// 1 argument
-				if isPlural {
-					return AsValue(endings[0]), nil
-				}
-			} else {
-				if isPlural {
-					// 2 arguments
-					return AsValue(endings[1]), nil
-				}
-				return AsValue(endings[0]), nil
-			}
-		} else {
-			if isPlural {
-				// return default 's'
-				return AsValue("s"), nil
-			}
+func filterPluralizeCore(in Value, param Value) (string, error) {
+	if !in.IsNumber() {
+		return "", &Error{
+			Sender:    "filter:pluralize",
+			OrigError: errors.New("filter 'pluralize' does only work on numbers"),
 		}
+	}
 
-		return AsValue(""), nil
+	// Use Float() comparison instead of Integer() to avoid truncating
+	// floats like 1.5 to 1, which would incorrectly treat them as singular.
+	isPlural := in.Float() != 1
+
+	paramStr := param.String()
+	if paramStr == "" {
+		if isPlural {
+			return "s", nil
+		}
+		return "", nil
 	}
-	return nil, &Error{
-		Sender:    "filter:pluralize",
-		OrigError: errors.New("filter 'pluralize' does only work on numbers"),
+
+	first, second, hasComma := strings.Cut(paramStr, ",")
+	if !hasComma {
+		if isPlural {
+			return first, nil
+		}
+		return "", nil
 	}
+	if strings.IndexByte(second, ',') >= 0 {
+		return "", &Error{
+			Sender:    "filter:pluralize",
+			OrigError: errors.New("you cannot pass more than 2 arguments to filter 'pluralize'"),
+		}
+	}
+	if isPlural {
+		return second, nil
+	}
+	return first, nil
+}
+
+func filterPluralize(in *Value, param *Value) (*Value, error) {
+	s, err := filterPluralizeCore(*in, *param)
+	if err != nil {
+		return nil, err
+	}
+	switch s {
+	case "":
+		return valueEmpty, nil
+	case "s":
+		return valueStrS, nil
+	default:
+		return AsValue(s), nil
+	}
+}
+
+func filterPluralizeStr(in Value, param Value) (string, bool, error) {
+	s, err := filterPluralizeCore(in, param)
+	if err != nil {
+		return "", false, err
+	}
+	return s, false, nil
 }
 
 // filterRandom returns a random element from the given list or string.
@@ -2068,51 +2355,97 @@ func filterWordwrap(in *Value, param *Value) (*Value, error) {
 //	{{ false|yesno:"on,off" }}
 //
 // Output: "off"
-func filterYesno(in *Value, param *Value) (*Value, error) {
-	choices := map[int]string{
-		0: "yes",
-		1: "no",
-		2: "maybe",
-	}
+var (
+	valueYes   = AsValue("yes")
+	valueNo    = AsValue("no")
+	valueMaybe = AsValue("maybe")
+)
+
+func filterYesnoCore(in Value, param Value) (string, error) {
 	paramString := param.String()
-	customChoices := strings.Split(paramString, ",")
-	if len(paramString) > 0 {
-		if len(customChoices) > 3 {
-			return nil, &Error{
+	if paramString == "" {
+		if in.IsNil() {
+			return "maybe", nil
+		}
+		if in.IsTrue() {
+			return "yes", nil
+		}
+		return "no", nil
+	}
+
+	yesVal, rest, ok := strings.Cut(paramString, ",")
+	if !ok {
+		return "", &Error{
+			Sender:    "filter:yesno",
+			OrigError: fmt.Errorf("you must either pass no or at least 2 arguments to the 'yesno'-filter (got: '%s')", paramString),
+		}
+	}
+	noVal, maybeVal, hasThird := strings.Cut(rest, ",")
+	if hasThird {
+		if strings.IndexByte(maybeVal, ',') >= 0 {
+			return "", &Error{
 				Sender:    "filter:yesno",
 				OrigError: fmt.Errorf("you cannot pass more than 3 options to the 'yesno'-filter (got: '%s')", paramString),
 			}
 		}
-		if len(customChoices) < 2 {
-			return nil, &Error{
-				Sender:    "filter:yesno",
-				OrigError: fmt.Errorf("you must either pass no or at least 2 arguments to the 'yesno'-filter (got: '%s')", paramString),
-			}
-		}
-
-		// Map to the options now
-		choices[0] = customChoices[0]
-		choices[1] = customChoices[1]
-		if len(customChoices) == 3 {
-			choices[2] = customChoices[2]
-		} else {
-			// Django: with only 2 args, nil maps to the "no" value (same as false)
-			choices[2] = customChoices[1]
-		}
+	} else {
+		// Django: with only 2 args, nil maps to the "no" value (same as false)
+		maybeVal = noVal
 	}
 
-	// maybe
 	if in.IsNil() {
-		return AsValue(choices[2]), nil
+		return maybeVal, nil
 	}
-
-	// yes
 	if in.IsTrue() {
-		return AsValue(choices[0]), nil
+		return yesVal, nil
 	}
+	return noVal, nil
+}
 
-	// no
-	return AsValue(choices[1]), nil
+func filterYesno(in *Value, param *Value) (*Value, error) {
+	s, err := filterYesnoCore(*in, *param)
+	if err != nil {
+		return nil, err
+	}
+	if param.String() == "" {
+		switch s {
+		case "yes":
+			return valueYes, nil
+		case "no":
+			return valueNo, nil
+		case "maybe":
+			return valueMaybe, nil
+		}
+	}
+	return AsValue(s), nil
+}
+
+func filterYesnoStr(in Value, param Value) (string, bool, error) {
+	s, err := filterYesnoCore(in, param)
+	if err != nil {
+		return "", false, err
+	}
+	return s, false, nil
+}
+
+func filterYesnoVal(in Value, param Value) (Value, error) {
+	if param.String() == "" {
+		if in.IsNil() {
+			return *valueMaybe, nil
+		}
+		if in.IsTrue() {
+			return *valueYes, nil
+		}
+		return *valueNo, nil
+	}
+	s, err := filterYesnoCore(in, param)
+	if err != nil {
+		return Value{}, err
+	}
+	if s == "" {
+		return *valueEmpty, nil
+	}
+	return Value{val: reflect.ValueOf(s)}, nil
 }
 
 // timeFilterHelper extracts the common logic for timesince/timeuntil filters.

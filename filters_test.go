@@ -14,7 +14,13 @@ func TestReplaceFilter(t *testing.T) {
 
 	t.Run("existing filter", func(t *testing.T) {
 		originalFn := DefaultSet.filters["upper"]
-		defer func() { DefaultSet.filters["upper"] = originalFn }()
+		wasReplaced := DefaultSet.replacedFilters["upper"]
+		defer func() {
+			DefaultSet.filters["upper"] = originalFn
+			if !wasReplaced {
+				delete(DefaultSet.replacedFilters, "upper")
+			}
+		}()
 
 		newFn := func(in *Value, param *Value) (*Value, error) {
 			return AsValue("REPLACED"), nil

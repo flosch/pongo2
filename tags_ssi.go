@@ -37,7 +37,7 @@ type tagSSINode struct {
 func (node *tagSSINode) Execute(ctx *ExecutionContext, writer TemplateWriter) error {
 	if node.template != nil {
 		// Execute the template within the current context
-		includeCtx := make(Context)
+		includeCtx := make(Context, len(ctx.Public)+len(ctx.Private))
 		includeCtx.Update(ctx.Public)
 		includeCtx.Update(ctx.Private)
 

@@ -48,9 +48,11 @@ type TemplateSet struct {
 	Options *Options
 
 	// Per-set tag and filter registries (lazily initialized via initOnce)
-	tags     map[string]*tag
-	filters  map[string]FilterFunction
-	initOnce sync.Once
+	tags            map[string]*tag
+	filters         map[string]FilterFunction
+	customEscape    FilterFunction
+	replacedFilters map[string]bool
+	initOnce        sync.Once
 
 	// Sandbox features
 	// - Disallow access to specific tags and/or filters (using BanTag() and BanFilter())
@@ -64,7 +66,7 @@ type TemplateSet struct {
 
 	// Template cache (for FromCache()), keyed by cacheKey()
 	templateCache      map[string]*Template
-	templateCacheMutex sync.Mutex
+	templateCacheMutex sync.RWMutex
 }
 
 // NewSet can be used to create sets with different kind of templates
@@ -184,7 +186,18 @@ func (set *TemplateSet) ReplaceFilter(name string, fn FilterFunction) error {
 		return fmt.Errorf("filter with name '%s' does not exist (therefore cannot be overridden)", name)
 	}
 	set.filters[name] = fn
+	if set.replacedFilters == nil {
+		set.replacedFilters = make(map[string]bool)
+	}
+	set.replacedFilters[name] = true
+	if name == "escape" {
+		set.customEscape = fn
+	}
 	return nil
+}
+
+func (set *TemplateSet) isFilterReplaced(name string) bool {
+	return set.replacedFilters != nil && set.replacedFilters[name]
 }
 
 // RegisterTag registers a new tag for this template set.
@@ -250,7 +263,7 @@ func (set *TemplateSet) ApplyFilter(name string, value *Value, param *Value) (*V
 
 	// Make sure param is a *Value
 	if param == nil {
-		param = AsValue(nil)
+		param = valueNil
 	}
 
 	return fn(value, param)
@@ -289,6 +302,9 @@ func (set *TemplateSet) resolveTemplate(tpl *Template, path string) (name string
 // cacheKey returns the template cache key of filename: the paths all loaders
 // resolve it to, so names share a key exactly if they load the same template.
 func (set *TemplateSet) cacheKey(filename string) string {
+	if len(set.loaders) == 1 {
+		return set.resolveFilenameForLoader(set.loaders[0], nil, filename)
+	}
 	paths := make([]string, len(set.loaders))
 	for i, loader := range set.loaders {
 		paths[i] = set.resolveFilenameForLoader(loader, nil, filename)
@@ -325,22 +341,25 @@ func (set *TemplateSet) FromCache(filename string) (*Template, error) {
 	// Cache the template
 	key := set.cacheKey(filename)
 
-	set.templateCacheMutex.Lock()
-	defer set.templateCacheMutex.Unlock()
-
+	set.templateCacheMutex.RLock()
 	tpl, has := set.templateCache[key]
-
-	// Cache miss
-	if !has {
-		tpl, err := set.FromFile(filename)
-		if err != nil {
-			return nil, err
-		}
-		set.templateCache[key] = tpl
+	set.templateCacheMutex.RUnlock()
+	if has {
 		return tpl, nil
 	}
 
-	// Cache hit
+	set.templateCacheMutex.Lock()
+	defer set.templateCacheMutex.Unlock()
+
+	if tpl, has = set.templateCache[key]; has {
+		return tpl, nil
+	}
+
+	tpl, err := set.FromFile(filename)
+	if err != nil {
+		return nil, err
+	}
+	set.templateCache[key] = tpl
 	return tpl, nil
 }
 

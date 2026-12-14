@@ -3,6 +3,45 @@ package pongo2
 import (
 	"fmt"
 	"math"
+	"reflect"
+)
+
+type logicOp uint8
+
+const (
+	opLogicNone logicOp = iota
+	opLogicAnd
+	opLogicOr
+)
+
+type relOp uint8
+
+const (
+	opRelNone relOp = iota
+	opRelEq
+	opRelNe
+	opRelLe
+	opRelGe
+	opRelLt
+	opRelGt
+	opRelIn
+)
+
+type addOp uint8
+
+const (
+	opAddNone addOp = iota
+	opAddPlus
+	opAddMinus
+)
+
+type mulOp uint8
+
+const (
+	opMulNone mulOp = iota
+	opMulStar
+	opMulDiv
+	opMulMod
 )
 
 type Expression struct {
@@ -10,6 +49,7 @@ type Expression struct {
 	expr1   IEvaluator
 	expr2   IEvaluator
 	opToken *Token
+	op      logicOp
 }
 
 type relationalExpression struct {
@@ -17,6 +57,7 @@ type relationalExpression struct {
 	expr1   IEvaluator
 	expr2   IEvaluator
 	opToken *Token
+	op      relOp
 }
 
 type notExpression struct {
@@ -28,6 +69,7 @@ type simpleExpression struct {
 	term1        IEvaluator
 	term2        IEvaluator
 	opToken      *Token
+	op           addOp
 }
 
 type term struct {
@@ -35,6 +77,7 @@ type term struct {
 	factor1 IEvaluator
 	factor2 IEvaluator
 	opToken *Token
+	op      mulOp
 }
 
 type power struct {
@@ -121,160 +164,176 @@ func (expr *power) Execute(ctx *ExecutionContext, writer TemplateWriter) error {
 }
 
 func (expr *Expression) Evaluate(ctx *ExecutionContext) (*Value, error) {
-	v1, err := expr.expr1.Evaluate(ctx)
+	v, err := expr.evaluateVal(ctx)
 	if err != nil {
 		return nil, err
 	}
+	return &v, nil
+}
+
+func (expr *Expression) evaluateVal(ctx *ExecutionContext) (Value, error) {
+	v1, err := evalValue(expr.expr1, ctx)
+	if err != nil {
+		return Value{}, err
+	}
 	if expr.expr2 != nil {
-		switch expr.opToken.Val {
-		case "and", "&&":
+		switch expr.op {
+		case opLogicAnd:
 			if !v1.IsTrue() {
 				return v1, nil
-			} else {
-				v2, err := expr.expr2.Evaluate(ctx)
-				if err != nil {
-					return nil, err
-				}
-				return v2, nil
 			}
-		case "or", "||":
+			return evalValue(expr.expr2, ctx)
+		case opLogicOr:
 			if v1.IsTrue() {
 				return v1, nil
-			} else {
-				v2, err := expr.expr2.Evaluate(ctx)
-				if err != nil {
-					return nil, err
-				}
-				return v2, nil
 			}
+			return evalValue(expr.expr2, ctx)
 		default:
-			return nil, ctx.Error(fmt.Sprintf("unimplemented: %s", expr.opToken.Val), expr.opToken)
+			return Value{}, ctx.Error(fmt.Sprintf("unimplemented: %s", expr.opToken.Val), expr.opToken)
 		}
-	} else {
-		return v1, nil
 	}
+	return v1, nil
 }
 
 func (expr *relationalExpression) Evaluate(ctx *ExecutionContext) (*Value, error) {
-	v1, err := expr.expr1.Evaluate(ctx)
+	v, err := expr.evaluateVal(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if expr.expr2 != nil {
-		v2, err := expr.expr2.Evaluate(ctx)
-		if err != nil {
-			return nil, err
-		}
-		switch expr.opToken.Val {
-		case "<=":
-			if v1.IsFloat() || v2.IsFloat() {
-				return AsValue(v1.Float() <= v2.Float()), nil
-			}
-			if v1.IsTime() && v2.IsTime() {
-				tm1, tm2 := v1.Time(), v2.Time()
-				return AsValue(tm1.Before(tm2) || tm1.Equal(tm2)), nil
-			}
-			return AsValue(v1.Integer() <= v2.Integer()), nil
-		case ">=":
-			if v1.IsFloat() || v2.IsFloat() {
-				return AsValue(v1.Float() >= v2.Float()), nil
-			}
-			if v1.IsTime() && v2.IsTime() {
-				tm1, tm2 := v1.Time(), v2.Time()
-				return AsValue(tm1.After(tm2) || tm1.Equal(tm2)), nil
-			}
-			return AsValue(v1.Integer() >= v2.Integer()), nil
-		case "==":
-			return AsValue(v1.EqualValueTo(v2)), nil
-		case ">":
-			if v1.IsFloat() || v2.IsFloat() {
-				return AsValue(v1.Float() > v2.Float()), nil
-			}
-			if v1.IsTime() && v2.IsTime() {
-				return AsValue(v1.Time().After(v2.Time())), nil
-			}
-			return AsValue(v1.Integer() > v2.Integer()), nil
-		case "<":
-			if v1.IsFloat() || v2.IsFloat() {
-				return AsValue(v1.Float() < v2.Float()), nil
-			}
-			if v1.IsTime() && v2.IsTime() {
-				return AsValue(v1.Time().Before(v2.Time())), nil
-			}
-			return AsValue(v1.Integer() < v2.Integer()), nil
-		case "!=", "<>":
-			return AsValue(!v1.EqualValueTo(v2)), nil
-		case "in":
-			return AsValue(v2.Contains(v1)), nil
-		default:
-			return nil, ctx.Error(fmt.Sprintf("unimplemented: %s", expr.opToken.Val), expr.opToken)
-		}
-	} else {
-		return v1, nil
+	return &v, nil
+}
+
+func (expr *relationalExpression) evaluateVal(ctx *ExecutionContext) (Value, error) {
+	v1, err := evalValue(expr.expr1, ctx)
+	if err != nil {
+		return Value{}, err
 	}
+	if expr.expr2 != nil {
+		v2, err := evalValue(expr.expr2, ctx)
+		if err != nil {
+			return Value{}, err
+		}
+		switch expr.op {
+		case opRelLe:
+			if v1.IsFloat() || v2.IsFloat() {
+				return *asBoolValue(v1.Float() <= v2.Float()), nil
+			}
+			if v1.IsTime() && v2.IsTime() {
+				tm1, tm2 := v1.Time(), v2.Time()
+				return *asBoolValue(tm1.Before(tm2) || tm1.Equal(tm2)), nil
+			}
+			return *asBoolValue(v1.Integer() <= v2.Integer()), nil
+		case opRelGe:
+			if v1.IsFloat() || v2.IsFloat() {
+				return *asBoolValue(v1.Float() >= v2.Float()), nil
+			}
+			if v1.IsTime() && v2.IsTime() {
+				tm1, tm2 := v1.Time(), v2.Time()
+				return *asBoolValue(tm1.After(tm2) || tm1.Equal(tm2)), nil
+			}
+			return *asBoolValue(v1.Integer() >= v2.Integer()), nil
+		case opRelEq:
+			return *asBoolValue(v1.EqualValueTo(&v2)), nil
+		case opRelGt:
+			if v1.IsFloat() || v2.IsFloat() {
+				return *asBoolValue(v1.Float() > v2.Float()), nil
+			}
+			if v1.IsTime() && v2.IsTime() {
+				return *asBoolValue(v1.Time().After(v2.Time())), nil
+			}
+			return *asBoolValue(v1.Integer() > v2.Integer()), nil
+		case opRelLt:
+			if v1.IsFloat() || v2.IsFloat() {
+				return *asBoolValue(v1.Float() < v2.Float()), nil
+			}
+			if v1.IsTime() && v2.IsTime() {
+				return *asBoolValue(v1.Time().Before(v2.Time())), nil
+			}
+			return *asBoolValue(v1.Integer() < v2.Integer()), nil
+		case opRelNe:
+			return *asBoolValue(!v1.EqualValueTo(&v2)), nil
+		case opRelIn:
+			return *asBoolValue(v2.Contains(&v1)), nil
+		default:
+			return Value{}, ctx.Error(fmt.Sprintf("unimplemented: %s", expr.opToken.Val), expr.opToken)
+		}
+	}
+	return v1, nil
 }
 
 func (expr *notExpression) Evaluate(ctx *ExecutionContext) (*Value, error) {
-	v, err := expr.expr.Evaluate(ctx)
+	v, err := expr.evaluateVal(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return v.Negate(), nil
+	return &v, nil
+}
+
+func (expr *notExpression) evaluateVal(ctx *ExecutionContext) (Value, error) {
+	v, err := evalValue(expr.expr, ctx)
+	if err != nil {
+		return Value{}, err
+	}
+	return *v.Negate(), nil
 }
 
 func (expr *simpleExpression) Evaluate(ctx *ExecutionContext) (*Value, error) {
-	t1, err := expr.term1.Evaluate(ctx)
+	v, err := expr.evaluateVal(ctx)
 	if err != nil {
 		return nil, err
 	}
-	result := t1
+	return &v, nil
+}
+
+func (expr *simpleExpression) evaluateVal(ctx *ExecutionContext) (Value, error) {
+	result, err := evalValue(expr.term1, ctx)
+	if err != nil {
+		return Value{}, err
+	}
 
 	if expr.negativeSign {
 		if result.IsNumber() {
 			switch {
 			case result.IsFloat():
-				result = AsValue(-1 * result.Float())
+				result = Value{val: reflect.ValueOf(-1 * result.Float())}
 			case result.IsInteger():
-				result = AsValue(-1 * result.Integer())
+				result = *asIntValue(-1 * result.Integer())
 			default:
-				return nil, ctx.Error("Operation between a number and a non-(float/integer) is not possible", nil)
+				return Value{}, ctx.Error("Operation between a number and a non-(float/integer) is not possible", nil)
 			}
 		} else {
-			return nil, ctx.Error("Negative sign on a non-number expression", expr.GetPositionToken())
+			return Value{}, ctx.Error("Negative sign on a non-number expression", expr.GetPositionToken())
 		}
 	}
 
 	if expr.term2 != nil {
-		t2, err := expr.term2.Evaluate(ctx)
+		t2, err := evalValue(expr.term2, ctx)
 		if err != nil {
-			return nil, err
+			return Value{}, err
 		}
-		switch expr.opToken.Val {
-		case "+":
+		switch expr.op {
+		case opAddPlus:
 			if result.IsString() || t2.IsString() {
 				// Result will be a string; like Django's SafeString it stays
 				// safe only if both parts are safe
 				s := result.String() + t2.String()
-				if result.isMarkedSafe() && t2.isMarkedSafe() {
-					return AsSafeValue(s), nil
-				}
-				return AsValue(s), nil
+				return Value{val: reflect.ValueOf(s), safe: result.isMarkedSafe() && t2.isMarkedSafe()}, nil
 			}
 			if result.IsFloat() || t2.IsFloat() {
 				// Result will be a float
-				return AsValue(result.Float() + t2.Float()), nil
+				return Value{val: reflect.ValueOf(result.Float() + t2.Float())}, nil
 			}
 			// Result will be an integer
-			return AsValue(result.Integer() + t2.Integer()), nil
-		case "-":
+			return *asIntValue(result.Integer() + t2.Integer()), nil
+		case opAddMinus:
 			if result.IsFloat() || t2.IsFloat() {
 				// Result will be a float
-				return AsValue(result.Float() - t2.Float()), nil
+				return Value{val: reflect.ValueOf(result.Float() - t2.Float())}, nil
 			}
 			// Result will be an integer
-			return AsValue(result.Integer() - t2.Integer()), nil
+			return *asIntValue(result.Integer() - t2.Integer()), nil
 		default:
-			return nil, ctx.Error("Unimplemented", expr.GetPositionToken())
+			return Value{}, ctx.Error("Unimplemented", expr.GetPositionToken())
 		}
 	}
 
@@ -282,64 +341,79 @@ func (expr *simpleExpression) Evaluate(ctx *ExecutionContext) (*Value, error) {
 }
 
 func (expr *term) Evaluate(ctx *ExecutionContext) (*Value, error) {
-	f1, err := expr.factor1.Evaluate(ctx)
+	v, err := expr.evaluateVal(ctx)
 	if err != nil {
 		return nil, err
 	}
+	return &v, nil
+}
+
+func (expr *term) evaluateVal(ctx *ExecutionContext) (Value, error) {
+	f1, err := evalValue(expr.factor1, ctx)
+	if err != nil {
+		return Value{}, err
+	}
 	if expr.factor2 != nil {
-		f2, err := expr.factor2.Evaluate(ctx)
+		f2, err := evalValue(expr.factor2, ctx)
 		if err != nil {
-			return nil, err
+			return Value{}, err
 		}
-		switch expr.opToken.Val {
-		case "*":
+		switch expr.op {
+		case opMulStar:
 			if f1.IsFloat() || f2.IsFloat() {
 				// Result will be float
-				return AsValue(f1.Float() * f2.Float()), nil
+				return Value{val: reflect.ValueOf(f1.Float() * f2.Float())}, nil
 			}
 			// Result will be int
-			return AsValue(f1.Integer() * f2.Integer()), nil
-		case "/":
+			return *asIntValue(f1.Integer() * f2.Integer()), nil
+		case opMulDiv:
 			if f1.IsFloat() || f2.IsFloat() {
 				// Result will be float
 				divisor := f2.Float()
 				if divisor == 0 {
-					return nil, ctx.Error("float divide by zero", expr.factor2.GetPositionToken())
+					return Value{}, ctx.Error("float divide by zero", expr.factor2.GetPositionToken())
 				}
-				return AsValue(f1.Float() / divisor), nil
+				return Value{val: reflect.ValueOf(f1.Float() / divisor)}, nil
 			}
 			// Result will be int
 			divisor := f2.Integer()
 			if divisor == 0 {
-				return nil, ctx.Error("integer divide by zero", expr.factor2.GetPositionToken())
+				return Value{}, ctx.Error("integer divide by zero", expr.factor2.GetPositionToken())
 			}
-			return AsValue(f1.Integer() / divisor), nil
-		case "%":
+			return *asIntValue(f1.Integer() / divisor), nil
+		case opMulMod:
 			// Result will be int
 			divisor := f2.Integer()
 			if divisor == 0 {
-				return nil, ctx.Error("integer divide by zero", expr.factor2.GetPositionToken())
+				return Value{}, ctx.Error("integer divide by zero", expr.factor2.GetPositionToken())
 			}
-			return AsValue(f1.Integer() % divisor), nil
+			return *asIntValue(f1.Integer() % divisor), nil
 		default:
-			return nil, ctx.Error("unimplemented", expr.opToken)
+			return Value{}, ctx.Error("unimplemented", expr.opToken)
 		}
-	} else {
-		return f1, nil
 	}
+	return f1, nil
 }
 
 func (expr *power) Evaluate(ctx *ExecutionContext) (*Value, error) {
-	p1, err := expr.power1.Evaluate(ctx)
+	v, err := expr.evaluateVal(ctx)
 	if err != nil {
 		return nil, err
 	}
+	return &v, nil
+}
+
+func (expr *power) evaluateVal(ctx *ExecutionContext) (Value, error) {
+	p1, err := evalValue(expr.power1, ctx)
+	if err != nil {
+		return Value{}, err
+	}
 	if expr.power2 != nil {
-		p2, err := expr.power2.Evaluate(ctx)
+		p2, err := evalValue(expr.power2, ctx)
 		if err != nil {
-			return nil, err
+			return Value{}, err
 		}
-		return AsValue(math.Pow(p1.Float(), p2.Float())), nil
+		return Value{val: reflect.ValueOf(math.Pow(p1.Float(), p2.Float()))}, nil
 	}
 	return p1, nil
 }
@@ -361,52 +435,41 @@ func (p *Parser) parseFactor() (IEvaluator, error) {
 
 func (p *Parser) parsePower() (IEvaluator, error) {
 	defer p.restoreNesting(p.depth)
-	pw := new(power)
 
 	power1, err := p.parseFactor()
 	if err != nil {
 		return nil, err
 	}
-	pw.power1 = power1
 
-	if p.Match(TokenSymbol, "^") != nil {
-		if err := p.enterNesting(); err != nil {
-			return nil, err
-		}
-		power2, err := p.parsePower()
-		if err != nil {
-			return nil, err
-		}
-		pw.power2 = power2
+	if p.Match(TokenSymbol, "^") == nil {
+		return power1, nil
 	}
 
-	if pw.power2 == nil {
-		// Shortcut for faster evaluation
-		return pw.power1, nil
+	if err := p.enterNesting(); err != nil {
+		return nil, err
+	}
+	power2, err := p.parsePower()
+	if err != nil {
+		return nil, err
 	}
 
-	return pw, nil
+	return &power{
+		power1: power1,
+		power2: power2,
+	}, nil
 }
 
 func (p *Parser) parseTerm() (IEvaluator, error) {
 	defer p.restoreNesting(p.depth)
-	returnTerm := new(term)
 
-	factor1, err := p.parsePower()
+	cur, err := p.parsePower()
 	if err != nil {
 		return nil, err
 	}
-	returnTerm.factor1 = factor1
 
 	for p.PeekOne(TokenSymbol, "*", "/", "%") != nil {
 		if err := p.enterNesting(); err != nil {
 			return nil, err
-		}
-		if returnTerm.opToken != nil {
-			// Create new sub-term
-			returnTerm = &term{
-				factor1: returnTerm,
-			}
 		}
 
 		op := p.Current()
@@ -417,25 +480,34 @@ func (p *Parser) parseTerm() (IEvaluator, error) {
 			return nil, err
 		}
 
-		returnTerm.opToken = op
-		returnTerm.factor2 = factor2
+		var mop mulOp
+		switch op.Val {
+		case "*":
+			mop = opMulStar
+		case "/":
+			mop = opMulDiv
+		case "%":
+			mop = opMulMod
+		default:
+		}
+		cur = &term{
+			factor1: cur,
+			factor2: factor2,
+			opToken: op,
+			op:      mop,
+		}
 	}
 
-	if returnTerm.opToken == nil {
-		// Shortcut for faster evaluation
-		return returnTerm.factor1, nil
-	}
-
-	return returnTerm, nil
+	return cur, nil
 }
 
 func (p *Parser) parseSimpleExpression() (IEvaluator, error) {
 	defer p.restoreNesting(p.depth)
-	expr := new(simpleExpression)
 
+	var negativeSign bool
 	if sign := p.MatchOne(TokenSymbol, "+", "-"); sign != nil {
 		if sign.Val == "-" {
-			expr.negativeSign = true
+			negativeSign = true
 		}
 	}
 
@@ -443,17 +515,20 @@ func (p *Parser) parseSimpleExpression() (IEvaluator, error) {
 	if err != nil {
 		return nil, err
 	}
-	expr.term1 = term1
+
+	cur := term1
+	var firstSE *simpleExpression
+	if negativeSign {
+		firstSE = &simpleExpression{
+			negativeSign: true,
+			term1:        term1,
+		}
+		cur = firstSE
+	}
 
 	for p.PeekOne(TokenSymbol, "+", "-") != nil {
 		if err := p.enterNesting(); err != nil {
 			return nil, err
-		}
-		if expr.opToken != nil {
-			// New sub expr
-			expr = &simpleExpression{
-				term1: expr,
-			}
 		}
 
 		op := p.Current()
@@ -464,16 +539,29 @@ func (p *Parser) parseSimpleExpression() (IEvaluator, error) {
 			return nil, err
 		}
 
-		expr.term2 = term2
-		expr.opToken = op
+		var aop addOp
+		switch op.Val {
+		case "+":
+			aop = opAddPlus
+		case "-":
+			aop = opAddMinus
+		default:
+		}
+		if firstSE != nil && firstSE.opToken == nil {
+			firstSE.term2 = term2
+			firstSE.opToken = op
+			firstSE.op = aop
+		} else {
+			cur = &simpleExpression{
+				term1:   cur,
+				term2:   term2,
+				opToken: op,
+				op:      aop,
+			}
+		}
 	}
 
-	if !expr.negativeSign && expr.term2 == nil {
-		// Shortcut for faster evaluation
-		return expr.term1, nil
-	}
-
-	return expr, nil
+	return cur, nil
 }
 
 func (p *Parser) parseRelationalExpression() (IEvaluator, error) {
@@ -481,10 +569,6 @@ func (p *Parser) parseRelationalExpression() (IEvaluator, error) {
 	expr1, err := p.parseSimpleExpression()
 	if err != nil {
 		return nil, err
-	}
-
-	expr := &relationalExpression{
-		expr1: expr1,
 	}
 
 	if t := p.MatchOne(TokenSymbol, "==", "<=", ">=", "!=", "<>", ">", "<"); t != nil {
@@ -495,23 +579,43 @@ func (p *Parser) parseRelationalExpression() (IEvaluator, error) {
 		if err != nil {
 			return nil, err
 		}
-		expr.opToken = t
-		expr.expr2 = expr2
-	} else if t := p.MatchOne(TokenKeyword, "in"); t != nil {
+		var rop relOp
+		switch t.Val {
+		case "==":
+			rop = opRelEq
+		case "<=":
+			rop = opRelLe
+		case ">=":
+			rop = opRelGe
+		case "!=", "<>":
+			rop = opRelNe
+		case ">":
+			rop = opRelGt
+		case "<":
+			rop = opRelLt
+		default:
+		}
+		return &relationalExpression{
+			expr1:   expr1,
+			expr2:   expr2,
+			opToken: t,
+			op:      rop,
+		}, nil
+	}
+	if t := p.MatchOne(TokenKeyword, "in"); t != nil {
 		expr2, err := p.parseSimpleExpression()
 		if err != nil {
 			return nil, err
 		}
-		expr.opToken = t
-		expr.expr2 = expr2
+		return &relationalExpression{
+			expr1:   expr1,
+			expr2:   expr2,
+			opToken: t,
+			op:      opRelIn,
+		}, nil
 	}
 
-	if expr.expr2 == nil {
-		// Shortcut for faster evaluation
-		return expr.expr1, nil
-	}
-
-	return expr, nil
+	return expr1, nil
 }
 
 func (p *Parser) parseNotExpression() (IEvaluator, error) {
@@ -538,23 +642,14 @@ func (p *Parser) parseNotExpression() (IEvaluator, error) {
 // parseAndExpression handles "and" / "&&" (higher precedence than or).
 func (p *Parser) parseAndExpression() (IEvaluator, error) {
 	defer p.restoreNesting(p.depth)
-	rexpr1, err := p.parseNotExpression()
+	cur, err := p.parseNotExpression()
 	if err != nil {
 		return nil, err
-	}
-
-	exp := &Expression{
-		expr1: rexpr1,
 	}
 
 	for p.PeekOne(TokenSymbol, "&&") != nil || p.PeekOne(TokenKeyword, "and") != nil {
 		if err := p.enterNesting(); err != nil {
 			return nil, err
-		}
-		if exp.opToken != nil {
-			exp = &Expression{
-				expr1: exp,
-			}
 		}
 
 		op := p.Current()
@@ -564,16 +659,15 @@ func (p *Parser) parseAndExpression() (IEvaluator, error) {
 		if err != nil {
 			return nil, err
 		}
-		exp.expr2 = expr2
-		exp.opToken = op
+		cur = &Expression{
+			expr1:   cur,
+			expr2:   expr2,
+			opToken: op,
+			op:      opLogicAnd,
+		}
 	}
 
-	if exp.expr2 == nil {
-		// Shortcut for faster evaluation
-		return exp.expr1, nil
-	}
-
-	return exp, nil
+	return cur, nil
 }
 
 // ParseExpression handles "or" / "||" (lowest precedence among logical operators).
@@ -583,23 +677,14 @@ func (p *Parser) ParseExpression() (IEvaluator, error) {
 	if err := p.enterNesting(); err != nil {
 		return nil, err
 	}
-	rexpr1, err := p.parseAndExpression()
+	cur, err := p.parseAndExpression()
 	if err != nil {
 		return nil, err
-	}
-
-	exp := &Expression{
-		expr1: rexpr1,
 	}
 
 	for p.PeekOne(TokenSymbol, "||") != nil || p.PeekOne(TokenKeyword, "or") != nil {
 		if err := p.enterNesting(); err != nil {
 			return nil, err
-		}
-		if exp.opToken != nil {
-			exp = &Expression{
-				expr1: exp,
-			}
 		}
 
 		op := p.Current()
@@ -609,14 +694,13 @@ func (p *Parser) ParseExpression() (IEvaluator, error) {
 		if err != nil {
 			return nil, err
 		}
-		exp.expr2 = expr2
-		exp.opToken = op
+		cur = &Expression{
+			expr1:   cur,
+			expr2:   expr2,
+			opToken: op,
+			op:      opLogicOr,
+		}
 	}
 
-	if exp.expr2 == nil {
-		// Shortcut for faster evaluation
-		return exp.expr1, nil
-	}
-
-	return exp, nil
+	return cur, nil
 }

@@ -1,11 +1,11 @@
 package pongo2
 
 import (
-	"errors"
 	"fmt"
 	"reflect"
 	"strconv"
 	"strings"
+	"sync/atomic"
 )
 
 const (
@@ -21,15 +21,27 @@ var (
 	typeOfExecCtxPtr = reflect.TypeFor[*ExecutionContext]()
 )
 
+type identLookupCache struct {
+	typ         reflect.Type
+	methodIndex int
+	directField int
+	fieldIndex  []int
+	deref       bool
+	missing     bool
+}
+
 type variablePart struct {
 	typ       int
 	s         string
+	sVal      reflect.Value
 	i         int
 	subscript IEvaluator
 	isNil     bool
 
 	isFunctionCall bool
 	callingArgs    []functionCallArgument // needed for a function call, represents all argument nodes (INode supports nested function calls)
+
+	cache atomic.Pointer[identLookupCache]
 }
 
 func (p *variablePart) String() string {
@@ -51,25 +63,55 @@ type functionCallArgument interface {
 	Evaluate(*ExecutionContext) (*Value, error)
 }
 
+type valueEvaluator interface {
+	evaluateVal(*ExecutionContext) (Value, error)
+}
+
+func evalValue(e IEvaluator, ctx *ExecutionContext) (Value, error) {
+	if ve, ok := e.(valueEvaluator); ok {
+		return ve.evaluateVal(ctx)
+	}
+	v, err := e.Evaluate(ctx)
+	if err != nil {
+		return Value{}, err
+	}
+	if v == nil {
+		return Value{}, nil
+	}
+	return *v, nil
+}
+
 // TODO: Add location tokens
 type stringResolver struct {
 	locationToken *Token
 	val           string
+	cachedVal     *Value
+}
+
+func newStringResolver(loc *Token, val string) *stringResolver {
+	return &stringResolver{
+		locationToken: loc,
+		val:           val,
+		cachedVal:     AsValue(val),
+	}
 }
 
 type intResolver struct {
 	locationToken *Token
 	val           int
+	cachedVal     *Value
 }
 
 type floatResolver struct {
 	locationToken *Token
 	val           float64
+	cachedVal     *Value
 }
 
 type boolResolver struct {
 	locationToken *Token
 	val           bool
+	cachedVal     *Value
 }
 
 type variableResolver struct {
@@ -88,6 +130,7 @@ type nodeFilteredVariable struct {
 type nodeVariable struct {
 	locationToken *Token
 	expr          IEvaluator
+	filtered      *nodeFilteredVariable
 }
 
 type executionCtxEval struct{}
@@ -151,19 +194,59 @@ func (b *boolResolver) GetPositionToken() *Token {
 }
 
 func (s *stringResolver) Evaluate(ctx *ExecutionContext) (*Value, error) {
+	if s.cachedVal != nil {
+		return s.cachedVal, nil
+	}
 	return AsValue(s.val), nil
 }
 
+func (s *stringResolver) evaluateVal(ctx *ExecutionContext) (Value, error) {
+	if s.cachedVal != nil {
+		return *s.cachedVal, nil
+	}
+	return *AsValue(s.val), nil
+}
+
 func (i *intResolver) Evaluate(ctx *ExecutionContext) (*Value, error) {
-	return AsValue(i.val), nil
+	if i.cachedVal != nil {
+		return i.cachedVal, nil
+	}
+	return asIntValue(i.val), nil
+}
+
+func (i *intResolver) evaluateVal(ctx *ExecutionContext) (Value, error) {
+	if i.cachedVal != nil {
+		return *i.cachedVal, nil
+	}
+	return *asIntValue(i.val), nil
 }
 
 func (f *floatResolver) Evaluate(ctx *ExecutionContext) (*Value, error) {
+	if f.cachedVal != nil {
+		return f.cachedVal, nil
+	}
 	return AsValue(f.val), nil
 }
 
+func (f *floatResolver) evaluateVal(ctx *ExecutionContext) (Value, error) {
+	if f.cachedVal != nil {
+		return *f.cachedVal, nil
+	}
+	return *AsValue(f.val), nil
+}
+
 func (b *boolResolver) Evaluate(ctx *ExecutionContext) (*Value, error) {
-	return AsValue(b.val), nil
+	if b.cachedVal != nil {
+		return b.cachedVal, nil
+	}
+	return asBoolValue(b.val), nil
+}
+
+func (b *boolResolver) evaluateVal(ctx *ExecutionContext) (Value, error) {
+	if b.cachedVal != nil {
+		return *b.cachedVal, nil
+	}
+	return *asBoolValue(b.val), nil
 }
 
 func (s *stringResolver) FilterApplied(name string) bool {
@@ -187,24 +270,15 @@ func (nv *nodeVariable) FilterApplied(name string) bool {
 }
 
 func (nv *nodeVariable) Execute(ctx *ExecutionContext, writer TemplateWriter) error {
-	value, err := nv.expr.Evaluate(ctx)
+	if nv.filtered != nil {
+		return nv.filtered.writeTo(ctx, writer)
+	}
+	value, err := evalValue(nv.expr, ctx)
 	if err != nil {
 		return err
 	}
 
-	if !value.isMarkedSafe() && ctx.Autoescape {
-		// apply escape filter
-		escapeFn := ctx.template.set.filters["escape"]
-		if escapeFn != nil {
-			value, err = escapeFn(value, nil)
-			if err != nil {
-				return err
-			}
-		}
-	}
-
-	_, err = writer.WriteString(value.String())
-	return err
+	return writeValue(ctx, writer, value)
 }
 
 func (executionCtxEval) Evaluate(ctx *ExecutionContext) (*Value, error) {
@@ -225,67 +299,81 @@ func (vr *variableResolver) String() string {
 }
 
 func (vr *variableResolver) resolve(ctx *ExecutionContext) (*Value, error) {
+	v, err := vr.resolveVal(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !v.val.IsValid() && !v.safe {
+		return valueNil, nil
+	}
+	return &v, nil
+}
+
+func (vr *variableResolver) resolveVal(ctx *ExecutionContext) (Value, error) {
 	// Handle in-template array definition
 	if len(vr.parts) > 0 && vr.parts[0].typ == varTypeArray {
-		return vr.resolveArrayDefinition(ctx)
+		v, err := vr.resolveArrayDefinition(ctx)
+		if err != nil {
+			return Value{}, err
+		}
+		return *v, nil
 	}
 
 	var current reflect.Value
 	var isSafe bool
 
 	for idx, part := range vr.parts {
+		var isBoundMethod bool
 		if idx == 0 {
-			current = vr.lookupInitialValue(ctx)
+			current, isSafe = vr.lookupInitialValue(ctx)
 		} else {
-			resolved, isNil, err := vr.resolveNextPart(ctx, current, part)
+			var isNil bool
+			var err error
+			current, isBoundMethod, isNil, err = vr.resolveNextPart(ctx, current, part)
 			if err != nil {
-				return nil, err
+				return Value{}, err
 			}
 			if isNil {
-				return AsValue(nil), nil
+				return Value{}, nil
 			}
-			current = resolved
 		}
 
 		if !current.IsValid() {
-			return AsValue(nil), nil
+			return Value{}, nil
 		}
 
 		// Unpack *Value if needed
-		current, isSafe = vr.unpackValue(current, isSafe)
+		if !isBoundMethod {
+			current, isSafe = vr.unpackValue(current, isSafe)
 
-		// Resolve interface to concrete value
-		if current.Kind() == reflect.Interface {
-			current = reflect.ValueOf(current.Interface())
+			// Resolve interface to concrete value
+			if current.Kind() == reflect.Interface {
+				current = current.Elem()
+			}
 		}
 
 		// Handle function call
 		if part.isFunctionCall || current.Kind() == reflect.Func {
-			result, err := vr.handleFunctionCall(ctx, current, part)
+			var err error
+			current, isSafe, err = vr.handleFunctionCall(ctx, current, part, isBoundMethod)
 			if err != nil {
-				return nil, err
+				return Value{}, err
 			}
-			current = result.value
-			isSafe = result.isSafe
 		}
 
 		if !current.IsValid() {
-			return AsValue(nil), nil
+			return Value{}, nil
 		}
 	}
 
-	return &Value{val: current, safe: isSafe}, nil
+	return Value{val: current, safe: isSafe}, nil
 }
 
 // resolveArrayDefinition handles in-template array definitions like [a, b, c].
 func (vr *variableResolver) resolveArrayDefinition(ctx *ExecutionContext) (*Value, error) {
 	items := make([]*Value, 0, len(vr.parts))
 	for _, part := range vr.parts {
-		v, ok := part.subscript.(*nodeFilteredVariable)
-		if !ok {
-			return nil, errors.New("unknown variable type is given")
-		}
-		item, err := v.resolver.Evaluate(ctx)
+		item, err := part.subscript.Evaluate(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -295,47 +383,159 @@ func (vr *variableResolver) resolveArrayDefinition(ctx *ExecutionContext) (*Valu
 }
 
 // lookupInitialValue looks up the first part of the variable in the context.
-func (vr *variableResolver) lookupInitialValue(ctx *ExecutionContext) reflect.Value {
+func (vr *variableResolver) lookupInitialValue(ctx *ExecutionContext) (reflect.Value, bool) {
 	val, inPrivate := ctx.Private[vr.parts[0].s]
 	if !inPrivate {
 		val = ctx.Public[vr.parts[0].s]
 	}
-	return reflect.ValueOf(val)
+	if vp, ok := val.(*Value); ok {
+		if vp == nil {
+			return reflect.Value{}, false
+		}
+		return vp.val, vp.safe
+	}
+	return reflect.ValueOf(val), false
 }
 
 // unpackValue unpacks a *Value if the current value is of that type.
 func (vr *variableResolver) unpackValue(current reflect.Value, isSafe bool) (reflect.Value, bool) {
 	if current.Type() == typeOfValuePtr {
 		tmpValue := current.Interface().(*Value)
+		if tmpValue == nil {
+			return reflect.Value{}, isSafe
+		}
 		return tmpValue.val, tmpValue.safe
 	}
 	return current, isSafe
 }
 
+// safeFieldByIndex navigates a struct field index path, returning an invalid
+// reflect.Value if any intermediate embedded pointer is nil or the field is unexported.
+func safeFieldByIndex(v reflect.Value, index []int) reflect.Value {
+	for _, i := range index {
+		if v.Kind() == reflect.Pointer {
+			if v.IsNil() {
+				return reflect.Value{}
+			}
+			v = v.Elem()
+		}
+		v = v.Field(i)
+	}
+	if !v.CanInterface() {
+		return reflect.Value{}
+	}
+	return v
+}
+
 // resolveNextPart resolves the next part of a variable path from the current value.
-// Returns (resolved value, isNil, error).
+// Returns (resolved value, isBoundMethod, isNil, error).
 func (vr *variableResolver) resolveNextPart(
 	ctx *ExecutionContext,
 	current reflect.Value,
 	part *variablePart,
-) (reflect.Value, bool, error) {
-	// Check for method call first
+) (reflect.Value, bool, bool, error) {
 	if part.typ == varTypeIdent {
-		funcValue := current.MethodByName(part.s)
-		if funcValue.IsValid() {
-			return funcValue, false, nil
+		origType := current.Type()
+		if c := part.cache.Load(); c != nil && c.typ == origType {
+			if c.methodIndex >= 0 {
+				return current.Method(c.methodIndex), true, false, nil
+			}
+			if c.missing {
+				return reflect.Value{}, false, true, nil
+			}
+			if c.deref {
+				if current.IsNil() {
+					return reflect.Value{}, false, true, nil
+				}
+				current = current.Elem()
+			}
+			if c.directField >= 0 {
+				f := current.Field(c.directField)
+				if !f.CanInterface() {
+					return reflect.Value{}, false, true, nil
+				}
+				return f, false, false, nil
+			}
+			return safeFieldByIndex(current, c.fieldIndex), false, false, nil
 		}
+
+		// Check for method call first
+		if origType.NumMethod() > 0 {
+			if m, ok := origType.MethodByName(part.s); ok {
+				part.cache.Store(&identLookupCache{
+					typ:         origType,
+					methodIndex: m.Index,
+					directField: -1,
+				})
+				return current.Method(m.Index), true, false, nil
+			}
+		}
+
+		// Resolve pointer
+		deref := false
+		if current.Kind() == reflect.Pointer {
+			deref = true
+			if current.IsNil() {
+				return reflect.Value{}, false, true, nil
+			}
+			current = current.Elem()
+		}
+
+		if current.Kind() == reflect.Struct {
+			singleLevel := !deref || origType.Elem() == current.Type()
+			sf, ok := current.Type().FieldByName(part.s)
+			if !ok || !sf.IsExported() {
+				if singleLevel {
+					part.cache.Store(&identLookupCache{
+						typ:         origType,
+						methodIndex: -1,
+						directField: -1,
+						missing:     true,
+					})
+				}
+				return reflect.Value{}, false, true, nil
+			}
+			if len(sf.Index) == 1 {
+				f := current.Field(sf.Index[0])
+				if !f.CanInterface() {
+					return reflect.Value{}, false, true, nil
+				}
+				if singleLevel {
+					part.cache.Store(&identLookupCache{
+						typ:         origType,
+						methodIndex: -1,
+						directField: sf.Index[0],
+						deref:       deref,
+					})
+				}
+				return f, false, false, nil
+			}
+			if singleLevel {
+				part.cache.Store(&identLookupCache{
+					typ:         origType,
+					methodIndex: -1,
+					directField: -1,
+					fieldIndex:  sf.Index,
+					deref:       deref,
+				})
+			}
+			return safeFieldByIndex(current, sf.Index), false, false, nil
+		}
+
+		res, isNil, err := vr.resolvePartByType(ctx, current, part)
+		return res, false, isNil, err
 	}
 
 	// Resolve pointer
 	if current.Kind() == reflect.Pointer {
 		current = current.Elem()
 		if !current.IsValid() {
-			return reflect.Value{}, true, nil
+			return reflect.Value{}, false, true, nil
 		}
 	}
 
-	return vr.resolvePartByType(ctx, current, part)
+	res, isNil, err := vr.resolvePartByType(ctx, current, part)
+	return res, false, isNil, err
 }
 
 // resolvePartByType resolves a variable part based on its type.
@@ -383,6 +583,18 @@ func (vr *variableResolver) resolveIdentifier(current reflect.Value, part *varia
 	case reflect.Struct:
 		return exportedFieldByName(current, part.s), false, nil
 	case reflect.Map:
+		if current.CanInterface() {
+			switch m := current.Interface().(type) {
+			case map[string]any:
+				return reflect.ValueOf(m[part.s]), false, nil
+			case Context:
+				return reflect.ValueOf(m[part.s]), false, nil
+			default:
+			}
+		}
+		if part.sVal.IsValid() {
+			return current.MapIndex(part.sVal), false, nil
+		}
 		return current.MapIndex(reflect.ValueOf(part.s)), false, nil
 	default:
 		return reflect.Value{}, false, fmt.Errorf("can't access a field by name on type %s (variable %s)",
@@ -433,49 +645,90 @@ func (vr *variableResolver) resolveSubscript(
 	}
 }
 
-// callResult holds the result of a function call resolution.
-type callResult struct {
-	value  reflect.Value
-	isSafe bool
-}
-
 // handleFunctionCall processes a function call on the current value and returns the result.
 func (vr *variableResolver) handleFunctionCall(
 	ctx *ExecutionContext,
 	current reflect.Value,
 	part *variablePart,
-) (*callResult, error) {
+	isBoundMethod bool,
+) (reflect.Value, bool, error) {
 	if current.Kind() != reflect.Func {
-		return nil, fmt.Errorf("'%s' is not a function (it is %s)", vr.String(), current.Kind().String())
+		return reflect.Value{}, false, fmt.Errorf("'%s' is not a function (it is %s)", vr.String(), current.Kind().String())
+	}
+
+	if !isBoundMethod && current.CanInterface() {
+		if macroFn, ok := current.Interface().(func(...*Value) (*Value, error)); ok {
+			return vr.callMacroFunc(ctx, macroFn, part.callingArgs)
+		}
 	}
 
 	t := current.Type()
 	currArgs := part.callingArgs
 
 	// If an implicit ExecCtx is needed
+	var argBuf [5]functionCallArgument
 	if t.NumIn() > 0 && t.In(0) == typeOfExecCtxPtr {
-		currArgs = append([]functionCallArgument{executionCtxEval{}}, currArgs...)
+		if 1+len(currArgs) <= len(argBuf) {
+			argBuf[0] = executionCtxEval{}
+			copy(argBuf[1:], currArgs)
+			currArgs = argBuf[:1+len(currArgs)]
+		} else {
+			withCtx := make([]functionCallArgument, 1+len(currArgs))
+			withCtx[0] = executionCtxEval{}
+			copy(withCtx[1:], currArgs)
+			currArgs = withCtx
+		}
 	}
 
 	// Validate input argument count
 	if len(currArgs) != t.NumIn() && (len(currArgs) < t.NumIn()-1 || !t.IsVariadic()) {
-		return nil, fmt.Errorf("function input argument count (%d) of '%s' must be equal to the calling argument count (%d)",
+		return reflect.Value{}, false, fmt.Errorf("function input argument count (%d) of '%s' must be equal to the calling argument count (%d)",
 			t.NumIn(), vr.String(), len(currArgs))
 	}
 
 	// Validate output argument count
 	if t.NumOut() != 1 && t.NumOut() != 2 {
-		return nil, fmt.Errorf("'%s' must have exactly 1 or 2 output arguments, the second argument must be of type error", vr.String())
+		return reflect.Value{}, false, fmt.Errorf("'%s' must have exactly 1 or 2 output arguments, the second argument must be of type error", vr.String())
 	}
 
 	// Evaluate and prepare parameters
-	parameters, err := vr.prepareCallParameters(ctx, t, currArgs)
+	var paramBuf [4]reflect.Value
+	parameters, err := vr.prepareCallParameters(ctx, t, currArgs, paramBuf[:0])
 	if err != nil {
-		return nil, err
+		return reflect.Value{}, false, err
 	}
 
 	// Execute the function call
 	return vr.executeCall(current, t, parameters)
+}
+
+func (vr *variableResolver) callMacroFunc(
+	ctx *ExecutionContext,
+	fn func(...*Value) (*Value, error),
+	callingArgs []functionCallArgument,
+) (reflect.Value, bool, error) {
+	var argBuf [4]*Value
+	var args []*Value
+	if len(callingArgs) <= len(argBuf) {
+		args = argBuf[:len(callingArgs)]
+	} else {
+		args = make([]*Value, len(callingArgs))
+	}
+	for i, arg := range callingArgs {
+		val, err := arg.Evaluate(ctx)
+		if err != nil {
+			return reflect.Value{}, false, err
+		}
+		args[i] = val
+	}
+	res, err := fn(args...)
+	if err != nil {
+		return reflect.Value{}, false, err
+	}
+	if res == nil {
+		return reflect.Value{}, false, nil
+	}
+	return res.val, res.safe, nil
 }
 
 // prepareCallParameters evaluates arguments and prepares them for function call.
@@ -483,22 +736,37 @@ func (vr *variableResolver) prepareCallParameters(
 	ctx *ExecutionContext,
 	t reflect.Type,
 	currArgs []functionCallArgument,
+	buf []reflect.Value,
 ) ([]reflect.Value, error) {
 	var parameters []reflect.Value
+	if len(currArgs) <= cap(buf) {
+		parameters = buf[:0]
+	} else {
+		parameters = make([]reflect.Value, 0, len(currArgs))
+	}
 	numArgs := t.NumIn()
 	isVariadic := t.IsVariadic()
 
 	for idx, arg := range currArgs {
-		pv, err := arg.Evaluate(ctx)
-		if err != nil {
-			return nil, err
-		}
-
 		fnArg := vr.getFnArgType(t, idx, numArgs, isVariadic)
 
-		param, err := vr.convertArgToParam(pv, fnArg, idx, isVariadic)
-		if err != nil {
-			return nil, err
+		var param reflect.Value
+		var err error
+		if fnArg == typeOfValuePtr {
+			pv, evalErr := arg.Evaluate(ctx)
+			if evalErr != nil {
+				return nil, evalErr
+			}
+			param = reflect.ValueOf(pv)
+		} else {
+			pv, evalErr := evalValueArg(arg, ctx)
+			if evalErr != nil {
+				return nil, evalErr
+			}
+			param, err = vr.convertArgToParam(pv, fnArg, idx, isVariadic)
+			if err != nil {
+				return nil, err
+			}
 		}
 		parameters = append(parameters, param)
 	}
@@ -513,6 +781,20 @@ func (vr *variableResolver) prepareCallParameters(
 	return parameters, nil
 }
 
+func evalValueArg(arg functionCallArgument, ctx *ExecutionContext) (Value, error) {
+	if ve, ok := arg.(valueEvaluator); ok {
+		return ve.evaluateVal(ctx)
+	}
+	pv, err := arg.Evaluate(ctx)
+	if err != nil {
+		return Value{}, err
+	}
+	if pv == nil {
+		return Value{}, nil
+	}
+	return *pv, nil
+}
+
 // getFnArgType returns the expected type for a function argument at the given index.
 func (vr *variableResolver) getFnArgType(t reflect.Type, idx, numArgs int, isVariadic bool) reflect.Type {
 	if isVariadic && idx >= t.NumIn()-1 {
@@ -522,27 +804,37 @@ func (vr *variableResolver) getFnArgType(t reflect.Type, idx, numArgs int, isVar
 }
 
 // convertArgToParam converts an evaluated Value to a reflect.Value suitable for function call.
-func (vr *variableResolver) convertArgToParam(pv *Value, fnArg reflect.Type, idx int, isVariadic bool) (reflect.Value, error) {
-	if fnArg == typeOfValuePtr {
-		return reflect.ValueOf(pv), nil
+func (vr *variableResolver) convertArgToParam(pv Value, fnArg reflect.Type, idx int, isVariadic bool) (reflect.Value, error) {
+	// A nil argument becomes the zero value of an interface parameter.
+	if pv.IsNil() {
+		if fnArg.Kind() == reflect.Interface {
+			return reflect.Zero(fnArg), nil
+		}
+		if isVariadic {
+			return reflect.Value{}, fmt.Errorf("function variadic input argument of '%s' must be of type %s or *pongo2.Value (not %T)",
+				vr.String(), fnArg.String(), nil)
+		}
+		return reflect.Value{}, fmt.Errorf("function input argument %d of '%s' must be of type %s or *pongo2.Value (not %T)",
+			idx, vr.String(), fnArg.String(), nil)
 	}
 
-	// A nil argument becomes the zero value of an interface parameter.
-	if pv.IsNil() && fnArg.Kind() == reflect.Interface {
-		return reflect.Zero(fnArg), nil
+	ut := pv.unpackedValue()
+	if ut.IsValid() && (ut.Type() == fnArg || (fnArg.Kind() == reflect.Interface && ut.Type().Implements(fnArg))) {
+		return ut, nil
 	}
 
 	// Check type compatibility; interface parameters need a type implementing them.
-	argType := reflect.TypeOf(pv.Interface())
+	iface := pv.Interface()
+	argType := reflect.TypeOf(iface)
 	if fnArg != argType && (fnArg.Kind() != reflect.Interface || argType == nil || !argType.Implements(fnArg)) {
 		if isVariadic {
 			return reflect.Value{}, fmt.Errorf("function variadic input argument of '%s' must be of type %s or *pongo2.Value (not %T)",
-				vr.String(), fnArg.String(), pv.Interface())
+				vr.String(), fnArg.String(), iface)
 		}
 		return reflect.Value{}, fmt.Errorf("function input argument %d of '%s' must be of type %s or *pongo2.Value (not %T)",
-			idx, vr.String(), fnArg.String(), pv.Interface())
+			idx, vr.String(), fnArg.String(), iface)
 	}
-	return reflect.ValueOf(pv.Interface()), nil
+	return reflect.ValueOf(iface), nil
 }
 
 // executeCall performs the actual function call and processes the result.
@@ -550,7 +842,7 @@ func (vr *variableResolver) executeCall(
 	current reflect.Value,
 	t reflect.Type,
 	parameters []reflect.Value,
-) (*callResult, error) {
+) (reflect.Value, bool, error) {
 	values := current.Call(parameters)
 	rv := values[0]
 
@@ -559,29 +851,38 @@ func (vr *variableResolver) executeCall(
 		if e := values[1].Interface(); e != nil {
 			err, ok := e.(error)
 			if !ok {
-				return nil, fmt.Errorf("the second return value is not an error")
+				return reflect.Value{}, false, fmt.Errorf("the second return value is not an error")
 			}
 			if err != nil {
-				return nil, err
+				return reflect.Value{}, false, err
 			}
 		}
 	}
 
-	result := &callResult{}
 	if rv.Type() != typeOfValuePtr {
-		result.value = reflect.ValueOf(rv.Interface())
-	} else if val := rv.Interface().(*Value); val != nil {
-		result.value = val.val
-		result.isSafe = val.safe
+		if rv.Kind() == reflect.Interface {
+			rv = rv.Elem()
+		}
+		return rv, false, nil
 	}
-
-	return result, nil
+	if val := rv.Interface().(*Value); val != nil {
+		return val.val, val.safe, nil
+	}
+	return reflect.Value{}, false, nil
 }
 
 func (vr *variableResolver) Evaluate(ctx *ExecutionContext) (*Value, error) {
 	value, err := vr.resolve(ctx)
 	if err != nil {
-		return AsValue(nil), ctx.Error(err.Error(), vr.locationToken)
+		return valueNil, ctx.Error(err.Error(), vr.locationToken)
+	}
+	return value, nil
+}
+
+func (vr *variableResolver) evaluateVal(ctx *ExecutionContext) (Value, error) {
+	value, err := vr.resolveVal(ctx)
+	if err != nil {
+		return Value{}, ctx.Error(err.Error(), vr.locationToken)
 	}
 	return value, nil
 }
@@ -596,19 +897,79 @@ func (v *nodeFilteredVariable) FilterApplied(name string) bool {
 }
 
 func (v *nodeFilteredVariable) Evaluate(ctx *ExecutionContext) (*Value, error) {
-	value, err := v.resolver.Evaluate(ctx)
+	val, err := v.evaluateVal(ctx)
 	if err != nil {
 		return nil, err
 	}
+	return &val, nil
+}
+
+func (v *nodeFilteredVariable) evaluateVal(ctx *ExecutionContext) (Value, error) {
+	val, err := evalValue(v.resolver, ctx)
+	if err != nil {
+		return Value{}, err
+	}
 
 	for _, filter := range v.filterChain {
-		value, err = filter.Execute(value, ctx)
+		val, err = filter.executeVal(val, ctx)
 		if err != nil {
-			return nil, err
+			return Value{}, err
 		}
 	}
 
-	return value, nil
+	return val, nil
+}
+
+func (v *nodeFilteredVariable) writeTo(ctx *ExecutionContext, writer TemplateWriter) error {
+	val, err := evalValue(v.resolver, ctx)
+	if err != nil {
+		return err
+	}
+
+	lastIdx := len(v.filterChain) - 1
+	for _, filter := range v.filterChain[:lastIdx] {
+		val, err = filter.executeVal(val, ctx)
+		if err != nil {
+			return err
+		}
+	}
+
+	last := v.filterChain[lastIdx]
+	if last.isEscape && ctx.template.set.customEscape == nil && !ctx.template.set.isFilterReplaced(last.name) {
+		if last.parameter != nil {
+			if _, err := evalValue(last.parameter, ctx); err != nil {
+				return err
+			}
+		}
+		s := val.String()
+		if s == "" {
+			return nil
+		}
+		return writeEscapedHTML(writer, s)
+	}
+	if last.strFilter != nil && !ctx.template.set.isFilterReplaced(last.name) {
+		if !ctx.Autoescape && last.isAutoescaping {
+			val.safe = true
+		}
+		var param Value
+		if last.parameter != nil {
+			param, err = evalValue(last.parameter, ctx)
+			if err != nil {
+				return err
+			}
+		}
+		s, safe, err := last.strFilter(val, param)
+		if err != nil {
+			return updateErrorToken(err, ctx.template, last.token)
+		}
+		return writeStringValue(ctx, writer, s, safe)
+	}
+
+	val, err = last.executeVal(val, ctx)
+	if err != nil {
+		return err
+	}
+	return writeValue(ctx, writer, val)
 }
 
 // "[" [expr {, expr}] "]"
@@ -668,13 +1029,15 @@ func (p *Parser) parseNumberLiteral(sign int, numToken *Token, locToken *Token) 
 		if err != nil {
 			return nil, p.Error(err.Error(), locToken)
 		}
-		return &floatResolver{locationToken: locToken, val: float64(sign) * f}, nil
+		val := float64(sign) * f
+		return &floatResolver{locationToken: locToken, val: val, cachedVal: AsValue(val)}, nil
 	}
 	i, err := strconv.Atoi(numToken.Val)
 	if err != nil {
 		return nil, p.Error(err.Error(), numToken)
 	}
-	return &intResolver{locationToken: locToken, val: sign * i}, nil
+	val := sign * i
+	return &intResolver{locationToken: locToken, val: val, cachedVal: asIntValue(val)}, nil
 }
 
 // IDENT | IDENT.(IDENT|NUMBER)... | IDENT[expr]... | "[" [ expr {, expr}] "]"
@@ -694,26 +1057,22 @@ func (p *Parser) parseVariableOrLiteral() (IEvaluator, error) {
 		return p.parseNumberLiteral(1, t, t)
 	case TokenString:
 		p.Consume()
-		sr := &stringResolver{
-			locationToken: t,
-			val:           t.Val,
-		}
-		return sr, nil
+		return newStringResolver(t, t.Val), nil
 	case TokenKeyword:
 		p.Consume()
 		switch t.Val {
 		case "true":
-			br := &boolResolver{
+			return &boolResolver{
 				locationToken: t,
 				val:           true,
-			}
-			return br, nil
+				cachedVal:     valueTrue,
+			}, nil
 		case "false":
-			br := &boolResolver{
+			return &boolResolver{
 				locationToken: t,
 				val:           false,
-			}
-			return br, nil
+				cachedVal:     valueFalse,
+			}, nil
 		default:
 			return nil, p.Error("This keyword is not allowed here.", nil)
 		}
@@ -746,8 +1105,9 @@ func (p *Parser) parseVariableOrLiteral() (IEvaluator, error) {
 	}
 
 	resolver.parts = append(resolver.parts, &variablePart{
-		typ: varTypeIdent,
-		s:   t.Val,
+		typ:  varTypeIdent,
+		s:    t.Val,
+		sVal: reflect.ValueOf(t.Val),
 	})
 	p.Consume() // we consumed the first identifier of the variable name
 
@@ -760,8 +1120,9 @@ variableLoop:
 				switch t2.Typ {
 				case TokenIdentifier:
 					resolver.parts = append(resolver.parts, &variablePart{
-						typ: varTypeIdent,
-						s:   t2.Val,
+						typ:  varTypeIdent,
+						s:    t2.Val,
+						sVal: reflect.ValueOf(t2.Val),
 					})
 					p.Consume() // consume: IDENT
 					continue variableLoop
@@ -855,20 +1216,18 @@ variableLoop:
 	return resolver, nil
 }
 
-func (p *Parser) parseVariableOrLiteralWithFilter() (*nodeFilteredVariable, error) {
-	v := &nodeFilteredVariable{
-		locationToken: p.Current(),
-	}
+func (p *Parser) parseVariableOrLiteralWithFilter() (IEvaluator, error) {
+	locToken := p.Current()
 
 	// Parse the variable name
 	resolver, err := p.parseVariableOrLiteral()
 	if err != nil {
 		return nil, err
 	}
-	v.resolver = resolver
+
+	var filterChain []*filterCall
 
 	// Parse all the filters
-filterLoop:
 	for p.Match(TokenSymbol, "|") != nil {
 		// Parse one single filter
 		filter, err := p.parseFilter()
@@ -881,12 +1240,18 @@ filterLoop:
 			return nil, p.Error(fmt.Sprintf("Usage of filter '%s' is not allowed (sandbox restriction active).", filter.name), nil)
 		}
 
-		v.filterChain = append(v.filterChain, filter)
-
-		continue filterLoop
+		filterChain = append(filterChain, filter)
 	}
 
-	return v, nil
+	if len(filterChain) == 0 {
+		return resolver, nil
+	}
+
+	return &nodeFilteredVariable{
+		locationToken: locToken,
+		resolver:      resolver,
+		filterChain:   filterChain,
+	}, nil
 }
 
 func (p *Parser) parseVariableElement() (INode, error) {
@@ -901,6 +1266,7 @@ func (p *Parser) parseVariableElement() (INode, error) {
 		return nil, err
 	}
 	node.expr = expr
+	node.filtered, _ = expr.(*nodeFilteredVariable)
 
 	if p.Match(TokenSymbol, "}}") == nil {
 		return nil, p.Error("'}}' expected", nil)

@@ -77,7 +77,7 @@ func (node *tagFilterNode) Execute(ctx *ExecutionContext, writer TemplateWriter)
 				return err
 			}
 		} else {
-			param = AsValue(nil)
+			param = valueNil
 		}
 		value, err = ctx.template.set.ApplyFilter(call.name, value, param)
 		if err != nil {

@@ -1,8 +1,9 @@
 package pongo2
 
 import (
-	"bytes"
 	"fmt"
+	"strings"
+	"sync/atomic"
 )
 
 // tagBlockNode represents the {% block %} tag.
@@ -40,8 +41,14 @@ import (
 // The endblock tag can optionally include the block name for clarity:
 //
 //	{% block sidebar %}...{% endblock sidebar %}
+type blockWrappersCache struct {
+	tpl      *Template
+	wrappers []*NodeWrapper
+}
+
 type tagBlockNode struct {
-	name string
+	name  string
+	cache atomic.Pointer[blockWrappersCache]
 }
 
 // getBlockWrappers collects all block wrappers with the same name from the
@@ -71,7 +78,18 @@ func (node *tagBlockNode) Execute(ctx *ExecutionContext, writer TemplateWriter) 
 	}
 
 	// Determine the block to execute
-	blockWrappers := node.getBlockWrappers(tpl)
+	var blockWrappers []*NodeWrapper
+	if c := node.cache.Load(); c != nil && c.tpl == tpl {
+		blockWrappers = c.wrappers
+	} else {
+		blockWrappers = node.getBlockWrappers(tpl)
+		if len(blockWrappers) > 0 {
+			node.cache.Store(&blockWrappersCache{
+				tpl:      tpl,
+				wrappers: blockWrappers,
+			})
+		}
+	}
 	lenBlockWrappers := len(blockWrappers)
 
 	if lenBlockWrappers == 0 {
@@ -105,20 +123,21 @@ func (t tagBlockInformation) Super() (*Value, error) {
 	lenWrappers := len(t.wrappers)
 
 	if lenWrappers == 0 {
-		return AsSafeValue(""), nil
+		return valueSafeEmpty, nil
 	}
 
-	superCtx := NewChildExecutionContext(t.ctx)
+	superCtx := acquireChildExecutionContext(t.ctx)
+	defer releaseChildExecutionContext(superCtx)
 	superCtx.Private["block"] = tagBlockInformation{
 		ctx:      t.ctx,
 		wrappers: t.wrappers[0 : lenWrappers-1],
 	}
 
 	blockWrapper := t.wrappers[lenWrappers-1]
-	buf := bytes.NewBufferString("")
-	err := blockWrapper.Execute(superCtx, &templateWriter{buf})
+	var buf strings.Builder
+	err := blockWrapper.Execute(superCtx, &buf)
 	if err != nil {
-		return AsSafeValue(""), err
+		return valueSafeEmpty, err
 	}
 	return AsSafeValue(buf.String()), nil
 }

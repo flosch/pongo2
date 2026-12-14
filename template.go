@@ -250,6 +250,10 @@ func (tpl *Template) applyWhitespaceOptions() {
 //
 // Returns the root parent template to execute, the execution context, and any error.
 func (tpl *Template) newContextForExecution(context Context) (*Template, *ExecutionContext, error) {
+	return tpl.newContextForExecutionWithDepth(context, nil)
+}
+
+func (tpl *Template) newContextForExecutionWithDepth(context Context, depth *int) (*Template, *ExecutionContext, error) {
 	// Apply TrimBlocks/LStripBlocks exactly once to every template in the
 	// inheritance chain, so the output never depends on which template of the
 	// chain was executed first (e.g. via ExecuteBlocks). sync.Once keeps this
@@ -260,24 +264,28 @@ func (tpl *Template) newContextForExecution(context Context) (*Template, *Execut
 		parent = t
 	}
 
-	// Create context if none is given
-	newContext := make(Context)
-	newContext.Update(tpl.set.Globals)
+	var public Context
+	globals := tpl.set.Globals
+	if len(globals) == 0 {
+		public = context
+	} else if len(context) == 0 {
+		public = globals
+	} else {
+		public = make(Context, len(globals)+len(context))
+		public.Update(globals)
+		public.Update(context)
+	}
 
-	if context != nil {
-		newContext.Update(context)
+	if context != nil && len(public) > 0 {
+		// Check for context name syntax
+		if err := public.checkForValidIdentifiers(); err != nil {
+			return parent, nil, err
+		}
 
-		if len(newContext) > 0 {
-			// Check for context name syntax
-			err := newContext.checkForValidIdentifiers()
-			if err != nil {
-				return parent, nil, err
-			}
-
-			// Check for clashes with macro names
-			for k := range newContext {
-				_, has := tpl.exportedMacros[k]
-				if has {
+		// Check for clashes with macro names
+		if len(tpl.exportedMacros) > 0 {
+			for k := range public {
+				if _, has := tpl.exportedMacros[k]; has {
 					return parent, nil, &Error{
 						Filename:  tpl.name,
 						Sender:    "execution",
@@ -288,9 +296,7 @@ func (tpl *Template) newContextForExecution(context Context) (*Template, *Execut
 		}
 	}
 
-	// Create operational context
-	ctx := newExecutionContext(parent, newContext)
-
+	ctx := acquireRootExecutionContext(parent, public, depth)
 	return parent, ctx, nil
 }
 
@@ -298,55 +304,58 @@ func (tpl *Template) newContextForExecution(context Context) (*Template, *Execut
 // It prepares the execution context and runs the root document node's Execute method.
 // This is the core execution path used by all public Execute* methods.
 func (tpl *Template) execute(context Context, writer TemplateWriter) error {
-	return tpl.executeWithDepth(context, writer, new(int))
+	return tpl.executeWithDepth(context, writer, nil)
 }
 
 // executeWithDepth renders the template, counting nested macro calls and
 // includes in depth.
 func (tpl *Template) executeWithDepth(context Context, writer TemplateWriter, depth *int) error {
-	parent, ctx, err := tpl.newContextForExecution(context)
+	parent, ctx, err := tpl.newContextForExecutionWithDepth(context, depth)
 	if err != nil {
 		return err
 	}
-	ctx.depth = depth
+	defer releaseRootExecutionContext(ctx)
 
 	// Run the selected document
-	if err := parent.root.Execute(ctx, writer); err != nil {
-		return err
-	}
+	return parent.root.Execute(ctx, writer)
+}
 
-	return nil
+func (tpl *Template) estimatedSize() int {
+	return tpl.size + tpl.size/3
+}
+
+var execBufferPool = sync.Pool{
+	New: func() any {
+		return new(bytes.Buffer)
+	},
 }
 
 // executeNested renders the template like ExecuteWriter (nothing is written
 // on error) as part of the render of ctx, sharing its nesting depth.
 func (tpl *Template) executeNested(ctx *ExecutionContext, context Context, writer TemplateWriter) error {
-	buffer := bytes.NewBuffer(make([]byte, 0, int(float64(tpl.size)*1.3)))
-	if err := tpl.executeWithDepth(context, buffer, ctx.depth); err != nil {
-		return err
+	buf := execBufferPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	if est := tpl.estimatedSize(); buf.Cap() < est {
+		buf.Grow(est)
 	}
-	_, err := buffer.WriteTo(writer)
+	err := tpl.executeWithDepth(context, buf, ctx.depth)
+	if err == nil {
+		_, err = buf.WriteTo(writer)
+	}
+	if buf.Cap() <= 64*1024 {
+		buf.Reset()
+		execBufferPool.Put(buf)
+	}
 	return err
 }
 
 // newTemplateWriterAndExecute wraps an io.Writer in a templateWriter and executes.
 // This allows any io.Writer to be used for template output.
 func (tpl *Template) newTemplateWriterAndExecute(context Context, writer io.Writer) error {
-	return tpl.execute(context, &templateWriter{w: writer})
-}
-
-// newBufferAndExecute creates a pre-sized buffer and executes the template into it.
-// The buffer is sized to 130% of the template source size, as templates typically
-// expand during rendering (variables, loops, includes, etc.).
-// Returns the filled buffer or an error if execution fails.
-func (tpl *Template) newBufferAndExecute(context Context) (*bytes.Buffer, error) {
-	// Create output buffer. We assume that the rendered template will be 30%
-	// larger
-	buffer := bytes.NewBuffer(make([]byte, 0, int(float64(tpl.size)*1.3)))
-	if err := tpl.execute(context, buffer); err != nil {
-		return nil, err
+	if tw, ok := writer.(TemplateWriter); ok {
+		return tpl.execute(context, tw)
 	}
-	return buffer, nil
+	return tpl.execute(context, &templateWriter{w: writer})
 }
 
 // ExecuteWriter executes the template with the given context and writes to writer.
@@ -357,15 +366,20 @@ func (tpl *Template) newBufferAndExecute(context Context) (*bytes.Buffer, error)
 // For high-performance scenarios where partial writes on error are acceptable,
 // use ExecuteWriterUnbuffered instead.
 func (tpl *Template) ExecuteWriter(context Context, writer io.Writer) error {
-	buf, err := tpl.newBufferAndExecute(context)
-	if err != nil {
-		return err
+	buf := execBufferPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	if est := tpl.estimatedSize(); buf.Cap() < est {
+		buf.Grow(est)
 	}
-	_, err = buf.WriteTo(writer)
-	if err != nil {
-		return err
+	err := tpl.execute(context, buf)
+	if err == nil {
+		_, err = buf.WriteTo(writer)
 	}
-	return nil
+	if buf.Cap() <= 64*1024 {
+		buf.Reset()
+		execBufferPool.Put(buf)
+	}
+	return err
 }
 
 // ExecuteWriterUnbuffered executes the template and writes directly to the writer
@@ -387,9 +401,8 @@ func (tpl *Template) ExecuteWriterUnbuffered(context Context, writer io.Writer) 
 // Context can be nil for templates that don't require variables.
 // Returns nil and an error if template execution fails.
 func (tpl *Template) ExecuteBytes(context Context) ([]byte, error) {
-	// Execute template
-	buffer, err := tpl.newBufferAndExecute(context)
-	if err != nil {
+	buffer := bytes.NewBuffer(make([]byte, 0, tpl.estimatedSize()))
+	if err := tpl.execute(context, buffer); err != nil {
 		return nil, err
 	}
 	return buffer.Bytes(), nil
@@ -400,13 +413,12 @@ func (tpl *Template) ExecuteBytes(context Context) ([]byte, error) {
 // Context can be nil for templates that don't require variables.
 // Returns an empty string and an error if template execution fails.
 func (tpl *Template) Execute(context Context) (string, error) {
-	// Execute template
-	buffer, err := tpl.newBufferAndExecute(context)
-	if err != nil {
+	var sb strings.Builder
+	sb.Grow(tpl.estimatedSize())
+	if err := tpl.execute(context, &sb); err != nil {
 		return "", err
 	}
-
-	return buffer.String(), nil
+	return sb.String(), nil
 }
 
 // ExecuteBlocks executes only the specified named blocks and returns their rendered
@@ -421,11 +433,14 @@ func (tpl *Template) Execute(context Context) (string, error) {
 // Blocks not found in the template (or its parents) are omitted from the result.
 // The method walks up the template inheritance chain to find all requested blocks.
 func (tpl *Template) ExecuteBlocks(context Context, blocks []string) (map[string]string, error) {
-	var parents []*Template
-	result := make(map[string]string)
+	if len(blocks) == 0 {
+		return map[string]string{}, nil
+	}
+	result := make(map[string]string, len(blocks))
 
-	parent := tpl
-	for parent != nil {
+	var parentsBuf [8]*Template
+	parents := parentsBuf[:0]
+	for parent := tpl; parent != nil; parent = parent.parent {
 		// We only want to execute the template if it has a block we want
 		for _, block := range blocks {
 			if _, ok := parent.blocks[block]; ok {
@@ -433,11 +448,10 @@ func (tpl *Template) ExecuteBlocks(context Context, blocks []string) (map[string
 				break
 			}
 		}
-		parent = parent.parent
 	}
 
+	var sb strings.Builder
 	for _, t := range parents {
-		var buffer *bytes.Buffer
 		var ctx *ExecutionContext
 		var err error
 		for _, blockName := range blocks {
@@ -445,10 +459,6 @@ func (tpl *Template) ExecuteBlocks(context Context, blocks []string) (map[string
 				continue
 			}
 			if blockWrapper, ok := t.blocks[blockName]; ok {
-				// assign the buffer if we haven't done so
-				if buffer == nil {
-					buffer = bytes.NewBuffer(make([]byte, 0, int(float64(t.size)*1.3)))
-				}
 				// assign the context if we haven't done so
 				if ctx == nil {
 					_, ctx, err = t.newContextForExecution(context)
@@ -456,13 +466,16 @@ func (tpl *Template) ExecuteBlocks(context Context, blocks []string) (map[string
 						return nil, err
 					}
 				}
-				bErr := blockWrapper.Execute(ctx, buffer)
-				if bErr != nil {
+				sb.Reset()
+				if bErr := blockWrapper.Execute(ctx, &sb); bErr != nil {
+					releaseRootExecutionContext(ctx)
 					return nil, bErr
 				}
-				result[blockName] = buffer.String()
-				buffer.Reset()
+				result[blockName] = sb.String()
 			}
+		}
+		if ctx != nil {
+			releaseRootExecutionContext(ctx)
 		}
 		// We have found all blocks
 		if len(blocks) == len(result) {

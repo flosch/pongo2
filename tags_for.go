@@ -79,23 +79,26 @@ type tagForLoopInformation struct {
 // If the object is empty, it renders the empty wrapper (if present).
 func (node *tagForNode) Execute(ctx *ExecutionContext, writer TemplateWriter) (forError error) {
 	// Backup forloop (as parentloop in public context), key-name and value-name
-	forCtx := NewChildExecutionContext(ctx)
+	forCtx := acquireChildExecutionContext(ctx)
+	defer releaseChildExecutionContext(forCtx)
+
 	parentloop := forCtx.Private["forloop"]
 
-	// Create loop struct
-	loopInfo := &tagForLoopInformation{
+	// Reuse loop struct on child context
+	forCtx.forLoop = tagForLoopInformation{
 		First: true,
 	}
+	loopInfo := &forCtx.forLoop
 
 	// Is it a loop in a loop?
 	if parentloop != nil {
 		loopInfo.Parentloop = parentloop.(*tagForLoopInformation)
 	}
 
-	// Register loopInfo in public context
+	// Register loopInfo in private context
 	forCtx.Private["forloop"] = loopInfo
 
-	obj, err := node.objectEvaluator.Evaluate(forCtx)
+	obj, err := evalValue(node.objectEvaluator, forCtx)
 	if err != nil {
 		return err
 	}
