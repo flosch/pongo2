@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/flosch/pongo2/v7"
@@ -26,12 +27,16 @@ var errUsage = errors.New("invalid usage")
 
 // config holds the parsed command-line flags.
 type config struct {
-	format       string
-	defines      stringList
-	outfile      string
-	autoescape   bool
-	trimBlocks   bool
-	lstripBlocks bool
+	format         string
+	defines        stringList
+	outfile        string
+	autoescape     bool
+	trimBlocks     bool
+	lstripBlocks   bool
+	banTags        stringList
+	banFilters     stringList
+	banMethodCalls bool
+	limits         pongo2.Limits
 }
 
 // stringList collects the values of a repeatable flag.
@@ -79,9 +84,15 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	fs.StringVar(&cfg.format, "f", "auto", "shorthand for -format")
 	fs.Var(&cfg.defines, "D", "set a variable as `key=value`; repeatable, dots in the key nest")
 	fs.StringVar(&cfg.outfile, "o", "", "write the output to `file` instead of stdout")
-	fs.BoolVar(&cfg.autoescape, "autoescape", false, "HTML-escape values")
+	fs.BoolVar(&cfg.autoescape, "autoescape", false, "HTML-escape values; -autoescape=false turns it off again")
 	fs.BoolVar(&cfg.trimBlocks, "trim-blocks", false, "remove the first newline after a tag")
 	fs.BoolVar(&cfg.lstripBlocks, "lstrip-blocks", false, "strip spaces and tabs in front of a tag")
+	fs.Var(&cfg.banTags, "ban-tag", "refuse templates that use the `tag`; repeatable or comma-separated")
+	fs.Var(&cfg.banFilters, "ban-filter", "refuse templates that use the `filter`; repeatable or comma-separated")
+	fs.BoolVar(&cfg.banMethodCalls, "ban-method-calls", false, "refuse calls to methods of values, such as times")
+	fs.IntVar(&cfg.limits.MaxSteps, "max-steps", 0, "stop after `n` nodes and loop iterations; 0: no limit")
+	fs.IntVar(&cfg.limits.MaxOutputBytes, "max-output-bytes", 0, "stop after `n` bytes of output; 0: no limit")
+	fs.IntVar(&cfg.limits.MaxValueBytes, "max-value-bytes", 0, "stop when a template creates a string or list over `n` bytes; 0: no limit")
 
 	positional, err := parseArgs(fs, args)
 	if errors.Is(err, flag.ErrHelp) {
@@ -154,7 +165,7 @@ func checkArgs(format string, positional []string) error {
 }
 
 // loadTemplate parses the named template file, or stdin for "-", with the
-// command's escaping and whitespace options.
+// command's escaping, whitespace and sandbox options.
 func loadTemplate(name string, stdin io.Reader, cfg config) (*pongo2.Template, error) {
 	loader, err := pongo2.NewLocalFileSystemLoader("")
 	if err != nil {
@@ -164,6 +175,9 @@ func loadTemplate(name string, stdin io.Reader, cfg config) (*pongo2.Template, e
 	set.SetAutoescape(cfg.autoescape)
 	set.Options.TrimBlocks = cfg.trimBlocks
 	set.Options.LStripBlocks = cfg.lstripBlocks
+	if err := restrict(set, cfg); err != nil {
+		return nil, err
+	}
 	var tpl *pongo2.Template
 	if name == "-" {
 		var src []byte
@@ -178,6 +192,42 @@ func loadTemplate(name string, stdin io.Reader, cfg config) (*pongo2.Template, e
 		return nil, fmt.Errorf("parse template: %w", err)
 	}
 	return tpl, nil
+}
+
+// restrict applies the bans and render limits of cfg to set.
+func restrict(set *pongo2.TemplateSet, cfg config) error {
+	if err := ban("-ban-tag", cfg.banTags, set.BanTag); err != nil {
+		return err
+	}
+	if err := ban("-ban-filter", cfg.banFilters, set.BanFilter); err != nil {
+		return err
+	}
+	if cfg.banMethodCalls {
+		if err := set.BanMethodCalls(); err != nil {
+			return fmt.Errorf("-ban-method-calls: %w", err)
+		}
+	}
+	if err := set.SetLimits(cfg.limits); err != nil {
+		return fmt.Errorf("set limits: %w", err)
+	}
+	return nil
+}
+
+// ban calls banFn once for every distinct name in the comma-separated values of flagName.
+func ban(flagName string, values []string, banFn func(string) error) error {
+	var names []string
+	for _, v := range values {
+		for name := range strings.SplitSeq(v, ",") {
+			names = append(names, strings.TrimSpace(name))
+		}
+	}
+	slices.Sort(names)
+	for _, name := range slices.Compact(names) {
+		if err := banFn(name); err != nil {
+			return fmt.Errorf("%s: %w", flagName, err)
+		}
+	}
+	return nil
 }
 
 // writeOutput writes out to stdout, or to the named file if name is not empty.

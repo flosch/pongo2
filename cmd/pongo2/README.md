@@ -33,11 +33,21 @@ stdin can be read only once. The result goes to stdout unless `-o` is given.
 | `-autoescape` | HTML-escape values; off by default |
 | `-trim-blocks` | Remove the first newline after a tag |
 | `-lstrip-blocks` | Strip spaces and tabs in front of a tag at the start of a line |
+| `-ban-tag` *tag* | Refuse templates that use *tag*; repeatable or comma-separated: `-ban-tag include,ssi` |
+| `-ban-filter` *filter* | Refuse templates that use *filter*; repeatable or comma-separated |
+| `-ban-method-calls` | Refuse calls to methods of values, such as `{{ date.Year }}` on a TOML date |
+| `-max-steps` *n* | Stop rendering after *n* nodes and loop iterations |
+| `-max-output-bytes` *n* | Stop rendering after *n* bytes of output |
+| `-max-value-bytes` *n* | Stop rendering when the template creates a string or list larger than *n* bytes |
 | `-h` | Show the help |
 
 Flags may also follow the file arguments, as in
 `pongo2 page.tpl data.yaml -D title=Home`. After `--`, all arguments are
 files, even those starting with `-`.
+
+The bans and limits are off by default; a limit of 0 means no limit. Switch a
+boolean flag off again with `=false`, as in `-autoescape=false`, for example to
+override a flag that a shell alias sets. [Sandbox](#sandbox) shows them in use.
 
 ## Examples
 
@@ -153,9 +163,10 @@ is usually not HTML; see [Security](#security) for rendering untrusted data.
 
 ## Security
 
-Templates are trusted input, like shell scripts: `{% include %}`,
-`{% extends %}`, `{% import %}` and `{% ssi %}` can read any file you can
-read. Never build their file names from untrusted data.
+Like shell scripts, templates are trusted input unless you restrict them:
+`{% include %}`, `{% extends %}`, `{% import %}` and `{% ssi %}` can read any
+file you can read. Never build their file names from untrusted data, or ban
+these tags as shown in [Sandbox](#sandbox).
 
 Data may come from untrusted sources, such as an API response piped from
 `curl`:
@@ -177,6 +188,34 @@ Data may come from untrusted sources, such as an API response piped from
 redirection does, and an existing file keeps its permissions. Create the file
 with restrictive permissions first, or run with `umask 077`, when the output
 contains secrets.
+
+### Sandbox
+
+Restrict templates you do not fully trust with pongo2's sandbox features:
+
+```sh
+pongo2 -autoescape \
+  -ban-tag include,import,ssi,extends,autoescape -ban-filter safe,safeseq \
+  -ban-method-calls \
+  -max-steps 100000 -max-output-bytes 1048576 -max-value-bytes 65536 \
+  user.tpl data.json
+```
+
+- Banning `include`, `import`, `ssi` and `extends` keeps the template from
+  reading other files.
+- Banning the `autoescape` tag and the `safe` and `safeseq` filters keeps the
+  template from switching off `-autoescape`.
+- Templates that use a banned tag or filter, or call a method with
+  `-ban-method-calls`, fail with exit status 1 before anything is written.
+- The limits stop a render that runs too long or builds too much output, for
+  example with nested loops. Output is written only after the render succeeds.
+- Macro calls and includes may nest at most 1,000 levels deep, and so may
+  tags and expressions; these limits are always on.
+
+This is not a real sandbox: the template runs in the `pongo2` process with
+your permissions, and the bans only refuse tag, filter and method names. Run
+the command in a container or under an unprivileged user as well when
+templates come from people you do not trust.
 
 ## Exit status
 

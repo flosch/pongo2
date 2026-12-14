@@ -24,6 +24,9 @@
 // -autoescape is given, because its output is usually not HTML.
 //
 // Templates are trusted input: they can include any file the user can read.
+// For templates that are not, -ban-tag, -ban-filter and -ban-method-calls
+// refuse tags, filters and method calls, and -max-steps, -max-output-bytes
+// and -max-value-bytes bound a render; all are off by default.
 // Data may be untrusted: it is never evaluated as template code, XML entities
 // are not resolved, nesting is limited, and error messages do not repeat
 // values from .env files or -D arguments.
