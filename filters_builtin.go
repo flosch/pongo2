@@ -598,8 +598,20 @@ func filterEscape(in *Value, param *Value) (*Value, error) {
 //
 // Output: "&lt;b&gt;Bold text&lt;/b&gt;"
 func filterSafe(in *Value, param *Value) (*Value, error) {
-	// Mark the value itself so it stays safe when stored via set/with/macro args.
-	return &Value{val: in.val, safe: true}, nil
+	// Only strings are marked (like Django's stringfilter): a marked map or
+	// struct would pass its safe flag on to every field read through it.
+	if in.IsString() {
+		// Mark the value itself so it stays safe when stored via set/with/macro args.
+		return &Value{val: in.val, safe: true}, nil
+	}
+	// A fmt.Stringer becomes its safe string, like Django's str() conversion.
+	// Nil pointers are skipped: calling String() on them may panic.
+	if !in.IsNil() && in.val.CanInterface() {
+		if _, ok := in.val.Interface().(fmt.Stringer); ok {
+			return AsSafeValue(in.String()), nil
+		}
+	}
+	return in, nil
 }
 
 // filterEscapejs escapes characters for safe use in JavaScript string literals.

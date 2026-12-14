@@ -4749,3 +4749,43 @@ func TestFilterUrlizeEscapesUnsafeInput(t *testing.T) {
 		{"email inside URL is not linked again", "{{ d|urlize }}", "http://user@example.com/x", `<a href="http://user@example.com/x" rel="nofollow">http://user@example.com/x</a>`},
 	})
 }
+
+// TestFilterSafeOnlyMarksStrings ensures |safe on a map or struct does not make
+// the fields read through it bypass autoescape.
+func TestFilterSafeOnlyMarksStrings(t *testing.T) {
+	m := map[string]string{"bio": "<b>x</b>"}
+	runFilterEscapingCases(t, []filterEscapingCase{
+		{"string stays safe via set", "{% set x = d|safe %}{{ x }}", "<b>x</b>", "<b>x</b>"},
+		{"map field via set is escaped", "{% set u = d|safe %}{{ u.bio }}", m, "&lt;b&gt;x&lt;/b&gt;"},
+		{"map field via with is escaped", "{% with u=d|safe %}{{ u.bio }}{% endwith %}", m, "&lt;b&gt;x&lt;/b&gt;"},
+		{"map field into linebreaksbr is escaped", "{% set u = d|safe %}{{ u.bio|linebreaksbr }}", m, "&lt;b&gt;x&lt;/b&gt;"},
+	})
+}
+
+// safeFilterStringer is a struct whose String() returns trusted HTML.
+type safeFilterStringer struct{ Bio string }
+
+// String returns the bio wrapped in a bold tag.
+func (s safeFilterStringer) String() string { return "<b>" + s.Bio + "</b>" }
+
+// TestFilterSafeConvertsStringers ensures |safe turns a fmt.Stringer into its
+// safe string (like Django's str() conversion) instead of leaving it unmarked.
+func TestFilterSafeConvertsStringers(t *testing.T) {
+	out, err := filterSafe(AsValue(safeFilterStringer{Bio: "hi"}), nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !out.safe || !out.IsString() || out.String() != "<b>hi</b>" {
+		t.Errorf("got safe=%v string=%v %q, want safe string %q", out.safe, out.IsString(), out.String(), "<b>hi</b>")
+	}
+}
+
+// TestFilterSafeNilStringerPointer ensures |safe on a nil pointer to a
+// fmt.Stringer renders empty instead of panicking.
+func TestFilterSafeNilStringerPointer(t *testing.T) {
+	var p *safeFilterStringer
+	runFilterEscapingCases(t, []filterEscapingCase{
+		{"output", "{{ d|safe }}", p, ""},
+		{"via set", "{% set x = d|safe %}{{ x }}", p, ""},
+	})
+}
