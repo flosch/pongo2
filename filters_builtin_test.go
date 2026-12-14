@@ -771,6 +771,19 @@ func TestFilterUnorderedListNested(t *testing.T) {
 			context:  Context{"items": []string{"A", "B", "C"}},
 			expected: "\t<li>A</li>\n\t<li>B</li>\n\t<li>C</li>",
 		},
+		{
+			name:     "nested list literal",
+			template: `{{ ["States", ["Kansas", ["Lawrence", "Topeka"], "Illinois"]]|unordered_list }}`,
+			expected: "\t<li>States\n\t<ul>\n" +
+				"\t\t<li>Kansas\n\t\t<ul>\n\t\t\t<li>Lawrence</li>\n\t\t\t<li>Topeka</li>\n\t\t</ul>\n\t\t</li>\n" +
+				"\t\t<li>Illinois</li>\n\t</ul>\n\t</li>",
+		},
+		{
+			name:     "nested list literal in a variable escapes items",
+			template: `{% with l=[name, [child]] %}{{ l|unordered_list }}{% endwith %}`,
+			context:  Context{"name": "A", "child": "<b>"},
+			expected: "\t<li>A\n\t<ul>\n\t\t<li>&lt;b&gt;</li>\n\t</ul>\n\t</li>",
+		},
 	}
 
 	for _, tt := range tests {

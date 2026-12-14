@@ -3076,6 +3076,133 @@ func TestBugJoinEscapesOnlyUnsafeItems(t *testing.T) {
 	})
 }
 
+// TestBugListLiteralItemsAreEscaped tests that items taken out of a list
+// literal are escaped unless they are marked safe themselves.
+// Bug: list literals were marked safe as a whole, so filters that keep the
+// safe marking of their input, such as last, random and slice, rendered
+// untrusted items unescaped (XSS).
+func TestBugListLiteralItemsAreEscaped(t *testing.T) {
+	tests := []struct {
+		name     string
+		template string
+		expected string
+	}{
+		{name: "last", template: `{{ [x]|last }}`, expected: "&lt;b&gt;"},
+		{name: "random", template: `{{ [x]|random }}`, expected: "&lt;b&gt;"},
+		{name: "slice", template: `{{ [x]|slice:":1"|last }}`, expected: "&lt;b&gt;"},
+		{name: "default", template: `{{ [x]|default:"z"|last }}`, expected: "&lt;b&gt;"},
+		{name: "with", template: `{% with l=[x] %}{{ l|last }}{% endwith %}`, expected: "&lt;b&gt;"},
+		{name: "set", template: `{% set l = [x] %}{{ l|last }}`, expected: "&lt;b&gt;"},
+		{name: "macro argument", template: `{% macro m(l) %}{{ l|last }}{% endmacro %}{{ m([x]) }}`, expected: "&lt;b&gt;"},
+		{name: "item marked safe", template: `{{ [x|safe]|last }}`, expected: "<b>"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tpl, err := pongo2.FromString(tt.template)
+			if err != nil {
+				t.Fatalf("parse error: %v", err)
+			}
+			result, err := tpl.Execute(pongo2.Context{"x": "<b>"})
+			if err != nil {
+				t.Fatalf("execute error: %v", err)
+			}
+			if result != tt.expected {
+				t.Errorf("got %q, want %q", result, tt.expected)
+			}
+		})
+	}
+}
+
+// TestBugUnorderedListEscapesOnlyUnsafeItems tests that unordered_list escapes
+// only the items not marked safe under autoescape, like Django, and nothing
+// while autoescape is off.
+// Bug: unordered_list escaped every item, so items of safeseq were escaped
+// and items of escapeseq escaped twice, even with autoescape off.
+func TestBugUnorderedListEscapesOnlyUnsafeItems(t *testing.T) {
+	tests := []struct {
+		name     string
+		template string
+		expected string
+	}{
+		{name: "unsafe items", template: `{{ l|unordered_list }}`, expected: "\t<li>&lt;b&gt;</li>\n\t<li>a&amp;b</li>"},
+		{name: "safeseq", template: `{{ l|safeseq|unordered_list }}`, expected: "\t<li><b></li>\n\t<li>a&b</li>"},
+		{name: "escapeseq", template: `{{ l|escapeseq|unordered_list }}`, expected: "\t<li>&lt;b&gt;</li>\n\t<li>a&amp;b</li>"},
+		{name: "safe and unsafe items", template: `{{ [x|safe, x]|unordered_list }}`, expected: "\t<li><b></li>\n\t<li>&lt;b&gt;</li>"},
+		{name: "nested safe item", template: `{{ ["a", [x|safe]]|unordered_list }}`, expected: "\t<li>a\n\t<ul>\n\t\t<li><b></li>\n\t</ul>\n\t</li>"},
+		{name: "autoescape off", template: `{% autoescape off %}{{ l|unordered_list }}{% endautoescape %}`, expected: "\t<li><b></li>\n\t<li>a&b</li>"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tpl, err := pongo2.FromString(tt.template)
+			if err != nil {
+				t.Fatalf("parse error: %v", err)
+			}
+			result, err := tpl.Execute(pongo2.Context{"l": []string{"<b>", "a&b"}, "x": "<b>"})
+			if err != nil {
+				t.Fatalf("execute error: %v", err)
+			}
+			if result != tt.expected {
+				t.Errorf("got %q, want %q", result, tt.expected)
+			}
+		})
+	}
+}
+
+// TestBugWrappedListItemsKeepTheirType tests that items held as *Value, as
+// list literals hold them, behave like the values they wrap.
+// Bug: type checks stopped at the *Value wrapper, so `in` and == never
+// matched such items, nested list literals were no lists for filters, and
+// numbers, maps and times in list literals were neither numbers, maps nor
+// times.
+func TestBugWrappedListItemsKeepTheirType(t *testing.T) {
+	tests := []struct {
+		name     string
+		template string
+		expected string
+	}{
+		{name: "in string list", template: `{% if "a" in ["a", "b"] %}yes{% else %}no{% endif %}`, expected: "yes"},
+		{name: "in number list", template: `{% if 2 in [1, 2] %}yes{% else %}no{% endif %}`, expected: "yes"},
+		{name: "in variable list", template: `{% if x in [x] %}yes{% else %}no{% endif %}`, expected: "yes"},
+		{name: "not in list", template: `{% if "c" in ["a", "b"] %}yes{% else %}no{% endif %}`, expected: "no"},
+		{name: "in Go slice of safe values", template: `{% if "a" in safeitems %}yes{% else %}no{% endif %}`, expected: "yes"},
+		{name: "equal item", template: `{% if [x]|first == x %}yes{% else %}no{% endif %}`, expected: "yes"},
+		{name: "nested last", template: `{{ [[x]]|last|last }}`, expected: "&lt;b&gt;"},
+		{name: "nested last keeps safe item", template: `{{ [[x|safe]]|last|last }}`, expected: "<b>"},
+		{name: "nested length", template: `{{ [["a", "b"]]|first|length }}`, expected: "2"},
+		{name: "nested join", template: `{{ [["a", "b"]]|first|join:"," }}`, expected: "a,b"},
+		{name: "number arithmetic", template: `{{ ([1]|first) + 1 }}`, expected: "2"},
+		{name: "sorted numbers", template: `{% for n in [3, 10, 2] sorted %}{{ n }},{% endfor %}`, expected: "2,3,10,"},
+		{name: "dictsort maps", template: `{% for m in [m2, m1]|dictsort:"k" %}{{ m.k }}{% endfor %}`, expected: "12"},
+		{name: "date", template: `{{ [day]|first|date:"2006-01-02" }}`, expected: "2026-12-14"},
+		{name: "nil item", template: `{{ [nil]|first|default:"empty" }}`, expected: "empty"},
+	}
+	ctx := pongo2.Context{
+		"x":         "<b>",
+		"m1":        map[string]int{"k": 1},
+		"m2":        map[string]int{"k": 2},
+		"safeitems": []any{pongo2.AsSafeValue("a")},
+		"day":       time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC),
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tpl, err := pongo2.FromString(tt.template)
+			if err != nil {
+				t.Fatalf("parse error: %v", err)
+			}
+			result, err := tpl.Execute(ctx)
+			if err != nil {
+				t.Fatalf("execute error: %v", err)
+			}
+			if result != tt.expected {
+				t.Errorf("got %q, want %q", result, tt.expected)
+			}
+		})
+	}
+}
+
 // TestBugSafeFilterChainLikeDjango tests that autoescaping depends on whether
 // the final value is marked safe, like Django: filters keep the safe marking
 // only if Django declares them is_safe=True (or they return their input);
