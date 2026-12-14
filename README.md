@@ -62,6 +62,26 @@ Please use the [issue tracker](https://github.com/flosch/pongo2/issues) if you'r
 </html>
 ```
 
+## Command-line tool
+
+The `pongo2` command renders a template with data from JSON, YAML, TOML, XML or
+`.env` files, or from `-D key=value` arguments. It is a separate module, so the
+library itself keeps no third-party dependencies:
+
+```sh
+go install github.com/flosch/pongo2/cmd/pongo2@latest
+
+pongo2 nginx.conf.tpl defaults.yaml prod.toml -D server.port=8080 -o nginx.conf
+curl -s https://example.com/data.json | pongo2 report.tpl -
+echo 'Hello {{ name }}!' | pongo2 - -D name=World
+```
+
+`-` reads the template or one data file from stdin. Data files are merged in
+order and `-D` values are applied last; the format follows the file extension,
+`-format` sets it. XML is mapped like Python's xmltodict (`{{ root["@attr"] }}`).
+Values are not HTML-escaped unless `-autoescape` is given. Run `pongo2 -h` for
+all flags.
+
 ## Documentation
 
 - [Getting Started](docs/getting-started.md) - Installation, basic usage, and first steps
