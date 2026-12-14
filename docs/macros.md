@@ -382,14 +382,14 @@ Each macro should do one thing well:
 ### 2. Use Meaningful Default Values
 
 ```django
-{% macro pagination(current, total, url_pattern="/page/{page}") %}
+{% macro pagination(current, total, url_prefix="/page/") %}
   <nav class="pagination">
     {% if current > 1 %}
-      <a href="{{ url_pattern|replace:"{page}":(current-1)|string }}">Previous</a>
+      <a href="{{ url_prefix }}{{ current - 1 }}">Previous</a>
     {% endif %}
     <span>Page {{ current }} of {{ total }}</span>
     {% if current < total %}
-      <a href="{{ url_pattern|replace:"{page}":(current+1)|string }}">Next</a>
+      <a href="{{ url_prefix }}{{ current + 1 }}">Next</a>
     {% endif %}
   </nav>
 {% endmacro %}
@@ -397,10 +397,10 @@ Each macro should do one thing well:
 
 ### 3. Document Complex Macros
 
-Use comments to document macro purpose and arguments:
+Use comments to document macro purpose and arguments. `{# #}` comments must fit on one line, so use `{% comment %}` for longer ones:
 
 ```django
-{#
+{% comment %}
   Renders a form input field with label and error handling.
 
   Arguments:
@@ -410,7 +410,7 @@ Use comments to document macro purpose and arguments:
     value    - Current value (default: "")
     error    - Error message to display (default: none)
     required - Whether field is required (default: false)
-#}
+{% endcomment %}
 {% macro form_field(name, label, type="text", value="", error="", required=false) %}
   <div class="form-group{% if error %} has-error{% endif %}">
     <label for="{{ name }}">
@@ -509,12 +509,13 @@ templates/
     {{ alert(error_message, type="danger", dismissible=true) }}
   {% endif %}
 
+  {# {{ }} must fit on one line, so longer arguments are set first #}
+  {% set orders_badge = badge("+" + new_orders + " new", color="success") %}
+  {% set growth_badge = badge(growth|floatformat:1 + "%", color="info") %}
   <div class="row">
-    {{ card("Users", user_count|string + " registered users") }}
-    {{ card("Orders", order_count|string + " orders today",
-            footer=badge("+" + new_orders|string + " new", color="success")) }}
-    {{ card("Revenue", "$" + revenue|floatformat:2,
-            footer=badge(growth|floatformat:1 + "%", color="info")) }}
+    {{ card("Users", user_count + " registered users") }}
+    {{ card("Orders", order_count + " orders today", footer=orders_badge) }}
+    {{ card("Revenue", "$" + revenue|floatformat:2, footer=growth_badge) }}
   </div>
 {% endblock %}
 ```
