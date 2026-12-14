@@ -8,6 +8,20 @@
 - **Named macro arguments**: Call macros with `name=value` arguments after the positional ones, like in Jinja2, e.g. `{{ input("pw", type="password") }}`. Before, this was a parse error (#260).
 - **Filters on grouped expressions**: Apply filters to a parenthesized expression, e.g. `{{ ("http://" + host)|urlencode }}`. Before, this was a parse error (#256).
 
+### Security
+
+- **Autoescape & XSS**:
+  - Stop marking in-template list literals `[...]` safe and stop propagating container safety in `last`, `random`, and non-string `slice`, preventing raw XSS such as `{{ [user_input]|random }}`.
+  - Escape output of `{% filter %}` through the standard autoescaping writer (`writeValue`), guard nil filter returns, preserve safety on `upper`, and skip autoescaping filters when `{% autoescape off %}` is active.
+  - Restrict `safeseq` to string values and reset `isSafe` on field, map-key, and index traversal so marking a container safe never bypasses escaping of its fields or elements.
+  - Pass the call-site `ExecutionContext` into macros and `block.Super`, propagate active `{% autoescape %}` state into `{% include %}` and `{% ssi ... parsed %}`, and only mark macro / `block.Super` results safe when autoescaping was enabled.
+  - Apply `BanFilter("escape")` and `ReplaceFilter("escape", ...)` consistently to the `|e` alias (and vice versa), look up replaced filters dynamically after compilation, and clear built-in autoescaping status on replaced filters.
+  - Escape `$` (`\u0024`) and literal `\\` in `escapejs` so outputs are safe inside JavaScript template literals.
+  - Rewrite `removetags` as a single-pass quote-aware HTML scanner that handles HTML5 `/` attribute separators, quoted `>`, and null bytes without per-call regex compilation.
+- **Resource limits & DoS**:
+  - Enforce `Limits.MaxValueBytes` on slice-returning filters (e.g., `|add:` on slices, `make_list`, `split`, `dictsort`), fix `join` byte estimation for single-element lists and empty separators, bound `Template.estimatedSize()` by `MaxOutputBytes`, and bound `Value.getResolvedValue` pointer/interface dereferencing depth to prevent infinite loops on cyclic pointers.
+  - Count execution steps in macro calls (`MaxSteps`) and `{% lorem %}` iterations, reject overflowing `{% lorem %}` counts, fix O(n²) scanning in `striptags`, and validate `{% ssi %}` arguments before I/O while bounding plaintext reads by `MaxOutputBytes` and enforcing render-depth limits in `parsed` mode.
+
 ### Bug Fixes
 
 - **[Backwards-Incompatible]** **Comparisons**: `<`, `<=`, `>` and `>=` compare two strings lexically and are false between a string and a non-string, like Django. Before, strings were converted to integers, so `{{ "abc" < "abd" }}` was false and numeric strings compared as numbers (`"10" > "9"`, `"5" < 9`); use `|integer` for that (#262).
@@ -16,6 +30,32 @@
 - **[Backwards-Incompatible]** **`add`**: Behave like Django: convert both values to integers like Python's `int()` first, so `{{ "10"|add:5 }}` renders `15` instead of `105`, `{{ "1"|add:"2" }}` renders `3`. Unlike Django, a float operand still makes a float sum instead of truncating (`{{ 3.5|add:2.1 }}` renders `5.600000`). Otherwise strings are concatenated and lists joined, and other combinations such as `{{ 5|add:"text" }}` render an empty string. The `+` operator still concatenates when an operand is a string (#342).
 - **[Backwards-Incompatible]** **`floatformat`**: Behave like Django: round half up on the decimal representation of the number (`{{ 4.25|floatformat:1 }}` renders `4.3` instead of `4.2`, `{{ 34.5|floatformat:0 }}` renders `35` instead of `34`) and drop the sign of a zero result (`0.00` instead of `-0.00`). Strings are read exactly, beyond float64 precision. Support the `g` (thousands separators) and `u` argument suffixes. Values that are not numbers render an empty string instead of `0`; an argument that is not an integer, infinities, NaN and numbers with more than 200 digits render the value unchanged.
 - **`Value.Iterate`/`IterateOrder`**: Accept a nil `empty` callback instead of panicking for empty or non-iterable values (#146).
+- **Concurrency & caching**: Synchronize `TemplateSet` configuration methods (`BanTag`, `BanFilter`, `BanMethodCalls`, `SetLimits`, `Register*`, `Replace*`, `AddLoader`, `SetAutoescape`) and `LocalFilesystemLoader.SetBaseDir`; compile templates outside `templateCacheMutex` in `FromCache` to avoid re-entrant deadlocks; run `whitespaceOnce` across the full inheritance chain in `ExecuteBlocks` to fix a data race on `Token.Val` and order-dependent output.
+- **Crash & panic safety**:
+  - Guard overwritten `forloop` variables in `{% for %}` instead of panicking on unchecked type assertions.
+  - Guard uncomparable dynamic values (`reflect.Value.Comparable()`), typed-nil pointers, unhashable map keys, named string map keys, and nil-pointer value-receiver methods in `Value` and variable resolution.
+  - Return errors instead of panicking in `RenderTemplateString`/`RenderTemplateBytes`/`RenderTemplateFile`; guard nil arguments in `ApplyFilter`, `Register*`/`Replace*`, `AddLoader`, `Options.Update`, `Context.Update`, `Error.Error`, and `Error.updateFromTokenIfNeeded`.
+- **Nested `*Value` unwrapping & `Value` comparisons**: Unwrap nested `*Value` containers consistently (fixing `in`, `first`, `random`, `dictsort`, `unordered_list`, and `json_script` on in-template list literals and `safeseq`/`escapeseq` slices); fix exact `uint64`/signed integer comparisons, `*string`/`*time.Time` pointer dereferencing, `Value.Integer()` precision/NaN/Inf handling, strict weak ordering in sorted iteration, and `GetItem` integer overflow checks.
+- **Lexer & expression parser**:
+  - Fix lexer fallthrough after consecutive `{# ... #}` comments and `{% verbatim %}` tags, preserve whitespace inside `{% verbatim %}` under trim markers, accept flexible verbatim spacing, report unrecognized characters in `stateCode`, handle trailing `\` at EOF, and make `Token.String()` rune-safe.
+  - Fix unary minus precedence (`{{ -5|add:10 }}`, `{{ -5|escape }}`, `{{ 0 + -2 ^ 2 }}`, `{{ 2 * -x }}`, `{{ --x }}`), support Python/Django chained relational comparisons (`1 < 2 < 3`) and `not in`, return `false` for non-orderable types in `<`/`<=`/`>`/`>=`, compute float `%` with `math.Mod`, parse empty list literals `[]`, chained calls `f(a)(b)`, typed-nil call arguments, and `math.MinInt64` literals.
+- **Template inheritance, loaders & error reporting**:
+  - Preserve `ctx.Private["block"]` across nested blocks, fix `block.Super` in 3+ level inheritance, loops, and `ExecuteBlocks`, keep child macro/import overrides from being clobbered by base templates, and fix `LStripBlocks` mid-line stripping and `TrimBlocks` `\r\n` handling.
+  - Clean absolute paths in `LocalFilesystemLoader.Abs`, fix fallback from `LocalFilesystemLoader` to `FSLoader`, clear cache on `AddLoader`, validate `Globals` and inherited macro clashes when `context == nil`, populate `Error.Filename` in `updateFromTokenIfNeeded`, and check `scanner.Err()` in `Error.RawLine()`.
+- **Control & utility tags**:
+  - **`{% for %}`**: Evaluate the iterable and `{% empty %}` in the outer scope so outer `forloop` remains visible, stop leaking the second loop variable on slices, and allow `sorted reversed` in either order.
+  - **`{% if %}`**: Reject `{% elif %}` and duplicate `{% else %}` after `{% else %}`.
+  - **`{% include %}`**: Parse dynamic expressions starting with a string literal (e.g., `"partials/"|add:name`), avoid swallowing nested missing-file errors under `if_exists`, validate `with`/`only` syntax, and avoid false macro-name clashes from `ctx.Private`.
+  - **`{% macro %}`**: Evaluate default arguments lazily in the macro scope, reject duplicate parameter names, and avoid format-string interpretation when logging macro errors.
+  - **`{% ifchanged %}` / `{% cycle %}`**: Distinguish an empty first iteration from unchanged content and reset per-loop state in `{% ifchanged %}`; share `{% cycle %}` state across includes and restrict variable-reference advancing to single-arg cycles.
+  - **`{% widthratio %}` / `{% lorem %}` / `{% spaceless %}` / `{% autoescape %}`**: Guard `NaN`/`Inf` in `widthratio`, support `{% lorem random %}` and `{% lorem N random %}`, handle multiline tags and quoted `>` in `spaceless`, and reject unexpected arguments on `endfilter`/`endspaceless`/`endautoescape`.
+- **Built-in filters**:
+  - **`truncatechars_html` / `truncatewords_html`**: Handle quoted attributes and HTML comments containing `>`, unquoted `href` ending in `/`, `math.MinInt` length, valid `U+FFFD` runes, words immediately followed by `<`, and exact word counts without spurious ellipses; return `""` for `""|truncatechars:-1`.
+  - **`urlize` / `urlizetrunc`**: Fix bare domains starting with `http` (e.g., `httpbin.org`), whitespace boundaries (`\n`/`\r`/`\t`), subdomain/dotted emails, `&` escaping in `href`, preserved multiple spaces, `urlizetrunc:1`, and `isMarkedSafe()` checks (also in `linebreaks`/`linebreaksbr`).
+  - **`unordered_list` / `join` / `cut`**: Honor `{% autoescape off %}` and safe items and omit empty sublists in `unordered_list`; preserve safety when all `join` elements are safe (escaping unsafe separators) and guard `strings.Builder.Grow` overflow; check `strings.Contains(arg, ";")` in `cut`.
+  - **`capfirst` / `center` / `ljust`**: Measure `in.String()` runes instead of `in.Len()` so non-strings format properly, and guard `math.MinInt` underflow in `ljust`.
+  - **`date` / `time` / `timesince` / `timeuntil`**: Dereference `*time.Time` values, normalize `to` into `from.Location()` for cross-timezone accuracy, and preserve nanoseconds in calendar pivots.
+  - **`filesizeformat` / `dictsort` / `slice` / `slugify` / `divisibleby` / `length_is` / `title`**: Avoid `math.MinInt` negation overflow in `filesizeformat`; reject strings, use `sort.Stable`, and compare `int64`/`uint64`/`NaN` safely in `dictsort`/`dictsortreversed`; trim whitespace around slice bounds; turn all whitespace into hyphens in `slugify`; reject non-numeric / non-length inputs in `divisibleby` and `length_is`; support Unicode letters around apostrophes and digits in `title`.
 
 ## v7.0.0
 
