@@ -2090,18 +2090,25 @@ func checkStringformatVerb(format string, i int) (int, error) {
 	return i, nil
 }
 
-// stringformatArg returns scalars as they are and anything else as its string,
-// so fmt verbs such as %+v cannot print unexported struct fields.
+// stringformatArg returns scalars normalized to Go primitive types and anything
+// else as its string, so fmt verbs such as %+v, %T, or %s cannot inspect
+// unexported struct fields, leak Go package/type names, or invoke methods on
+// defined scalar types.
 func stringformatArg(in *Value) any {
 	rv := in.getResolvedValue()
 	switch rv.Kind() {
-	case reflect.Bool, reflect.String,
-		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
-		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
-		reflect.Float32, reflect.Float64, reflect.Complex64, reflect.Complex128:
-		if rv.CanInterface() {
-			return rv.Interface()
-		}
+	case reflect.Bool:
+		return rv.Bool()
+	case reflect.String:
+		return rv.String()
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return rv.Int()
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return rv.Uint()
+	case reflect.Float32, reflect.Float64:
+		return rv.Float()
+	case reflect.Complex64, reflect.Complex128:
+		return rv.Complex()
 	default:
 		// Structs, maps, slices and other kinds are formatted as their string below.
 	}

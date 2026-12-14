@@ -6,6 +6,8 @@ import (
 	"io"
 )
 
+const maxErrorTokenRunes = 100
+
 // The Error type is being used to address an error during lexing, parsing or
 // execution. If you want to return an error object (for example in your own
 // tag or filter) fill this object with as much information as you have.
@@ -77,7 +79,7 @@ func (e *Error) Error() string {
 	if e.Line > 0 {
 		s += fmt.Sprintf(" | Line %d Col %d", e.Line, e.Column)
 		if e.Token != nil {
-			s += fmt.Sprintf(" near '%s'", e.Token.Val)
+			s += fmt.Sprintf(" near '%s'", truncateErrorToken(e.Token.Val))
 		}
 	}
 	s += "] "
@@ -85,6 +87,22 @@ func (e *Error) Error() string {
 		s += e.OrigError.Error()
 	}
 	return s
+}
+
+// truncateErrorToken limits a token snippet embedded in Error.Error() to
+// maxErrorTokenRunes runes without splitting multi-byte UTF-8 sequences.
+func truncateErrorToken(val string) string {
+	if len(val) <= maxErrorTokenRunes {
+		return val
+	}
+	runes := 0
+	for i := range val {
+		if runes == maxErrorTokenRunes {
+			return val[:i] + "..."
+		}
+		runes++
+	}
+	return val
 }
 
 // RawLine returns the affected line from the original template, read through the template's loader.

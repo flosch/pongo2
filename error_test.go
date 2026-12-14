@@ -217,4 +217,22 @@ func TestErrorEdgeCases(t *testing.T) {
 			t.Error("expected scanner error for 70 KiB line, got nil")
 		}
 	})
+
+	t.Run("Error.Error truncates huge token values rune-safely", func(t *testing.T) {
+		longVal := strings.Repeat("ä", 200)
+		e := &Error{
+			Sender:    "parser",
+			Line:      1,
+			Column:    1,
+			Token:     &Token{Val: longVal},
+			OrigError: errors.New("boom"),
+		}
+		got := e.Error()
+		if strings.Contains(got, longVal) {
+			t.Error("Error() should truncate huge token values")
+		}
+		if !strings.Contains(got, "...") {
+			t.Errorf("Error() = %q, want ellipsis for truncated token", got)
+		}
+	})
 }

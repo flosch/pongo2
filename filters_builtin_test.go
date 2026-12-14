@@ -5022,6 +5022,24 @@ func TestFilterStringformatBoundsOutput(t *testing.T) {
 			t.Errorf("stringformat:%q = %q, want %q", format, got.String(), want)
 		}
 	}
+
+	t.Run("defined scalar types are normalized to primitives", func(t *testing.T) {
+		type secretToken string
+		gotType, err := filterStringformat(AsValue(secretToken("abc")), AsValue("%T"))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if gotType.String() != "string" {
+			t.Errorf("%%T = %q, want %q", gotType.String(), "string")
+		}
+		gotVal, err := filterStringformat(AsValue(secretToken("abc")), AsValue("%s"))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if gotVal.String() != "abc" {
+			t.Errorf("%%s = %q, want %q", gotVal.String(), "abc")
+		}
+	})
 }
 
 func TestFilterSecurityAndSafetyFixes(t *testing.T) {

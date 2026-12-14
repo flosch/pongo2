@@ -273,7 +273,7 @@ func (v *Value) String() string {
 
 	ut := v.unpackedValue()
 	if ut.IsValid() && ut.CanInterface() && ut.Type().NumMethod() > 0 && ut.Type().Implements(typeOfStringer) {
-		return ut.Interface().(fmt.Stringer).String()
+		return safeStringer(ut)
 	}
 
 	rv := v.getResolvedValue()
@@ -295,6 +295,54 @@ func (v *Value) String() string {
 		logf("Value.String() not implemented for type: %s\n", rv.Kind().String())
 		return rv.String()
 	}
+}
+
+// safeStringer calls ut.Interface().(fmt.Stringer).String(), guarding against
+// the Go runtime wrapper panic when a struct embeds a nil pointer whose element
+// type promotes a value-receiver String() method.
+func safeStringer(ut reflect.Value) (out string) {
+	if ut.Kind() == reflect.Struct && hasNilEmbeddedValueStringer(ut, 0) {
+		defer func() {
+			if recover() != nil {
+				out = ""
+			}
+		}()
+	}
+	return ut.Interface().(fmt.Stringer).String()
+}
+
+// hasNilEmbeddedValueStringer reports whether struct value v has a nil
+// anonymous pointer field (directly or through nested embedded structs) whose
+// element type implements fmt.Stringer.
+func hasNilEmbeddedValueStringer(v reflect.Value, depth int) bool {
+	if depth >= maxDerefDepth || v.Kind() != reflect.Struct {
+		return false
+	}
+	t := v.Type()
+	for i := range t.NumField() {
+		sf := t.Field(i)
+		if !sf.Anonymous {
+			continue
+		}
+		fv := v.Field(i)
+		switch fv.Kind() {
+		case reflect.Pointer:
+			if fv.IsNil() {
+				if sf.Type.Elem().Implements(typeOfStringer) {
+					return true
+				}
+				continue
+			}
+			if fv.Elem().Kind() == reflect.Struct && hasNilEmbeddedValueStringer(fv.Elem(), depth+1) {
+				return true
+			}
+		case reflect.Struct:
+			if hasNilEmbeddedValueStringer(fv, depth+1) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // floatToInt converts f to int, returning 0 for NaN/Inf and clamping
