@@ -230,7 +230,7 @@ emailSet.Globals["support_email"] = "support@example.com"
 
 ### Understanding LocalFileSystemLoader
 
-**Important:** The `LocalFileSystemLoader`'s base directory is **NOT a security feature**. It only serves as the root path for resolving relative template paths to absolute paths. Templates can still access files outside the base directory using absolute paths.
+**Important:** The `LocalFileSystemLoader`'s base directory is **NOT a security feature**. It only serves as the root path for resolving relative template paths to absolute paths. Templates can still access files outside the base directory using absolute paths or `..` segments.
 
 ```go
 // The base directory is for path resolution, NOT security
@@ -242,7 +242,14 @@ tpl, _ := set.FromFile("pages/home.html")  // Loads /var/templates/pages/home.ht
 
 // WARNING: Absolute paths bypass the base directory entirely
 tpl, _ := set.FromFile("/etc/passwd")  // This would work if not restricted!
+
+// WARNING: ".." segments are resolved but not confined to the base directory
+tpl, _ := set.FromFile("../../etc/passwd")  // Loads /etc/passwd
 ```
+
+This affects every code path that resolves a filename: `FromFile`, `{% include %}`, `{% extends %}`, `{% import %}` and `{% ssi %}`. `{% include %}` also accepts a runtime expression (e.g. `{% include user_chosen_template %}`), so a context value can choose the file.
+
+`FSLoader` passes the resolved name straight to its `fs.FS`. Whether a name that climbs above the root with `..` is rejected depends on that implementation: `os.DirFS`, `embed.FS` and `fstest.MapFS` reject it, custom implementations may not.
 
 To keep templates from loading other files at all, ban the file inclusion tags:
 

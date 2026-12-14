@@ -85,6 +85,30 @@ Please use the [issue tracker](https://github.com/flosch/pongo2/issues) if you'r
   - Macros including importing macros from other files (see [template_tests/macro.tpl](https://github.com/flosch/pongo2/blob/master/template_tests/macro.tpl))
   - Restrict the template surface by banning specific tags and/or filters per [`TemplateSet`](https://pkg.go.dev/github.com/flosch/pongo2/v7#TemplateSet) (note: this is **not** a real sandbox — it does not isolate Go execution, restrict filesystem access, or contain malicious templates; it only refuses to compile templates that use the banned names)
 
+## Security
+
+### Template loaders do not clamp to a base directory
+
+`LocalFilesystemLoader` (and the `DefaultSet` built on it) treats its base
+directory as the root for resolving relative names, not as a jail. Absolute
+paths are honored verbatim and `..` segments are resolved without being
+confined to the base directory, so any filename that reaches the loader can
+read files outside of it. This affects every code path that resolves a
+filename — `FromFile`, `{% include %}`, `{% extends %}`, `{% import %}`,
+`{% ssi %}` — and `{% include %}` also accepts a runtime expression
+(e.g. `{% include user_chosen_template %}`).
+
+`FSLoader` passes the resolved name straight to its `fs.FS`; whether a name
+that climbs above the root with `..` is rejected depends on that
+implementation (`os.DirFS`, `embed.FS` and `fstest.MapFS` reject it,
+custom implementations may not).
+
+**Treat template filenames as trusted input.** If your application cannot
+guarantee that, validate the filename before handing it to pongo2, or wrap
+the loader with a custom `TemplateLoader.Abs` that rejects absolute paths
+and `..` segments. See [Security and Sandboxing](docs/security-sandboxing.md)
+for details.
+
 ## Caveats
 
 ### Filters
