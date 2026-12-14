@@ -96,7 +96,7 @@ func (fs *LocalFilesystemLoader) SetBaseDir(path string) error {
 
 // Get reads the path's content from your local filesystem.
 func (fs *LocalFilesystemLoader) Get(path string) (io.Reader, error) {
-	buf, err := os.ReadFile(path)
+	buf, err := os.ReadFile(path) //nolint:gosec // G304: this loader reads arbitrary local paths by design (see type doc)
 	if err != nil {
 		return nil, err
 	}

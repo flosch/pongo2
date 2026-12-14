@@ -108,7 +108,7 @@ func (e *Error) RawLine() (line string, available bool, outErr error) {
 		}
 	}
 	if reader == nil {
-		file, err := os.Open(filename)
+		file, err := os.Open(filename) //nolint:gosec // G304: reads the template file named by the error; backwards-compatible fallback
 		if err != nil {
 			return "", false, err
 		}

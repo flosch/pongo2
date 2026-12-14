@@ -1660,7 +1660,7 @@ func filterRandom(in *Value, param *Value) (*Value, error) {
 	if !in.CanSlice() || in.Len() <= 0 {
 		return in, nil
 	}
-	i := rand.Intn(in.Len())
+	i := rand.Intn(in.Len()) //nolint:gosec // G404: picks a display item, cryptographic randomness not needed
 	return in.Index(i), nil
 }
 
