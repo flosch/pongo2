@@ -851,3 +851,71 @@ func TestIncludeWriterErrorWrappedOnce(t *testing.T) {
 		t.Errorf("error %q names the output step %d times, want once", err, n)
 	}
 }
+
+func TestTagForEdgeCases(t *testing.T) {
+	tests := []struct {
+		name     string
+		template string
+		context  Context
+		expected string
+	}{
+		{
+			name:     "set forloop before for does not panic",
+			template: `{% set forloop = 1 %}{% for x in [1, 2] %}{{ forloop.Counter }}:{{ x }};{% endfor %}`,
+			expected: "1:1;2:2;",
+		},
+		{
+			name:     "widthratio as forloop before for does not panic",
+			template: `{% widthratio 1 2 100 as forloop %}{% for x in [1] %}{{ x }}{% endfor %}`,
+			expected: "1",
+		},
+		{
+			name:     "cycle as forloop before for does not panic",
+			template: `{% cycle "a" "b" as forloop silent %}{% for x in [1] %}{{ x }}{% endfor %}`,
+			expected: "1",
+		},
+		{
+			name:     "loop var named forloop in nested loop does not panic",
+			template: `{% for forloop in [1] %}{% for y in [2] %}{{ y }}{% endfor %}{% endfor %}`,
+			expected: "2",
+		},
+		{
+			name:     "inner iterable sees outer forloop",
+			template: `{% for x in [0, 1] %}{% for y in rows[forloop.Counter0] %}{{ y }}{% endfor %},{% endfor %}`,
+			context:  Context{"rows": [][]string{{"a"}, {"b"}}},
+			expected: "a,b,",
+		},
+		{
+			name:     "empty block sees outer forloop",
+			template: `{% for row in rows %}{% for x in row %}{{ x }}{% empty %}{{ forloop.Counter }}{% endfor %},{% endfor %}`,
+			context:  Context{"rows": [][]string{{}, {}}},
+			expected: "1,2,",
+		},
+		{
+			name:     "two-variable loop over slice does not leak outer variable",
+			template: `{% set v = "outer" %}{% for k, v in ["a", "b"] %}{{ k }}={{ v }};{% endfor %}`,
+			expected: "a=;b=;",
+		},
+		{
+			name:     "sorted reversed modifier order",
+			template: `{% for x in [2, 3, 1] sorted reversed %}{{ x }}{% endfor %}`,
+			expected: "321",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tpl, err := FromString(tt.template)
+			if err != nil {
+				t.Fatalf("FromString(%q): %v", tt.template, err)
+			}
+			out, err := tpl.Execute(tt.context)
+			if err != nil {
+				t.Fatalf("Execute(%q): %v", tt.template, err)
+			}
+			if out != tt.expected {
+				t.Errorf("got %q, want %q", out, tt.expected)
+			}
+		})
+	}
+}

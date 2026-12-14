@@ -78,11 +78,15 @@ type tagForLoopInformation struct {
 // Execute iterates over the object and renders the body for each item.
 // If the object is empty, it renders the empty wrapper (if present).
 func (node *tagForNode) Execute(ctx *ExecutionContext, writer TemplateWriter) (forError error) {
-	// Backup forloop (as parentloop in public context), key-name and value-name
+	// Evaluate iterable in the enclosing scope so outer forloop remains visible.
+	obj, err := evalValue(node.objectEvaluator, ctx)
+	if err != nil {
+		return err
+	}
+
+	// Backup forloop (as parentloop in private context), key-name and value-name
 	forCtx := acquireChildExecutionContext(ctx)
 	defer releaseChildExecutionContext(forCtx)
-
-	parentloop := forCtx.Private["forloop"]
 
 	// Reuse loop struct on child context
 	forCtx.forLoop = tagForLoopInformation{
@@ -90,17 +94,9 @@ func (node *tagForNode) Execute(ctx *ExecutionContext, writer TemplateWriter) (f
 	}
 	loopInfo := &forCtx.forLoop
 
-	// Is it a loop in a loop?
-	if parentloop != nil {
-		loopInfo.Parentloop = parentloop.(*tagForLoopInformation)
-	}
-
-	// Register loopInfo in private context
-	forCtx.Private["forloop"] = loopInfo
-
-	obj, err := evalValue(node.objectEvaluator, forCtx)
-	if err != nil {
-		return err
+	// Is it a loop in a loop? Guard against templates overwriting "forloop".
+	if parent, ok := ctx.Private["forloop"].(*tagForLoopInformation); ok {
+		loopInfo.Parentloop = parent
 	}
 
 	obj.IterateOrder(func(idx, count int, key, value *Value) bool {
@@ -109,10 +105,13 @@ func (node *tagForNode) Execute(ctx *ExecutionContext, writer TemplateWriter) (f
 			forError = err
 			return false
 		}
+		if idx == 0 {
+			forCtx.Private["forloop"] = loopInfo
+		}
 
-		// Update loop infos and public context
+		// Update loop infos and private context
 		forCtx.Private[node.key] = key
-		if value != nil && node.value != "" {
+		if node.value != "" {
 			forCtx.Private[node.value] = value
 		}
 		loopInfo.Counter = idx + 1
@@ -180,12 +179,16 @@ func tagForParser(doc *Parser, start *Token, arguments *Parser) (INodeTag, error
 		forNode.value = valueToken.Val
 	}
 
-	if arguments.MatchOne(TokenIdentifier, "reversed") != nil {
-		forNode.reversed = true
-	}
-
-	if arguments.MatchOne(TokenIdentifier, "sorted") != nil {
-		forNode.sorted = true
+	for {
+		if !forNode.reversed && arguments.MatchOne(TokenIdentifier, "reversed") != nil {
+			forNode.reversed = true
+			continue
+		}
+		if !forNode.sorted && arguments.MatchOne(TokenIdentifier, "sorted") != nil {
+			forNode.sorted = true
+			continue
+		}
+		break
 	}
 
 	if arguments.Remaining() > 0 {
