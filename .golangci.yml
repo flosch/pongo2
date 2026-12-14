@@ -7,7 +7,9 @@ linters:
     - durationcheck
     - dupword
     - errcheck
+    - exhaustive
     - gosec
+    - govet
     - iface
     - sloglint
     - staticcheck
@@ -15,8 +17,18 @@ linters:
     - unused
     - usestdlibvars
     - usetesting
+  settings:
+    exhaustive:
+      default-signifies-exhaustive: true
 
 formatters:
   enable:
+    - gci
     - gofmt
-    - goimports
+  settings:
+    gci:
+      sections:
+        - standard
+        - default
+        - prefix(github.com/flosch/pongo2/v7)
+      custom-order: true
