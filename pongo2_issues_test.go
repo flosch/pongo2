@@ -2948,3 +2948,47 @@ func TestBugFirstofSafeValues(t *testing.T) {
 		})
 	}
 }
+
+// TestBugEscapeseqDoubleEscape tests that items produced by escapeseq are not
+// escaped a second time by autoescape.
+// Bug: escapeseq returned plain strings, so the documented usage
+// {% for item in items|escapeseq %}{{ item }}{% endfor %} double-escaped.
+func TestBugEscapeseqDoubleEscape(t *testing.T) {
+	tests := []struct {
+		name     string
+		template string
+		expected string
+	}{
+		{
+			name:     "loop item",
+			template: `{% for i in l|escapeseq %}{{ i }}{% endfor %}`,
+			expected: "&lt;b&gt;&amp;",
+		},
+		{
+			name:     "loop item with safe",
+			template: `{% for i in l|escapeseq %}{{ i|safe }}{% endfor %}`,
+			expected: "&lt;b&gt;&amp;",
+		},
+		{
+			name:     "join with autoescape off",
+			template: `{% autoescape off %}{{ l|escapeseq|join:"," }}{% endautoescape %}`,
+			expected: "&lt;b&gt;,&amp;",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tpl, err := pongo2.FromString(tt.template)
+			if err != nil {
+				t.Fatalf("parse error: %v", err)
+			}
+			result, err := tpl.Execute(pongo2.Context{"l": []string{"<b>", "&"}})
+			if err != nil {
+				t.Fatalf("execute error: %v", err)
+			}
+			if result != tt.expected {
+				t.Errorf("got %q, want %q", result, tt.expected)
+			}
+		})
+	}
+}
