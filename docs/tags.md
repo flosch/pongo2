@@ -206,6 +206,8 @@ Includes another template.
 {% include "partials/"|add:partial_name|add:".html" %}
 ```
 
+The name is resolved by the set's loaders at runtime. Never build it from user input unless it is checked against an allowlist: with a `LocalFileSystemLoader`, names with `..` or absolute paths reach any file. A loader confined to a directory, such as `pongo2.NewFSLoader(root.FS())` with an `os.Root`, rejects them (see [Security and Sandboxing](security-sandboxing.md#path-traversal)).
+
 ### ssi (Server-Side Include)
 
 Includes a file from the filesystem.

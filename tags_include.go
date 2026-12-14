@@ -35,7 +35,9 @@ import "fmt"
 //	{% include "card.html" with title="Hello" subtitle="World" only %}
 //
 // Note: Static filenames (strings) are parsed at compile time for better
-// performance. Dynamic filenames are resolved at runtime.
+// performance. Dynamic filenames are resolved at runtime by the set's loaders,
+// so never build them from unchecked user input: a LocalFilesystemLoader
+// opens any file for names with ".." or absolute paths.
 type tagIncludeNode struct {
 	tpl               *Template
 	filenameEvaluator IEvaluator

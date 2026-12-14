@@ -29,7 +29,9 @@ set.BanTag("include")   // Prevent file inclusion
 set.BanTag("import")    // Prevent macro imports
 set.BanTag("ssi")       // Prevent server-side includes
 set.BanTag("extends")   // Prevent template inheritance
-set.BanFilter("safe")   // Prevent autoescape bypass
+set.BanTag("autoescape")  // Prevent turning autoescape off
+set.BanFilter("safe")     // Prevent autoescape bypass
+set.BanFilter("safeseq")  // Prevent autoescape bypass for list items
 
 // Now use the custom set
 tpl, err := set.FromFile("page.html")
@@ -106,7 +108,7 @@ set.SetAutoescape(false)  // Disable for this set only
 
 Template sets can ban specific tags and filters to restrict what templates can do.
 
-> **Note:** This is **not** a real sandbox. Banning only makes pongo2 refuse to compile templates that use the banned tag or filter names; it does not isolate Go execution, restrict filesystem access, or contain malicious templates.
+> **Note:** This is **not** a real sandbox. Banning only makes pongo2 refuse to compile templates that use the banned tag or filter names; it does not isolate Go execution, restrict filesystem access, or contain malicious templates. `BanMethodCalls` and `SetLimits` (see below) add runtime checks against method calls and resource exhaustion, which narrow what a template can do but do not isolate it either.
 
 ### Banning Tags
 
@@ -120,6 +122,7 @@ set.BanTag("include")   // Prevent file inclusion
 set.BanTag("import")    // Prevent macro imports from other files
 set.BanTag("ssi")       // Prevent server-side includes
 set.BanTag("extends")   // Prevent template inheritance
+set.BanTag("autoescape") // Prevent {% autoescape off %}
 
 // Now load templates - they can't use banned tags
 tpl, err := set.FromFile("user-template.html")
@@ -134,6 +137,7 @@ set := pongo2.NewSet("restricted", loader)
 
 // Ban filters that bypass security
 set.BanFilter("safe")      // Prevent bypassing autoescape
+set.BanFilter("safeseq")   // Prevent bypassing autoescape for list items
 
 // Ban filters based on your security requirements
 set.BanFilter("escapejs")  // If you don't want JS output
@@ -192,7 +196,9 @@ func createSandboxedSet(loader pongo2.TemplateLoader) *pongo2.TemplateSet {
     set.BanTag("extends")
 
     // Prevent autoescape bypass
+    set.BanTag("autoescape")
     set.BanFilter("safe")
+    set.BanFilter("safeseq")
 
     // Prevent calling methods of context values, which may have side effects
     set.BanMethodCalls()
@@ -210,6 +216,8 @@ func createSandboxedSet(loader pongo2.TemplateLoader) *pongo2.TemplateSet {
     return set
 }
 ```
+
+These bans keep autoescaping intact for the data you pass in the context. They cannot stop template authors from writing HTML or JavaScript into the template text themselves, so render user-written templates only where that HTML is acceptable or is sanitized afterwards.
 
 ## Template Set Isolation
 
@@ -468,9 +476,9 @@ devSet.Debug = true  // Enable debug logging, disable caching
 
 - [ ] Create a dedicated sandboxed `TemplateSet`
 - [ ] Ban `include`, `import`, `ssi`, `extends` tags
-- [ ] Ban `safe` filter
+- [ ] Ban the `safe` and `safeseq` filters and the `autoescape` tag
 - [ ] Ban method calls with `BanMethodCalls` unless every method of your context values is safe to call
-- [ ] Use a restricted template loader
+- [ ] Use a loader confined to a directory (`os.Root`), or ban `include`, `import`, `extends` and `ssi`
 - [ ] Set render limits with `SetLimits` and limit the template size at the application level
 - [ ] Consider banning complex expressions if not needed
 
@@ -513,10 +521,10 @@ tpl.Execute(pongo2.Context{"name": userInput})
 
 ### Path Traversal
 
-**Risk**: User-controlled template names could access unintended files.
+**Risk**: User-controlled template names could access unintended files. This includes dynamic includes such as `{% include page %}`, which load whatever name the variable holds.
 
 **Mitigation**:
-1. **Never pass user input directly to `FromFile`** - the `LocalFileSystemLoader` base directory does NOT prevent path traversal (absolute paths bypass it entirely)
+1. **Never pass user input directly to `FromFile` or to dynamic includes** - the `LocalFileSystemLoader` base directory does NOT prevent path traversal (absolute paths and `..` bypass it entirely)
 2. **Ban file inclusion tags** if templates come from untrusted sources:
    ```go
    set.BanTag("include")
@@ -534,7 +542,7 @@ tpl.Execute(pongo2.Context{"name": userInput})
        return errors.New("template not allowed")
    }
    ```
-4. **Implement a secure custom loader** that validates and restricts paths (see "Custom Loaders for Real Security" above)
+4. **Use a loader confined to a directory**, such as `pongo2.NewFSLoader(root.FS())` with an `os.Root` (see "Custom Loaders for Real Security" above)
 
 ### Denial of Service
 

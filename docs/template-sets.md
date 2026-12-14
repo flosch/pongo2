@@ -64,7 +64,9 @@ loader := pongo2.NewFSLoader(embeddedFS)  // Use embedded templates
 set := pongo2.NewSet("secure", loader)
 set.BanTag("include")                      // Restrict file inclusion
 set.BanTag("ssi")
+set.BanTag("autoescape")                   // Prevent turning autoescape off
 set.BanFilter("safe")                      // Prevent autoescape bypass
+set.BanFilter("safeseq")
 ```
 
 See [Security and Sandboxing](security-sandboxing.md) for comprehensive security guidance.
@@ -353,7 +355,7 @@ emailSet.RegisterTag("unsubscribe", unsubscribeTagParser)
 
 Restrict what templates can do by banning specific tags and filters. For comprehensive security guidance, see [Security and Sandboxing](security-sandboxing.md).
 
-> **Note:** This is **not** a real sandbox. Banning only makes pongo2 refuse to compile templates that use the banned tag or filter names; it does not isolate Go execution, restrict filesystem access, or contain malicious templates.
+> **Note:** This is **not** a real sandbox. Banning only makes pongo2 refuse to compile templates that use the banned tag or filter names; it does not isolate Go execution, restrict filesystem access, or contain malicious templates. `BanMethodCalls` and `SetLimits` add runtime checks against method calls and resource exhaustion, but do not isolate templates either.
 
 ### Banning Tags
 
@@ -372,7 +374,8 @@ tpl, err := set.FromFile("user-content.html")
 ### Banning Filters
 
 ```go
-set.BanFilter("safe")  // Prevent bypassing autoescape
+set.BanFilter("safe")     // Prevent bypassing autoescape
+set.BanFilter("safeseq")  // Prevent bypassing autoescape for list items
 ```
 
 ### Restrictions
