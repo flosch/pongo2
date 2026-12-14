@@ -1227,6 +1227,7 @@ variableLoop:
 	return resolver, nil
 }
 
+// parseVariableOrLiteralWithFilter parses a variable or literal followed by optional filters.
 func (p *Parser) parseVariableOrLiteralWithFilter() (IEvaluator, error) {
 	locToken := p.Current()
 
@@ -1236,6 +1237,11 @@ func (p *Parser) parseVariableOrLiteralWithFilter() (IEvaluator, error) {
 		return nil, err
 	}
 
+	return p.parseFilterChain(locToken, resolver)
+}
+
+// parseFilterChain parses the filters following expr and applies them to it.
+func (p *Parser) parseFilterChain(locToken *Token, expr IEvaluator) (IEvaluator, error) {
 	var filterChain []*filterCall
 
 	// Parse all the filters
@@ -1255,12 +1261,12 @@ func (p *Parser) parseVariableOrLiteralWithFilter() (IEvaluator, error) {
 	}
 
 	if len(filterChain) == 0 {
-		return resolver, nil
+		return expr, nil
 	}
 
 	return &nodeFilteredVariable{
 		locationToken: locToken,
-		resolver:      resolver,
+		resolver:      expr,
 		filterChain:   filterChain,
 	}, nil
 }

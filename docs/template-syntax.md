@@ -123,6 +123,7 @@ Check if a value is contained in another:
 ```django
 {{ (1 + 2) * 3 }}                   {# 9 #}
 {% if (a or b) and c %}...{% endif %}
+{{ (first + " " + last)|upper }}    {# filters apply to the grouped result #}
 ```
 
 ### Array Literals

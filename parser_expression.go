@@ -439,8 +439,9 @@ func (expr *power) evaluateVal(ctx *ExecutionContext) (Value, error) {
 	return p1, nil
 }
 
+// parseFactor parses a parenthesized expression or a variable or literal, each with optional filters.
 func (p *Parser) parseFactor() (IEvaluator, error) {
-	if p.Match(TokenSymbol, "(") != nil {
+	if start := p.Match(TokenSymbol, "("); start != nil {
 		expr, err := p.ParseExpression()
 		if err != nil {
 			return nil, err
@@ -448,7 +449,7 @@ func (p *Parser) parseFactor() (IEvaluator, error) {
 		if p.Match(TokenSymbol, ")") == nil {
 			return nil, p.Error("Closing bracket expected after expression", nil)
 		}
-		return expr, nil
+		return p.parseFilterChain(start, expr)
 	}
 
 	return p.parseVariableOrLiteralWithFilter()

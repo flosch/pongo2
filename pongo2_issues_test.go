@@ -3821,3 +3821,46 @@ func TestIssue262LexicalStringComparison(t *testing.T) {
 		})
 	}
 }
+
+func TestIssue256FilterOnParenthesizedExpression(t *testing.T) {
+	tests := []struct {
+		tpl  string
+		want string
+	}{
+		{`{{ ('http://' + ns + '-repo.' + ns + ':3004')|upper }}`, "HTTP://NS-REPO.NS:3004"},
+		{`{{ (1 + 2)|add:3 }}`, "6"},
+		{`{{ (1 + 2)|add:3 * 2 }}`, "12"},
+		{`{{ (ns + tag)|lower }}`, "ns&lt;b&gt;"},
+		{`{{ (tag)|safe }}`, "<B>"},
+		{`{{ ((ns)|upper + "x")|length }}`, "3"},
+		{`{% if (list)|length > 1 %}yes{% endif %}`, "yes"},
+		{`{{ (false) || true }}`, "True"},
+	}
+	ctx := pongo2.Context{"ns": "ns", "tag": "<B>", "list": []int{1, 2}}
+	for _, tt := range tests {
+		t.Run(tt.tpl, func(t *testing.T) {
+			tpl, err := pongo2.FromString(tt.tpl)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := tpl.Execute(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tt.want {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+
+	t.Run("banned filter", func(t *testing.T) {
+		set := pongo2.NewSet("issue-256-ban", pongo2.NewFSLoader(fstest.MapFS{}))
+		if err := set.BanFilter("upper"); err != nil {
+			t.Fatal(err)
+		}
+		_, err := set.FromString(`{{ ("a")|upper }}`)
+		if err == nil || !strings.Contains(err.Error(), "sandbox restriction") {
+			t.Fatalf("got error %v, want a sandbox restriction error", err)
+		}
+	})
+}

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Features
+
+- **Filters on grouped expressions**: Apply filters to a parenthesized expression, e.g. `{{ ("http://" + host)|urlencode }}`. Before, this was a parse error (#256).
+
 ### Bug Fixes
 
 - **[Backwards-Incompatible]** **Comparisons**: `<`, `<=`, `>` and `>=` compare two strings lexically, like Django. Before, both strings were converted to integers, so `{{ "abc" < "abd" }}` was false and numeric strings compared as numbers (`"10" > "9"`); use `|integer` for that (#262).
