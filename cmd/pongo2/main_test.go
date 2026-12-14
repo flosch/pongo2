@@ -217,6 +217,7 @@ func TestExitStatus(t *testing.T) {
 		args     []string
 		wantCode int
 		wantErr  string // part of the message on stderr for status 1
+		secret   string // must not appear on stderr
 	}{
 		{name: "help", args: []string{"-h"}, wantCode: 0},
 		{name: "no arguments", wantCode: 2},
@@ -295,10 +296,11 @@ func TestExitStatus(t *testing.T) {
 		},
 		{
 			name:     "env value with invalid escape",
-			files:    map[string]string{"t": "", "d.env": `A="\q"`},
+			files:    map[string]string{"t": "", "d.env": `PW="s3cr3t\q"`},
 			args:     []string{"t", "d.env"},
 			wantCode: 1,
 			wantErr:  "line 1: invalid quoted value",
+			secret:   "s3cr3t",
 		},
 		{
 			name:     "-D without =",
@@ -310,9 +312,10 @@ func TestExitStatus(t *testing.T) {
 		{
 			name:     "-D with empty key part",
 			files:    map[string]string{"t": ""},
-			args:     []string{"-D", "a..b=1", "t"},
+			args:     []string{"-D", "a..b=s3cr3t", "t"},
 			wantCode: 1,
-			wantErr:  "want key=value",
+			wantErr:  `-D "a..b": want key=value`,
+			secret:   "s3cr3t",
 		},
 		{
 			name:     "template syntax error from stdin",
@@ -350,8 +353,12 @@ func TestExitStatus(t *testing.T) {
 				}
 				return
 			}
-			if msg := stderr.String(); !strings.HasPrefix(msg, "pongo2: ") || !strings.Contains(msg, tt.wantErr) {
+			msg := stderr.String()
+			if !strings.HasPrefix(msg, "pongo2: ") || !strings.Contains(msg, tt.wantErr) {
 				t.Errorf("stderr = %q, want a pongo2 error containing %q", msg, tt.wantErr)
+			}
+			if tt.secret != "" && strings.Contains(msg, tt.secret) {
+				t.Errorf("stderr = %q leaks the value %q", msg, tt.secret)
 			}
 		})
 	}

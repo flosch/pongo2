@@ -120,7 +120,8 @@ func applyDefines(data map[string]any, defines []string) error {
 		key, value, ok := strings.Cut(def, "=")
 		path := strings.Split(key, ".")
 		if !ok || slices.Contains(path, "") {
-			return fmt.Errorf("-D %q: want key=value", def)
+			// Name only the key: the value may be a secret that ends up in logs.
+			return fmt.Errorf("-D %q: want key=value", key)
 		}
 		m := data
 		for _, p := range path[:len(path)-1] {
@@ -239,7 +240,8 @@ func unquoteEnv(v string) (string, error) {
 	case '"':
 		s, err := strconv.Unquote(v)
 		if err != nil {
-			return "", fmt.Errorf("invalid quoted value %s: %w", v, err)
+			// The value is left out: it may be a secret that ends up in logs.
+			return "", fmt.Errorf("invalid quoted value: %w", err)
 		}
 		return s, nil
 	default:
