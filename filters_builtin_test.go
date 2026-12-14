@@ -2651,7 +2651,7 @@ func TestJoinOutputBytesCountsEscapedSeparator(t *testing.T) {
 		{name: "safe separator", sep: AsSafeValue(`"`), autoescape: true, want: 2 + len(`"`)},
 	}
 	for _, tt := range tests {
-		if got := joinOutputBytes(list, tt.sep, tt.autoescape); got != tt.want {
+		if got := joinOutputBytes(list, tt.sep, 1000, tt.autoescape); got != tt.want {
 			t.Errorf("%s: joinOutputBytes = %d, want %d", tt.name, got, tt.want)
 		}
 	}

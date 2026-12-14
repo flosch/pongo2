@@ -37,9 +37,27 @@ func TestLimitsStopResourceExhaustion(t *testing.T) {
 		"range above value limit":   `{% set l = range(99999) %}`,
 		"slice doubling with add":   `{% set l = [1] %}{% for i in "` + strings.Repeat("x", 18) + `" %}{% set l = l|add:l %}{% endfor %}`,
 		"empty-body macro DAG":      emptyMacroDAG(10),
+		"cycle string in list":      `{% cycle s as c silent %}{% set l = [c, c, c, c, c, c, c, c, c, c] %}{% set l = l|add:l %}{% set l = l|add:l %}{% set l = l|add:l %}`,
+		"pointer string in list":    `{% set l = [p, p, p, p, p, p, p, p, p, p] %}{% set l = l|add:l %}{% set l = l|add:l %}{% set l = l|add:l %}`,
+		"linenumbers amplification": `{{ newlines|linenumbers }}`,
+		"escapeseq amplification":   `{{ angles|escapeseq }}`,
+		"make_list amplification":   `{{ bigstr|make_list }}`,
+		"join large strings empty":  `{{ biglist|join:"" }}`,
 	}
 	limits := pongo2.Limits{MaxSteps: 100000, MaxOutputBytes: 1 << 20, MaxValueBytes: 1 << 16}
-	ctx := pongo2.Context{"s": strings.Repeat("s", 1000)}
+	pStr := strings.Repeat("p", 1000)
+	bigList := make([]string, 100)
+	for i := range bigList {
+		bigList[i] = pStr
+	}
+	ctx := pongo2.Context{
+		"s":        strings.Repeat("s", 1000),
+		"p":        &pStr,
+		"newlines": strings.Repeat("\n", 20000),
+		"angles":   strings.Repeat("<", 20000),
+		"bigstr":   strings.Repeat("a", 40000),
+		"biglist":  bigList,
+	}
 	for name, src := range cases {
 		t.Run(name, func(t *testing.T) {
 			set := limitedSet(t, fstest.MapFS{}, limits)

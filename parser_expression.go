@@ -390,7 +390,7 @@ func (expr *simpleExpression) evaluateVal(ctx *ExecutionContext) (Value, error) 
 				// Result will be a string; like Django's SafeString it stays
 				// safe only if both parts are safe
 				s1, s2 := result.String(), t2.String()
-				if err := ctx.checkValueBytes(len(s1)+len(s2), expr.opToken); err != nil {
+				if err := ctx.checkValueBytes(saturatingAdd(len(s1), len(s2)), expr.opToken); err != nil {
 					return Value{}, err
 				}
 				s := s1 + s2

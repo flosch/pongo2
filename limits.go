@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"strconv"
+	"strings"
+	"unicode/utf8"
 )
 
 // Limits bounds the resources one render of a template may use, so that
@@ -57,10 +60,13 @@ func (ctx *ExecutionContext) limitError(format string, limit int, token *Token) 
 // countSteps counts n nodes or loop iterations against the render's step limit.
 func (ctx *ExecutionContext) countSteps(n int) error {
 	r := ctx.render
-	r.steps += n
-	if r.limits.MaxSteps > 0 && r.steps > r.limits.MaxSteps {
-		return ctx.stepLimitError()
+	if r.limits.MaxSteps > 0 {
+		if n < 0 || n > r.limits.MaxSteps-r.steps {
+			r.steps = r.limits.MaxSteps
+			return ctx.stepLimitError()
+		}
 	}
+	r.steps += n
 	return nil
 }
 
@@ -72,10 +78,13 @@ func (ctx *ExecutionContext) stepLimitError() error {
 // countOutput counts n written bytes against the render's output limit.
 func (ctx *ExecutionContext) countOutput(n int) error {
 	r := ctx.render
-	r.output += n
-	if r.output > r.limits.MaxOutputBytes {
-		return ctx.limitError("more than %d bytes of output", r.limits.MaxOutputBytes, nil)
+	if r.limits.MaxOutputBytes > 0 {
+		if n < 0 || n > r.limits.MaxOutputBytes-r.output {
+			r.output = r.limits.MaxOutputBytes
+			return ctx.limitError("more than %d bytes of output", r.limits.MaxOutputBytes, nil)
+		}
 	}
+	r.output += n
 	return nil
 }
 
@@ -83,10 +92,29 @@ func (ctx *ExecutionContext) countOutput(n int) error {
 // render's value size limit.
 func (ctx *ExecutionContext) checkValueBytes(n int, token *Token) error {
 	limit := ctx.render.limits.MaxValueBytes
-	if limit > 0 && n > limit {
+	if limit > 0 && (n < 0 || n > limit) {
 		return ctx.limitError("value larger than %d bytes", limit, token)
 	}
 	return nil
+}
+
+// saturatingAdd returns a + b, clamping at math.MaxInt on overflow.
+func saturatingAdd(a, b int) int {
+	if a < 0 || b < 0 {
+		return math.MaxInt
+	}
+	if a > math.MaxInt-b {
+		return math.MaxInt
+	}
+	return a + b
+}
+
+// overLimit returns a value strictly greater than limit without overflowing int.
+func overLimit(limit int) int {
+	if limit >= math.MaxInt {
+		return math.MaxInt
+	}
+	return limit + 1
 }
 
 // checkListBytes reports an error if a new list exceeds the render's value
@@ -99,35 +127,67 @@ func (ctx *ExecutionContext) checkListBytes(list reflect.Value, token *Token) er
 	return ctx.checkValueBytes(addValueBytes(0, list, limit, 0), token)
 }
 
-// addValueBytes adds the size of v to size: the bytes of a string, or one per
-// list item plus the size of the item. It stops once size exceeds limit and
-// does not descend deeper than maxRenderDepth lists.
-func addValueBytes(size int, v reflect.Value, limit, depth int) int {
-	for unwrap := 0; unwrap < maxDerefDepth && v.IsValid(); unwrap++ {
-		if v.Kind() == reflect.Interface {
-			v = v.Elem()
-			continue
+// unwrapForBytes resolves interfaces, *Value, *tagCycleValue, and pointers up to
+// maxDerefDepth. ok is false if the unwrap depth was exceeded (caller fails closed).
+func unwrapForBytes(v reflect.Value) (reflect.Value, bool) {
+	for range maxDerefDepth {
+		if !v.IsValid() {
+			return v, true
 		}
-		if v.Type() == typeOfValuePtr {
+		switch {
+		case v.Kind() == reflect.Interface:
+			v = v.Elem()
+		case v.Type() == typeOfValuePtr:
 			if v.IsNil() {
-				return size
+				return reflect.Value{}, true
 			}
 			v = v.Interface().(*Value).val
-			continue
+		case v.Type() == typeOfTagCycleValuePtr:
+			if v.IsNil() {
+				return reflect.Value{}, true
+			}
+			cv := v.Interface().(*tagCycleValue)
+			if cv.value == nil {
+				return reflect.Value{}, true
+			}
+			v = cv.value.val
+		case v.Kind() == reflect.Pointer:
+			if v.IsNil() {
+				return reflect.Value{}, true
+			}
+			v = v.Elem()
+		default:
+			return v, true
 		}
-		break
+	}
+	return reflect.Value{}, false
+}
+
+// addValueBytes adds the size of v to size: the bytes of a string, or one per
+// list item plus the size of the item. It stops once size exceeds limit and
+// fails closed past maxRenderDepth lists or maxDerefDepth pointer/wrapper hops.
+func addValueBytes(size int, v reflect.Value, limit, depth int) int {
+	v, ok := unwrapForBytes(v)
+	if !ok {
+		return overLimit(limit)
 	}
 	if !v.IsValid() {
 		return size
 	}
 	switch v.Kind() {
 	case reflect.String:
+		if v.Len() > limit-size {
+			return overLimit(limit)
+		}
 		return size + v.Len()
 	case reflect.Slice, reflect.Array:
 		if v.Len() > 0 && depth >= maxRenderDepth {
-			return limit + 1
+			return overLimit(limit)
 		}
 		for i := 0; i < v.Len() && size <= limit; i++ {
+			if size >= limit {
+				return overLimit(limit)
+			}
 			size = addValueBytes(size+1, v.Index(i), limit, depth+1)
 		}
 	default:
@@ -138,14 +198,22 @@ func addValueBytes(size int, v reflect.Value, limit, depth int) int {
 
 // filterOutputEstimates estimates the output size of filters whose output can
 // be a multiple of their input, to reject it before it is allocated.
-var filterOutputEstimates = map[string]func(in, param *Value, autoescape bool) int{
-	"join": joinOutputBytes,
-	"add":  addOutputBytes,
+var filterOutputEstimates = map[string]func(in, param *Value, limit int, autoescape bool) int{
+	"join":             joinOutputBytes,
+	"add":              addOutputBytes,
+	"make_list":        makeListOutputBytes,
+	"split":            splitOutputBytes,
+	"safeseq":          seqOutputBytes,
+	"escapeseq":        escapeseqOutputBytes,
+	"dictsort":         dictsortOutputBytes,
+	"dictsortreversed": dictsortOutputBytes,
+	"linenumbers":      linenumbersOutputBytes,
+	"unordered_list":   unorderedListOutputBytes,
 }
 
-// joinOutputBytes returns a lower-bound byte estimate for a join output, with
-// the separator escaped as join escapes it under autoescape.
-func joinOutputBytes(in, param *Value, autoescape bool) int {
+// joinOutputBytes returns a lower-bound byte estimate for a join output, summing
+// element string sizes and escaped separator bytes up to limit.
+func joinOutputBytes(in, param *Value, limit int, autoescape bool) int {
 	if !in.CanSlice() {
 		return 0
 	}
@@ -153,9 +221,26 @@ func joinOutputBytes(in, param *Value, autoescape bool) int {
 	if n == 0 {
 		return 0
 	}
-	base := n
+	var base int
 	if in.IsString() {
 		base = len(in.String())
+	} else {
+		rv := in.getResolvedValue()
+		for i := 0; i < rv.Len() && base <= limit; i++ {
+			item, ok := unwrapForBytes(rv.Index(i))
+			if !ok {
+				return overLimit(limit)
+			}
+			if item.IsValid() && item.Kind() == reflect.String {
+				if item.Len() > limit-base {
+					return overLimit(limit)
+				}
+				base += item.Len()
+			}
+		}
+	}
+	if base > limit {
+		return overLimit(limit)
 	}
 	s := param.String()
 	if autoescape && !param.isMarkedSafe() {
@@ -173,22 +258,145 @@ func joinOutputBytes(in, param *Value, autoescape bool) int {
 }
 
 // addOutputBytes estimates the output size of the add filter for strings and slices.
-func addOutputBytes(in, param *Value, _ bool) int {
+func addOutputBytes(in, param *Value, limit int, _ bool) int {
 	if in.IsString() && param.IsString() {
-		a, b := len(in.String()), len(param.String())
-		if a > math.MaxInt-b {
-			return math.MaxInt
-		}
-		return a + b
+		return saturatingAdd(len(in.String()), len(param.String()))
 	}
 	if in.IsSliceOrArray() && param.IsSliceOrArray() {
-		a, b := in.Len(), param.Len()
-		if a > math.MaxInt-b {
-			return math.MaxInt
+		size := addValueBytes(0, in.val, limit, 0)
+		if size > limit {
+			return size
 		}
-		return a + b
+		return addValueBytes(size, param.val, limit, 0)
 	}
 	return 0
+}
+
+// makeListOutputBytes estimates the list-byte size of make_list before allocation.
+func makeListOutputBytes(in, _ *Value, _ int, _ bool) int {
+	if !in.IsString() && !in.IsInteger() {
+		return 0
+	}
+	s := in.String()
+	return saturatingAdd(len(s), utf8.RuneCountInString(s))
+}
+
+// splitOutputBytes estimates the list-byte size of split before allocation.
+func splitOutputBytes(in, param *Value, _ int, _ bool) int {
+	s := in.String()
+	sep := param.String()
+	if sep == "" {
+		return saturatingAdd(len(s), utf8.RuneCountInString(s))
+	}
+	n := strings.Count(s, sep)
+	parts := n + 1
+	remBytes := len(s) - n*len(sep)
+	return saturatingAdd(parts, remBytes)
+}
+
+// seqOutputBytes estimates the list-byte size of safeseq before allocation.
+func seqOutputBytes(in, _ *Value, limit int, _ bool) int {
+	if in.IsString() {
+		s := in.String()
+		return saturatingAdd(len(s), utf8.RuneCountInString(s))
+	}
+	if in.IsSliceOrArray() {
+		return addValueBytes(0, in.val, limit, 0)
+	}
+	return 0
+}
+
+// escapeseqOutputBytes estimates the list-byte size of escapeseq before allocation.
+func escapeseqOutputBytes(in, _ *Value, limit int, _ bool) int {
+	if in.IsString() {
+		s := in.String()
+		size := utf8.RuneCountInString(s)
+		for i := 0; i < len(s) && size <= limit; i++ {
+			size = saturatingAdd(size, escapedByteLen(s[i]))
+		}
+		return size
+	}
+	if in.IsSliceOrArray() {
+		return addValueBytes(0, in.val, limit, 0)
+	}
+	return 0
+}
+
+// escapedByteLen returns the byte length of b after HTML escaping.
+func escapedByteLen(b byte) int {
+	switch b {
+	case '&':
+		return 5 // &amp;
+	case '<', '>':
+		return 4 // &lt; / &gt;
+	case '"', '\'':
+		return 6 // &quot; / &#x27;
+	default:
+		return 1
+	}
+}
+
+// dictsortOutputBytes estimates the list-byte size of dictsort before allocation.
+func dictsortOutputBytes(in, _ *Value, limit int, _ bool) int {
+	if !in.IsSliceOrArray() {
+		return 0
+	}
+	return addValueBytes(0, in.val, limit, 0)
+}
+
+// linenumbersOutputBytes estimates the byte length of linenumbers before allocation.
+func linenumbersOutputBytes(in, _ *Value, _ int, _ bool) int {
+	s := in.String()
+	lines := strings.Count(s, "\n") + 1
+	prefixLen := len(strconv.Itoa(lines)) + 2 // "<num>. "
+	if lines > math.MaxInt/prefixLen {
+		return math.MaxInt
+	}
+	return saturatingAdd(len(s), lines*prefixLen)
+}
+
+// unorderedListOutputBytes estimates the byte length of unordered_list before allocation.
+func unorderedListOutputBytes(in, _ *Value, limit int, _ bool) int {
+	if !in.IsSliceOrArray() {
+		return 0
+	}
+	return estimateUnorderedList(0, in.val, limit, 0)
+}
+
+// estimateUnorderedList adds a lower-bound byte estimate for unordered_list output.
+func estimateUnorderedList(size int, v reflect.Value, limit, depth int) int {
+	v, ok := unwrapForBytes(v)
+	if !ok {
+		return overLimit(limit)
+	}
+	if !v.IsValid() || (v.Kind() != reflect.Slice && v.Kind() != reflect.Array) {
+		return size
+	}
+	if depth > maxUnorderedListDepth {
+		return overLimit(limit)
+	}
+	for i := 0; i < v.Len() && size <= limit; i++ {
+		elem, ok := unwrapForBytes(v.Index(i))
+		if !ok {
+			return overLimit(limit)
+		}
+		if elem.IsValid() && (elem.Kind() == reflect.Slice || elem.Kind() == reflect.Array) {
+			if elem.Len() == 0 {
+				continue
+			}
+			// "\t"*depth + "<ul>\n" ... "\t"*depth + "</ul>"
+			size = saturatingAdd(size, 2*depth+10)
+			size = estimateUnorderedList(size, elem, limit, depth+1)
+			continue
+		}
+		// "\t"*depth + "<li>" + item + "</li>"
+		itemLen := 0
+		if elem.IsValid() && elem.Kind() == reflect.String {
+			itemLen = elem.Len()
+		}
+		size = saturatingAdd(size, depth+9+itemLen)
+	}
+	return size
 }
 
 // applyFilter applies the filter fn named name to in and param, keeping the
@@ -203,7 +411,7 @@ func (ctx *ExecutionContext) applyFilter(name string, fn FilterFunction, in, par
 		return fn(in, param)
 	}
 	if estimate, ok := filterOutputEstimates[name]; ok {
-		if err := ctx.checkValueBytes(estimate(in, param, ctx.Autoescape), token); err != nil {
+		if err := ctx.checkValueBytes(estimate(in, param, ctx.render.limits.MaxValueBytes, ctx.Autoescape), token); err != nil {
 			return nil, err
 		}
 	}
