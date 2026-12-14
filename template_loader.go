@@ -9,6 +9,8 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
+	"sync"
 )
 
 // FSLoader supports the fs.FS interface for loading templates
@@ -28,6 +30,11 @@ func NewFSLoader(fs fs.FS) *FSLoader {
 // Abs resolves name relative to the directory of base as a slash-separated fs.FS path.
 func (l *FSLoader) Abs(base, name string) string {
 	// fs.FS paths are always slash-separated, so path/filepath must not be used here.
+	// If base came from another loader (such as an OS absolute path from LocalFilesystemLoader),
+	// it is not a valid fs.FS path; resolve name relative to the root instead.
+	if base != "" && !fs.ValidPath(base) {
+		return path.Clean(strings.TrimPrefix(name, "/"))
+	}
 	return path.Join(path.Dir(base), name)
 }
 
@@ -43,6 +50,7 @@ func (l *FSLoader) Get(name string) (io.Reader, error) {
 // LocalFilesystemLoader represents a local filesystem loader with basic
 // BaseDirectory capabilities. The access to the local filesystem is unrestricted.
 type LocalFilesystemLoader struct {
+	mu      sync.RWMutex
 	baseDir string
 }
 
@@ -94,7 +102,9 @@ func (fs *LocalFilesystemLoader) SetBaseDir(path string) error {
 		return fmt.Errorf("the given path '%s' is not a directory", path)
 	}
 
+	fs.mu.Lock()
 	fs.baseDir = path
+	fs.mu.Unlock()
 	return nil
 }
 
@@ -114,13 +124,17 @@ func (fs *LocalFilesystemLoader) Get(path string) (io.Reader, error) {
 // the current working directory.
 func (fs *LocalFilesystemLoader) Abs(base, name string) string {
 	if filepath.IsAbs(name) {
-		return name
+		return filepath.Clean(name)
 	}
+
+	fs.mu.RLock()
+	baseDir := fs.baseDir
+	fs.mu.RUnlock()
 
 	// Our own base dir has always priority; if there's none
 	// we use the path provided in base.
 	var err error
-	if fs.baseDir == "" {
+	if baseDir == "" {
 		if base == "" {
 			base, err = os.Getwd()
 			if err != nil {
@@ -132,5 +146,5 @@ func (fs *LocalFilesystemLoader) Abs(base, name string) string {
 		return filepath.Join(filepath.Dir(base), name)
 	}
 
-	return filepath.Join(fs.baseDir, name)
+	return filepath.Join(baseDir, name)
 }

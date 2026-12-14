@@ -1,7 +1,11 @@
 package pongo2
 
 import (
+	"fmt"
 	"io"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
 )
@@ -173,4 +177,87 @@ func TestMultipleLoadersWithIncludes(t *testing.T) {
 	if out != expected {
 		t.Errorf("got %q, want %q", out, expected)
 	}
+}
+
+func TestLocalFilesystemLoaderCleanAbsAndFSFallback(t *testing.T) {
+	t.Run("LocalFilesystemLoader cleans absolute paths for cache deduplication", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		file := filepath.Join(tmpDir, "a.html")
+		if err := os.WriteFile(file, []byte("hello"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		loader := MustNewLocalFileSystemLoader(tmpDir)
+		set := NewSet("clean-abs", loader)
+
+		t1, err := set.FromCache(file)
+		if err != nil {
+			t.Fatalf("FromCache clean: %v", err)
+		}
+		t2, err := set.FromCache(tmpDir + "/./a.html")
+		if err != nil {
+			t.Fatalf("FromCache dirty: %v", err)
+		}
+		if t1 != t2 {
+			t.Error("expected same cached *Template for clean and /./ absolute path")
+		}
+	})
+
+	t.Run("LocalFilesystemLoader template extends fallback FSLoader template", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(tmpDir, "page.html"), []byte(`{% extends "base.html" %}{% block body %}CHILD{% endblock %}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		embedFS := fstest.MapFS{
+			"base.html": {Data: []byte(`BASE:{% block body %}{% endblock %}`)},
+		}
+		set := NewSet("mixed-loaders", MustNewLocalFileSystemLoader(tmpDir), NewFSLoader(embedFS))
+		tpl, err := set.FromFile("page.html")
+		if err != nil {
+			t.Fatalf("FromFile failed: %v", err)
+		}
+		out, err := tpl.Execute(nil)
+		if err != nil || out != "BASE:CHILD" {
+			t.Errorf("got %q, %v; want %q", out, err, "BASE:CHILD")
+		}
+	})
+}
+
+func TestSSILimitsDepthAndArgValidation(t *testing.T) {
+	t.Run("plaintext ssi respects MaxOutputBytes during parse", func(t *testing.T) {
+		fsys := fstest.MapFS{"big.txt": {Data: []byte(strings.Repeat("A", 1024))}}
+		set := NewSet("ssi-limit", NewFSLoader(fsys))
+		if err := set.SetLimits(Limits{MaxOutputBytes: 64}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := set.FromString(`{% ssi "big.txt" %}`); err == nil {
+			t.Error("expected error when plaintext ssi file exceeds MaxOutputBytes")
+		}
+	})
+
+	t.Run("malformed ssi rejects extra args before opening file", func(t *testing.T) {
+		set := NewSet("ssi-args", NewFSLoader(fstest.MapFS{}))
+		_, err := set.FromString(`{% ssi "missing.txt" bogus %}`)
+		if err == nil || !strings.Contains(err.Error(), "Malformed SSI-tag") {
+			t.Errorf("got %v, want Malformed SSI-tag error", err)
+		}
+	})
+
+	t.Run("parsed ssi enforces maxRenderDepth", func(t *testing.T) {
+		chain := fstest.MapFS{}
+		for i := range maxRenderDepth + 5 {
+			name := fmt.Sprintf("t%d.tpl", i)
+			next := fmt.Sprintf("t%d.tpl", i+1)
+			chain[name] = &fstest.MapFile{Data: []byte(fmt.Sprintf(`{%% ssi "%s" parsed %%}`, next))}
+		}
+		chain[fmt.Sprintf("t%d.tpl", maxRenderDepth+5)] = &fstest.MapFile{Data: []byte("BOTTOM")}
+
+		set := NewSet("ssi-depth", NewFSLoader(chain))
+		tpl, err := set.FromFile("t0.tpl")
+		if err != nil {
+			t.Fatalf("FromFile: %v", err)
+		}
+		if _, err := tpl.Execute(nil); err == nil {
+			t.Error("expected maxRenderDepth error for deep ssi parsed chain")
+		}
+	})
 }

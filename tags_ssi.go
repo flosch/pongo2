@@ -1,6 +1,9 @@
 package pongo2
 
-import "io"
+import (
+	"fmt"
+	"io"
+)
 
 // tagSSINode represents the {% ssi %} tag.
 //
@@ -27,6 +30,7 @@ import "io"
 //
 // Deprecated: Use {% include %} instead.
 type tagSSINode struct {
+	position *Token
 	filename string
 	content  string
 	template *Template
@@ -36,12 +40,17 @@ type tagSSINode struct {
 // is executed as a template with the current context; otherwise it's output as-is.
 func (node *tagSSINode) Execute(ctx *ExecutionContext, writer TemplateWriter) error {
 	if node.template != nil {
+		if !ctx.enterNested() {
+			return ctx.Error(fmt.Sprintf("maximum ssi nesting depth reached (max is %v)", maxRenderDepth), node.position)
+		}
+		defer ctx.leaveNested()
+
 		// Execute the template within the current context
 		includeCtx := make(Context, len(ctx.Public)+len(ctx.Private))
 		includeCtx.Update(ctx.Public)
 		includeCtx.Update(ctx.Private)
 
-		err := node.template.executeInRender(includeCtx, writer, ctx.render)
+		err := node.template.executeInRenderWithAutoescape(includeCtx, writer, ctx.render, ctx.Autoescape)
 		if err != nil {
 			return err
 		}
@@ -56,49 +65,62 @@ func (node *tagSSINode) Execute(ctx *ExecutionContext, writer TemplateWriter) er
 // tagSSIParser parses the {% ssi %} tag. It requires a filename string and
 // optionally accepts "parsed" to treat the file as a template.
 func tagSSIParser(doc *Parser, start *Token, arguments *Parser) (INodeTag, error) {
-	SSINode := &tagSSINode{}
-
-	if fileToken := arguments.MatchType(TokenString); fileToken != nil {
-		SSINode.filename = fileToken.Val
-
-		if arguments.Match(TokenIdentifier, "parsed") != nil {
-			// parsed
-			temporaryTpl, err := doc.template.set.fromFileLoadedBy(doc.template, fileToken.Val)
-			if err != nil {
-				return nil, updateErrorToken(err, doc.template, fileToken)
-			}
-			SSINode.template = temporaryTpl
-		} else {
-			// plaintext - use the template loader to support virtual filesystems
-			_, _, fd, err := doc.template.set.resolveTemplate(doc.template, fileToken.Val)
-			if err != nil {
-				return nil, updateErrorToken(&Error{
-					Sender:    "tag:ssi",
-					OrigError: err,
-				}, doc.template, fileToken)
-			}
-			buf, err := io.ReadAll(fd)
-			if closer, ok := fd.(io.Closer); ok {
-				if closeErr := closer.Close(); closeErr != nil && err == nil {
-					err = closeErr
-				}
-			}
-			if err != nil {
-				return nil, updateErrorToken(&Error{
-					Sender:    "tag:ssi",
-					OrigError: err,
-				}, doc.template, fileToken)
-			}
-			SSINode.content = string(buf)
-		}
-	} else {
+	fileToken := arguments.MatchType(TokenString)
+	if fileToken == nil {
 		return nil, arguments.Error("First argument must be a string.", nil)
 	}
 
+	parsed := arguments.Match(TokenIdentifier, "parsed") != nil
 	if arguments.Remaining() > 0 {
 		return nil, arguments.Error("Malformed SSI-tag argument.", nil)
 	}
 
+	SSINode := &tagSSINode{
+		position: start,
+		filename: fileToken.Val,
+	}
+
+	if parsed {
+		temporaryTpl, err := doc.template.set.fromFileLoadedBy(doc.template, fileToken.Val)
+		if err != nil {
+			return nil, updateErrorToken(err, doc.template, fileToken)
+		}
+		SSINode.template = temporaryTpl
+		return SSINode, nil
+	}
+
+	// plaintext - use the template loader to support virtual filesystems
+	_, _, fd, err := doc.template.set.resolveTemplate(doc.template, fileToken.Val)
+	if err != nil {
+		return nil, updateErrorToken(&Error{
+			Sender:    "tag:ssi",
+			OrigError: err,
+		}, doc.template, fileToken)
+	}
+	reader := fd
+	maxBytes := doc.template.set.getLimits().MaxOutputBytes
+	if maxBytes > 0 {
+		reader = io.LimitReader(fd, int64(maxBytes)+1)
+	}
+	buf, err := io.ReadAll(reader)
+	if closer, ok := fd.(io.Closer); ok {
+		if closeErr := closer.Close(); closeErr != nil && err == nil {
+			err = closeErr
+		}
+	}
+	if err != nil {
+		return nil, updateErrorToken(&Error{
+			Sender:    "tag:ssi",
+			OrigError: err,
+		}, doc.template, fileToken)
+	}
+	if maxBytes > 0 && len(buf) > maxBytes {
+		return nil, updateErrorToken(&Error{
+			Sender:    "tag:ssi",
+			OrigError: fmt.Errorf("render limit exceeded: more than %d bytes of output", maxBytes),
+		}, doc.template, fileToken)
+	}
+	SSINode.content = string(buf)
 	return SSINode, nil
 }
 
