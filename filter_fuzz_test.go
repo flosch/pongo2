@@ -1588,7 +1588,8 @@ func FuzzBuiltinFilters(f *testing.F) {
 				t.Errorf("filter=%q value=%q, filterArg=%q, err=%v", name, value, filterArg, err)
 			}
 			if err == nil {
-				tpl.Execute(nil) //nolint:errcheck
+				// Only panics matter here; random input may fail to execute.
+				_, _ = tpl.Execute(nil)
 			}
 		}
 	})

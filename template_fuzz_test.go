@@ -1,7 +1,6 @@
 package pongo2_test
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 
@@ -18,7 +17,7 @@ func FuzzSimpleExecution(f *testing.F) {
 	files = append(files, tpls...)
 
 	for _, tplPath := range files {
-		buf, err := os.ReadFile(tplPath)
+		buf, err := readTestFile(tplPath)
 		if err != nil {
 			f.Fatalf("could not read file '%v': %v", tplPath, err)
 		}
@@ -368,7 +367,8 @@ func FuzzSimpleExecution(f *testing.F) {
 				"foobar": contextValue,
 			}
 			mycontext.Update(tplContext)
-			out.Execute(mycontext) //nolint:errcheck
+			// Only panics matter here; random templates may fail to execute.
+			_, _ = out.Execute(mycontext)
 		}
 	})
 }

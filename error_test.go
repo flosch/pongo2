@@ -59,7 +59,9 @@ func TestErrorRawLine(t *testing.T) {
 		if _, err := tmpFile.WriteString(content); err != nil {
 			t.Fatalf("Failed to write to temp file: %v", err)
 		}
-		tmpFile.Close() //nolint:errcheck
+		if err := tmpFile.Close(); err != nil {
+			t.Fatalf("Failed to close temp file: %v", err)
+		}
 
 		e := &Error{Line: 2, Filename: tmpFile.Name()}
 		line, available, err := e.RawLine()
@@ -83,7 +85,9 @@ func TestErrorRawLine(t *testing.T) {
 		if _, err := tmpFile.WriteString("line 1\nline 2"); err != nil {
 			t.Fatalf("Failed to write to temp file: %v", err)
 		}
-		tmpFile.Close() //nolint:errcheck
+		if err := tmpFile.Close(); err != nil {
+			t.Fatalf("Failed to close temp file: %v", err)
+		}
 
 		e := &Error{Line: 100, Filename: tmpFile.Name()}
 		_, available, err := e.RawLine()

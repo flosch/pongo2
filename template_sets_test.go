@@ -24,10 +24,10 @@ func TestTemplateSetCleanCache(t *testing.T) {
 
 	tplPath1 := filepath.Join(tmpDir, "file1.tpl")
 	tplPath2 := filepath.Join(tmpDir, "file2.tpl")
-	if err := os.WriteFile(tplPath1, []byte("template 1"), 0644); err != nil {
+	if err := os.WriteFile(tplPath1, []byte("template 1"), 0o600); err != nil {
 		t.Fatalf("Failed to write temp file: %v", err)
 	}
-	if err := os.WriteFile(tplPath2, []byte("template 2"), 0644); err != nil {
+	if err := os.WriteFile(tplPath2, []byte("template 2"), 0o600); err != nil {
 		t.Fatalf("Failed to write temp file: %v", err)
 	}
 
@@ -70,7 +70,7 @@ func TestTemplateSetFromCache(t *testing.T) {
 	tmpDir := t.TempDir()
 
 	tplPath := filepath.Join(tmpDir, "test.tpl")
-	if err := os.WriteFile(tplPath, []byte("cached template"), 0644); err != nil {
+	if err := os.WriteFile(tplPath, []byte("cached template"), 0o600); err != nil {
 		t.Fatalf("Failed to write temp file: %v", err)
 	}
 
@@ -132,7 +132,7 @@ func TestTemplateSetRenderTemplateFile(t *testing.T) {
 	tmpDir := t.TempDir()
 
 	tplPath := filepath.Join(tmpDir, "test.tpl")
-	if err := os.WriteFile(tplPath, []byte("Hello {{ name }}!"), 0644); err != nil {
+	if err := os.WriteFile(tplPath, []byte("Hello {{ name }}!"), 0o600); err != nil {
 		t.Fatalf("Failed to write temp file: %v", err)
 	}
 

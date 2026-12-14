@@ -85,26 +85,44 @@ func BannedFilterFn(in *pongo2.Value, params *pongo2.Value) (*pongo2.Value, erro
 	return in, nil
 }
 
+// mustSucceed panics on a setup error, because init cannot fail a test.
+func mustSucceed(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+// readTestFile reads a test fixture below the working directory and rejects paths escaping it.
+func readTestFile(name string) ([]byte, error) {
+	root, err := os.OpenRoot(".")
+	if err != nil {
+		return nil, err
+	}
+	data, err := root.ReadFile(name)
+	return data, errors.Join(err, root.Close())
+}
+
+// init registers the sandbox demo filters and tags and creates the temp file used by the template tests.
 func init() {
 	pongo2.DefaultSet.Debug = true
 
-	pongo2.RegisterFilter("banned_filter", BannedFilterFn)      //nolint:errcheck
-	pongo2.RegisterFilter("unbanned_filter", BannedFilterFn)    //nolint:errcheck
-	pongo2.RegisterTag("banned_tag", tagSandboxDemoTagParser)   //nolint:errcheck
-	pongo2.RegisterTag("unbanned_tag", tagSandboxDemoTagParser) //nolint:errcheck
+	mustSucceed(pongo2.RegisterFilter("banned_filter", BannedFilterFn))
+	mustSucceed(pongo2.RegisterFilter("unbanned_filter", BannedFilterFn))
+	mustSucceed(pongo2.RegisterTag("banned_tag", tagSandboxDemoTagParser))
+	mustSucceed(pongo2.RegisterTag("unbanned_tag", tagSandboxDemoTagParser))
 
-	pongo2.DefaultSet.BanFilter("banned_filter") //nolint:errcheck
-	pongo2.DefaultSet.BanTag("banned_tag")       //nolint:errcheck
+	mustSucceed(pongo2.DefaultSet.BanFilter("banned_filter"))
+	mustSucceed(pongo2.DefaultSet.BanTag("banned_tag"))
 
 	f, err := os.CreateTemp(os.TempDir(), "pongo2_")
 	if err != nil {
 		panic(fmt.Sprintf("cannot write to %s", os.TempDir()))
 	}
-	defer f.Close() //nolint:errcheck
 	_, err = f.Write([]byte("Hello from pongo2"))
 	if err != nil {
 		panic(fmt.Sprintf("cannot write to %s", os.TempDir()))
 	}
+	mustSucceed(f.Close())
 	pongo2.DefaultSet.Globals["temp_file"] = f.Name()
 }
 
@@ -385,7 +403,7 @@ func TestTemplates(t *testing.T) {
 			}
 
 			// Read options from file
-			optsStr, _ := os.ReadFile(fmt.Sprintf("%s.options", match))
+			optsStr, _ := readTestFile(fmt.Sprintf("%s.options", match))
 			trimBlocks := strings.Contains(string(optsStr), "TrimBlocks=true")
 			lStripBlocks := strings.Contains(string(optsStr), "LStripBlocks=true")
 
@@ -393,7 +411,7 @@ func TestTemplates(t *testing.T) {
 			tpl.Options.LStripBlocks = lStripBlocks
 
 			testFilename := fmt.Sprintf("%s.out", match)
-			testOut, rerr := os.ReadFile(testFilename)
+			testOut, rerr := readTestFile(testFilename)
 			if rerr != nil {
 				t.Fatalf("Error on ReadFile('%s'): %s", testFilename, rerr.Error())
 			}
@@ -433,7 +451,7 @@ func TestBlockTemplates(t *testing.T) {
 			}
 
 			testFilename := fmt.Sprintf("%s.out", match)
-			testOut, rerr := os.ReadFile(testFilename)
+			testOut, rerr := readTestFile(testFilename)
 			if rerr != nil {
 				t.Fatalf("Error on ReadFile('%s'): %s", testFilename, rerr.Error())
 			}
@@ -492,14 +510,14 @@ func TestExecutionErrors(t *testing.T) {
 	}
 	for idx, match := range matches {
 		t.Run(fmt.Sprintf("%03d-%s", idx+1, match), func(t *testing.T) {
-			testData, err := os.ReadFile(match)
+			testData, err := readTestFile(match)
 			if err != nil {
 				t.Fatalf("could not read file '%v': %v", match, err)
 			}
 			tests := strings.Split(string(testData), "\n")
 
 			checkFilename := fmt.Sprintf("%s.out", match)
-			checkData, err := os.ReadFile(checkFilename)
+			checkData, err := readTestFile(checkFilename)
 			if err != nil {
 				t.Fatalf("Error on ReadFile('%s'): %s", checkFilename, err.Error())
 			}
@@ -553,14 +571,14 @@ func TestCompilationErrors(t *testing.T) {
 	}
 	for idx, match := range matches {
 		t.Run(fmt.Sprintf("%03d-%s", idx+1, match), func(t *testing.T) {
-			testData, err := os.ReadFile(match)
+			testData, err := readTestFile(match)
 			if err != nil {
 				t.Fatalf("could not read file '%v': %v", match, err)
 			}
 			tests := strings.Split(string(testData), "\n")
 
 			checkFilename := fmt.Sprintf("%s.out", match)
-			checkData, err := os.ReadFile(checkFilename)
+			checkData, err := readTestFile(checkFilename)
 			if err != nil {
 				t.Fatalf("error on ReadFile('%s'): %s", checkFilename, err.Error())
 			}
@@ -669,7 +687,7 @@ func BenchmarkExecuteComplex(b *testing.B) {
 
 func BenchmarkCompileAndExecuteComplex(b *testing.B) {
 	set := pongo2.NewSet("bench", pongo2.MustNewLocalFileSystemLoader(""))
-	buf, err := os.ReadFile("template_tests/complex.tpl")
+	buf, err := readTestFile("template_tests/complex.tpl")
 	if err != nil {
 		b.Fatal(err)
 	}
