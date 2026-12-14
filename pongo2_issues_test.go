@@ -2881,3 +2881,70 @@ func TestBugSafeFilterLostOnAssignment(t *testing.T) {
 		})
 	}
 }
+
+// TestBugFirstofSafeValues tests that {% firstof %} does not escape values that
+// are already marked safe.
+// Bug: firstof escaped every value under autoescape unless the safe filter was
+// applied directly, so escaped (|escape), safeseq and AsSafeValue values were
+// double-escaped, unlike Django's render_value_in_context.
+func TestBugFirstofSafeValues(t *testing.T) {
+	tests := []struct {
+		name     string
+		template string
+		ctx      pongo2.Context
+		expected string
+	}{
+		{
+			name:     "escape filter is not double-escaped",
+			template: `{% firstof x|escape %}`,
+			ctx:      pongo2.Context{"x": "<b>"},
+			expected: "&lt;b&gt;",
+		},
+		{
+			name:     "AsSafeValue is not escaped",
+			template: `{% firstof x %}`,
+			ctx:      pongo2.Context{"x": pongo2.AsSafeValue("<b>")},
+			expected: "<b>",
+		},
+		{
+			name:     "safeseq item is not escaped",
+			template: `{% for i in l|safeseq %}{% firstof i %}{% endfor %}`,
+			ctx:      pongo2.Context{"l": []string{"<b>"}},
+			expected: "<b>",
+		},
+		{
+			name:     "safe value stored via set is not escaped",
+			template: `{% set x = y|safe %}{% firstof x %}`,
+			ctx:      pongo2.Context{"y": "<b>"},
+			expected: "<b>",
+		},
+		{
+			name:     "plain value is escaped",
+			template: `{% firstof x %}`,
+			ctx:      pongo2.Context{"x": "<b>"},
+			expected: "&lt;b&gt;",
+		},
+		{
+			name:     "stringer is escaped",
+			template: `{% firstof x %}`,
+			ctx:      pongo2.Context{"x": testStringer{"<b>"}},
+			expected: "&lt;b&gt;",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tpl, err := pongo2.FromString(tt.template)
+			if err != nil {
+				t.Fatalf("parse error: %v", err)
+			}
+			result, err := tpl.Execute(tt.ctx)
+			if err != nil {
+				t.Fatalf("execute error: %v", err)
+			}
+			if result != tt.expected {
+				t.Errorf("got %q, want %q", result, tt.expected)
+			}
+		})
+	}
+}
