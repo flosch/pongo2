@@ -2545,17 +2545,23 @@ func TestFilterJoinString(t *testing.T) {
 	}
 }
 
-// TestFilterJoinEmptySeparator tests join with empty separator
+// TestFilterJoinEmptySeparator checks that join without a separator concatenates the items.
 func TestFilterJoinEmptySeparator(t *testing.T) {
-	result, err := filterJoin(AsValue([]string{"a", "b", "c"}), AsValue(""))
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	set := NewSet("join-empty-separator", &DummyLoader{})
+	ctx := Context{"list": []string{"a", "b", "c"}, "s": "abc"}
+	for _, src := range []string{`{{ list|join:"" }}`, `{{ list|join }}`, `{{ s|join:"" }}`} {
+		tpl, err := set.FromString(src)
+		if err != nil {
+			t.Fatalf("FromString(%q): %v", src, err)
+		}
+		out, err := tpl.Execute(ctx)
+		if err != nil || out != "abc" {
+			t.Errorf("Execute(%q) = %q, %v; want %q", src, out, err, "abc")
+		}
 	}
-	// Empty separator returns the string representation of the slice
-	// The filter returns AsValue(in.String()) which wraps the Value's String()
-	// Just verify we get a non-empty result and the code path is exercised
-	if result.IsNil() {
-		t.Error("expected non-nil result")
+	result, err := filterJoin(AsValue([]string{"a", "b", "c"}), AsValue(""))
+	if err != nil || result.String() != "abc" {
+		t.Errorf("filterJoin = %q, %v; want %q", result.String(), err, "abc")
 	}
 }
 

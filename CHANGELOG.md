@@ -100,6 +100,7 @@ pongo2 v7 is the first stable release since v6.1.0. It brings pongo2 significant
 - **`firstof`**: Do not escape values that are already marked safe.
 - **`escapeseq`**: Return safe items, so they are not escaped twice.
 - **`Error.RawLine`**: Find the line for templates in subdirectories of an `fs.FS` and for errors in base templates or imported macros.
+- **`join`**: Concatenate the items of a list when the separator is empty or missing. Since v7.0.0-alpha.1, `{{ list|join:"" }}` rendered `<[]string Value>`.
 
 ### Performance
 

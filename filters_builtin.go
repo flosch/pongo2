@@ -1215,8 +1215,8 @@ func filterJoinCore(in Value, param Value) (string, bool) {
 		return "", false
 	}
 	sep := param.String()
-	if sep == "" {
-		// An empty string separator returns the input string.
+	if sep == "" && in.IsString() {
+		// Joining the runes of a string without a separator yields the string.
 		return in.String(), true
 	}
 
