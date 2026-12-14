@@ -4804,16 +4804,30 @@ func TestFilterSafeNilStringerPointer(t *testing.T) {
 	})
 }
 
-// TestFilterTruncateHTMLClosesTagsInNestingOrder ensures a close tag that
-// skips open tags in malformed HTML leaves the others closed innermost first.
-func TestFilterTruncateHTMLClosesTagsInNestingOrder(t *testing.T) {
-	in := AsSafeValue("<a><p><i>This </a>is a long text that gets truncated.")
-	out, err := filterTruncatecharsHTML(in, AsValue(10))
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+// TestFilterTruncateHTMLTagsLikeDjango ensures the HTML truncate filters track
+// open tags like Django's TruncateHTMLParser (Django 5.2.11+/6.0.2+).
+func TestFilterTruncateHTMLTagsLikeDjango(t *testing.T) {
+	cases := []struct{ name, in, want string }{
+		// Like Django's test_truncate_chars_html_with_misnested_tags.
+		{"misnested end tag leaves tags open", "<a><b><c></b>XXXXXX", "<a><b><c></b>XXX…</c></b></a>"},
+		{"matching end tag closes", "<a><b>X</b>XXXX", "<a><b>X</b>XX…</a>"},
+		{"void element stays out of the stack", "<p>a<br>bcdefgh</p>", "<p>a<br>bc…</p>"},
+		{"void end tag is dropped", "a</br>bcdefgh", "abc…"},
+		{"self-closing tag is closed", "<div/>abcdefgh", "<div/></div>abc…"},
+		{"self-closing void element", "<img src=x />abcdefgh", "<img src=x />abc…"},
+		{"tag names ignore case", "<P>ab</P>cdefgh", "<P>ab</p>c…"},
+		{"comment is not an open tag", "<!-- c -->abcdefgh", "<!-- c -->abc…"},
 	}
-	if want := "<a><p><i>This </a>is a…</i></p>"; out.String() != want {
-		t.Errorf("got %q, want %q", out.String(), want)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := filterTruncatecharsHTML(AsSafeValue(tc.in), AsValue(4))
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if out.String() != tc.want {
+				t.Errorf("got %q, want %q", out.String(), tc.want)
+			}
+		})
 	}
 }
 

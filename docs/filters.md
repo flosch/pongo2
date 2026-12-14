@@ -91,6 +91,8 @@ Like `truncatechars`, but preserves HTML tags. The output is only marked safe if
 {{ html|safe|truncatechars_html:8 }}  {# html = "<p>Hello World</p>" → <p>Hello W…</p> #}
 ```
 
+Tags that are still open at the cut are closed like in Django (5.2.11+/6.0.2+): an end tag only closes the innermost open tag if the names match, so misnested HTML keeps its tags open (`<a><p>Hi </a>there` → `…</p></a>`). Void elements such as `<br>` are never closed, self-closing tags such as `<div/>` are closed right away, and tag names are compared case-insensitively. `truncatewords_html` handles tags the same way.
+
 ### truncatewords
 
 Truncates a string after a specified number of words.

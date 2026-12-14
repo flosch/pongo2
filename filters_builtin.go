@@ -296,125 +296,105 @@ func countHTMLTextRunes(value string) int {
 	return count
 }
 
-// htmlTagStack tracks the open tags of the HTML truncate filters.
-type htmlTagStack struct {
-	tags    []htmlOpenTag
-	indexes map[string][]int // positions in tags of each name that is still open
+// htmlVoidElements are the elements without end tag, like Django's VOID_ELEMENTS.
+var htmlVoidElements = map[string]bool{
+	"area": true, "base": true, "br": true, "col": true, "embed": true, "hr": true,
+	"img": true, "input": true, "link": true, "meta": true, "param": true,
+	"source": true, "track": true, "wbr": true, "frame": true, "spacer": true,
 }
 
-// htmlOpenTag is an opened tag that a later close tag may have closed.
-type htmlOpenTag struct {
-	name   string
-	closed bool
-}
+// htmlTagStack holds the open tags of the HTML truncate filters, innermost last.
+type htmlTagStack []string
 
-// push records an opened tag.
-func (s *htmlTagStack) push(name string) {
-	s.indexes[name] = append(s.indexes[name], len(s.tags))
-	s.tags = append(s.tags, htmlOpenTag{name: name})
-}
-
-// close marks the most recently opened tag with this name as closed and keeps
-// the other tags open, even in malformed HTML.
-func (s *htmlTagStack) close(name string) {
-	idx := s.indexes[name]
-	if len(idx) == 0 {
-		return
-	}
-	s.tags[idx[len(idx)-1]].closed = true
-	s.indexes[name] = idx[:len(idx)-1]
-}
-
-// writeCloseTags writes close tags for all still open tags, innermost first.
-func (s *htmlTagStack) writeCloseTags(out *bytes.Buffer) {
-	for i := len(s.tags) - 1; i >= 0; i-- {
-		if !s.tags[i].closed {
-			fmt.Fprintf(out, "</%s>", s.tags[i].name)
+// write writes a tag (its text after "<") to out and tracks open tags like
+// Django's TruncateHTMLParser: an end tag only closes the innermost open tag
+// with that name (a misnested one leaves every tag open), void elements are
+// never open, and self-closing tags are closed right away.
+func (s *htmlTagStack) write(out *bytes.Buffer, text string) {
+	name, end, selfClosing := parseHTMLTag(text)
+	switch {
+	case name == "" || name[0] < 'a' || name[0] > 'z':
+		// Not an element (e.g. a comment or declaration): keep it as it is.
+		out.WriteString("<" + text)
+	case end:
+		if !htmlVoidElements[name] {
+			out.WriteString("</" + name + ">")
 		}
+		if n := len(*s); n > 0 && (*s)[n-1] == name {
+			*s = (*s)[:n-1]
+		}
+	default:
+		out.WriteString("<" + text)
+		if htmlVoidElements[name] {
+			return
+		}
+		if selfClosing {
+			out.WriteString("</" + name + ">")
+			return
+		}
+		*s = append(*s, name)
 	}
 }
 
-func filterTruncateHTMLHelper(value string, newOutput *bytes.Buffer, cond func() bool, fn func(c rune, s int, idx int) int, finalize func()) {
-	vLen := len(value)
-	tags := htmlTagStack{indexes: make(map[string][]int)}
-	idx := 0
+// writeCloseTags writes end tags for all open tags, innermost first.
+func (s htmlTagStack) writeCloseTags(out *bytes.Buffer) {
+	for i := len(s) - 1; i >= 0; i-- {
+		out.WriteString("</" + s[i] + ">")
+	}
+}
 
-	for idx < vLen && !cond() {
-		c, s := utf8.DecodeRuneInString(value[idx:])
+// parseHTMLTag returns the lower-case name of a tag given as its text after
+// "<", and whether it is an end tag or a self-closing tag.
+func parseHTMLTag(text string) (name string, end, selfClosing bool) {
+	body := strings.TrimSuffix(text, ">")
+	if rest, ok := strings.CutPrefix(body, "/"); ok {
+		end, body = true, rest
+	}
+	selfClosing = strings.HasSuffix(body, "/")
+	if i := strings.IndexFunc(body, func(r rune) bool { return unicode.IsSpace(r) || r == '/' }); i >= 0 {
+		body = body[:i]
+	}
+	return strings.ToLower(body), end, selfClosing
+}
+
+// readHTMLTag returns the text of the tag starting at idx (just after "<") up
+// to and including ">", without invalid UTF-8, and the index after it.
+func readHTMLTag(value string, idx int) (string, int) {
+	var text strings.Builder
+	for idx < len(value) {
+		c, size := utf8.DecodeRuneInString(value[idx:])
+		idx += size
 		if c == utf8.RuneError {
-			idx += s
 			continue
 		}
+		text.WriteRune(c)
+		if c == '>' {
+			break
+		}
+	}
+	return text.String(), idx
+}
 
-		if c == '<' {
+// filterTruncateHTMLHelper copies value to newOutput until cond reports the
+// limit is reached, passing text runes to fn, and then closes all open tags.
+func filterTruncateHTMLHelper(value string, newOutput *bytes.Buffer, cond func() bool, fn func(c rune, s int, idx int) int, finalize func()) {
+	var tags htmlTagStack
+	idx := 0
+
+	for idx < len(value) && !cond() {
+		c, s := utf8.DecodeRuneInString(value[idx:])
+		switch {
+		case c == utf8.RuneError:
+			idx += s
+		case c == '<' && idx+s+1 < len(value):
+			var text string
+			text, idx = readHTMLTag(value, idx+s)
+			tags.write(newOutput, text)
+		case c == '<':
+			// A "<" right before the end is kept but does not count as text.
 			newOutput.WriteRune(c)
-			idx += s // consume "<"
-
-			if idx+1 < vLen {
-				if value[idx] == '/' {
-					// Close tag
-
-					newOutput.WriteString("/")
-
-					var tag strings.Builder
-					idx++ // consume "/"
-
-					for idx < vLen {
-						c2, size2 := utf8.DecodeRuneInString(value[idx:])
-						if c2 == utf8.RuneError {
-							idx += size2
-							continue
-						}
-
-						// End of tag found
-						if c2 == '>' {
-							idx++ // consume ">"
-							break
-						}
-						tag.WriteRune(c2)
-						idx += size2
-					}
-
-					tags.close(tag.String())
-
-					newOutput.WriteString(tag.String())
-					newOutput.WriteString(">")
-				} else {
-					// Open tag
-
-					var tag strings.Builder
-
-					params := false
-					for idx < vLen {
-						c2, size2 := utf8.DecodeRuneInString(value[idx:])
-						if c2 == utf8.RuneError {
-							idx += size2
-							continue
-						}
-
-						newOutput.WriteRune(c2)
-
-						// End of tag found
-						if c2 == '>' {
-							idx++ // consume ">"
-							break
-						}
-
-						if !params {
-							if c2 == ' ' {
-								params = true
-							} else {
-								tag.WriteString(string(c2))
-							}
-						}
-
-						idx += size2
-					}
-
-					tags.push(tag.String())
-				}
-			}
-		} else {
+			idx += s
+		default:
 			idx = fn(c, s, idx)
 		}
 	}
