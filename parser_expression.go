@@ -1,10 +1,10 @@
 package pongo2
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"reflect"
-	"strings"
 )
 
 type logicOp uint8
@@ -219,48 +219,11 @@ func (expr *relationalExpression) evaluateVal(ctx *ExecutionContext) (Value, err
 		if err != nil {
 			return Value{}, err
 		}
-		if expr.op.isOrdering() {
-			if res, ok := orderStrings(expr.op, &v1, &v2); ok {
-				return *asBoolValue(res), nil
-			}
-		}
 		switch expr.op {
-		case opRelLe:
-			if v1.IsFloat() || v2.IsFloat() {
-				return *asBoolValue(v1.Float() <= v2.Float()), nil
-			}
-			if v1.IsTime() && v2.IsTime() {
-				tm1, tm2 := v1.Time(), v2.Time()
-				return *asBoolValue(tm1.Before(tm2) || tm1.Equal(tm2)), nil
-			}
-			return *asBoolValue(v1.Integer() <= v2.Integer()), nil
-		case opRelGe:
-			if v1.IsFloat() || v2.IsFloat() {
-				return *asBoolValue(v1.Float() >= v2.Float()), nil
-			}
-			if v1.IsTime() && v2.IsTime() {
-				tm1, tm2 := v1.Time(), v2.Time()
-				return *asBoolValue(tm1.After(tm2) || tm1.Equal(tm2)), nil
-			}
-			return *asBoolValue(v1.Integer() >= v2.Integer()), nil
+		case opRelLe, opRelGe, opRelGt, opRelLt:
+			return *asBoolValue(compareOrdered(expr.op, &v1, &v2)), nil
 		case opRelEq:
 			return *asBoolValue(v1.EqualValueTo(&v2)), nil
-		case opRelGt:
-			if v1.IsFloat() || v2.IsFloat() {
-				return *asBoolValue(v1.Float() > v2.Float()), nil
-			}
-			if v1.IsTime() && v2.IsTime() {
-				return *asBoolValue(v1.Time().After(v2.Time())), nil
-			}
-			return *asBoolValue(v1.Integer() > v2.Integer()), nil
-		case opRelLt:
-			if v1.IsFloat() || v2.IsFloat() {
-				return *asBoolValue(v1.Float() < v2.Float()), nil
-			}
-			if v1.IsTime() && v2.IsTime() {
-				return *asBoolValue(v1.Time().Before(v2.Time())), nil
-			}
-			return *asBoolValue(v1.Integer() < v2.Integer()), nil
 		case opRelNe:
 			return *asBoolValue(!v1.EqualValueTo(&v2)), nil
 		case opRelIn:
@@ -272,32 +235,37 @@ func (expr *relationalExpression) evaluateVal(ctx *ExecutionContext) (Value, err
 	return v1, nil
 }
 
-// isOrdering reports whether op is one of <, <=, > and >=.
-func (op relOp) isOrdering() bool {
-	return op == opRelLe || op == opRelGe || op == opRelGt || op == opRelLt
+// compareOrdered evaluates the ordering operator op (<, <=, > or >=) like
+// Django: two strings compare lexically and a string never orders against a
+// non-string; otherwise floats, times and integers compare by value.
+func compareOrdered(op relOp, v1, v2 *Value) bool {
+	s1, s2 := v1.IsString(), v2.IsString()
+	switch {
+	case s1 && s2:
+		return holds(op, v1.String(), v2.String())
+	case s1 || s2:
+		return false
+	case v1.IsFloat() || v2.IsFloat():
+		return holds(op, v1.Float(), v2.Float())
+	case v1.IsTime() && v2.IsTime():
+		return holds(op, v1.Time().Compare(v2.Time()), 0)
+	default:
+		return holds(op, v1.Integer(), v2.Integer())
+	}
 }
 
-// orderStrings evaluates the ordering operator op if v1 or v2 is a string (ok is
-// true then): like Django, strings compare lexically and never order against a
-// non-string.
-func orderStrings(op relOp, v1, v2 *Value) (result, ok bool) {
-	s1, s2 := v1.IsString(), v2.IsString()
-	if !s1 && !s2 {
-		return false, false
-	}
-	if !s1 || !s2 {
-		return false, true
-	}
-	c := strings.Compare(v1.String(), v2.String())
+// holds reports whether a op b holds for the ordering operator op; like Go's
+// operators, it is false for NaN.
+func holds[T cmp.Ordered](op relOp, a, b T) bool {
 	switch op {
 	case opRelLe:
-		return c <= 0, true
+		return a <= b
 	case opRelGe:
-		return c >= 0, true
+		return a >= b
 	case opRelGt:
-		return c > 0, true
+		return a > b
 	default: // opRelLt
-		return c < 0, true
+		return a < b
 	}
 }
 
