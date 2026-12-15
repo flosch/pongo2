@@ -1078,6 +1078,31 @@ func TestFilterFilesizeformatNonInteger(t *testing.T) {
 	}
 }
 
+func TestFilterFilesizeformatUnsignedText(t *testing.T) {
+	tpl, err := FromString(`{{ size|filesizeformat }}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		value any
+		want  string
+	}{
+		{uint64(math.MaxUint64), "16384.0\u00a0PB"},
+		{"18446744073709551615", "16384.0\u00a0PB"},
+		{"+18446744073709551615", "16384.0\u00a0PB"},
+		{"-1024", "-1.0\u00a0KB"},
+		{"1177.7", "1.1\u00a0KB"},
+	} {
+		got, err := tpl.Execute(Context{"size": tc.value})
+		if err != nil {
+			t.Fatalf("filesizeformat(%#v): %v", tc.value, err)
+		}
+		if got != tc.want {
+			t.Errorf("filesizeformat(%#v) = %q, want %q", tc.value, got, tc.want)
+		}
+	}
+}
+
 // TestDictsortItemsSortInterface tests the sort.Interface implementation for dictsortItems
 func TestDictsortItemsSortInterface(t *testing.T) {
 	t.Run("Len", func(t *testing.T) {
