@@ -165,7 +165,10 @@ func (node *tagMacroNode) callNested(callCtx, defCtx *ExecutionContext, scope ma
 // was active during rendering). It creates an isolated context for execution.
 func (node *tagMacroNode) call(callCtx, defCtx *ExecutionContext, scope macroScope, args []*Value, named []namedValue) (*Value, error) {
 	// Make a context for the macro execution
-	macroCtx := acquireChildExecutionContext(defCtx)
+	macroCtx, err := acquireChildExecutionContext(defCtx)
+	if err != nil {
+		return valueSafeEmpty, updateErrorToken(err, callCtx.template, node.position)
+	}
 	defer releaseChildExecutionContext(macroCtx)
 	macroCtx.Autoescape = callCtx.Autoescape
 
@@ -180,7 +183,7 @@ func (node *tagMacroNode) call(callCtx, defCtx *ExecutionContext, scope macroSco
 	}
 
 	var b strings.Builder
-	err := node.wrapper.Execute(macroCtx, macroCtx.valueLimitWriter(&b, node.position))
+	err = node.wrapper.Execute(macroCtx, macroCtx.valueLimitWriter(&b, node.position))
 	if err != nil {
 		return valueSafeEmpty, updateErrorToken(err, callCtx.template, node.position)
 	}

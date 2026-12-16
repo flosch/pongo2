@@ -857,3 +857,34 @@ func TestLimitsMacroAndBlockSuperEnforceMaxValueBytes(t *testing.T) {
 		}
 	})
 }
+
+func TestLimitsPrivateContextCopyChargesMaxSteps(t *testing.T) {
+	var sets strings.Builder
+	for i := range 200 {
+		sets.WriteString("{% set v")
+		sets.WriteString(strconv.Itoa(i))
+		sets.WriteString(" = 1 %}")
+	}
+
+	t.Run("with scope loop copying large Private map hits MaxSteps", func(t *testing.T) {
+		src := sets.String() + `{% for i in range(50) %}{% with a = 1 %}{% endwith %}{% endfor %}`
+		tpl, err := limitedSet(t, fstest.MapFS{}, pongo2.Limits{MaxSteps: 2000, MaxOutputBytes: 64, MaxValueBytes: 1024}).FromString(src)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if _, err := tpl.Execute(nil); err == nil || !strings.Contains(err.Error(), "render limit exceeded") {
+			t.Errorf("got err=%v, want render limit exceeded", err)
+		}
+	})
+
+	t.Run("recursive macro copying large Private map hits MaxSteps", func(t *testing.T) {
+		src := sets.String() + `{% macro m(n) %}{% if n > 0 %}{{ m(n - 1) }}{% endif %}{% endmacro %}{{ m(50) }}`
+		tpl, err := limitedSet(t, fstest.MapFS{}, pongo2.Limits{MaxSteps: 2000, MaxOutputBytes: 64, MaxValueBytes: 1024}).FromString(src)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if _, err := tpl.Execute(nil); err == nil || !strings.Contains(err.Error(), "render limit exceeded") {
+			t.Errorf("got err=%v, want render limit exceeded", err)
+		}
+	})
+}
