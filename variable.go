@@ -1113,7 +1113,7 @@ func (vr *variableResolver) executeCall(
 func (vr *variableResolver) Evaluate(ctx *ExecutionContext) (*Value, error) {
 	value, err := vr.resolve(ctx)
 	if err != nil {
-		return valueNil, ctx.Error(err.Error(), vr.locationToken)
+		return valueNil, ctx.wrapError(err, vr.locationToken)
 	}
 	return value, nil
 }
@@ -1121,7 +1121,7 @@ func (vr *variableResolver) Evaluate(ctx *ExecutionContext) (*Value, error) {
 func (vr *variableResolver) evaluateVal(ctx *ExecutionContext) (Value, error) {
 	value, err := vr.resolveVal(ctx)
 	if err != nil {
-		return Value{}, ctx.Error(err.Error(), vr.locationToken)
+		return Value{}, ctx.wrapError(err, vr.locationToken)
 	}
 	return value, nil
 }

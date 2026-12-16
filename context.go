@@ -293,6 +293,15 @@ func (ctx *ExecutionContext) OrigError(err error, token *Token) error {
 	}
 }
 
+// wrapError ensures err is a *Error with location information without
+// double-wrapping an existing *Error or discarding err's unwrap chain.
+func (ctx *ExecutionContext) wrapError(err error, token *Token) error {
+	if e, ok := err.(*Error); ok {
+		return e.updateFromTokenIfNeeded(ctx.template, token)
+	}
+	return ctx.OrigError(err, token)
+}
+
 // Logf logs a formatted message through the template set when its Debug flag is on.
 func (ctx *ExecutionContext) Logf(format string, args ...any) {
 	ctx.template.set.logf(format, args...)
