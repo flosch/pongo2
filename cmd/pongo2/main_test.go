@@ -64,6 +64,15 @@ func TestRender(t *testing.T) {
 			want:  "ok",
 		},
 		{
+			name: "yaml with aliases, merge keys, and binary scalar",
+			files: map[string]string{
+				"t":      `{{ svc.host }} {{ svc.port }} {{ bin }}|{{ ref }}`,
+				"d.yaml": "base: &b\n  host: db\n  port: 5432\nsvc:\n  <<: *b\n  port: 5433\nbin: &bin !!binary \"aGk=\"\nref: *bin\n",
+			},
+			args: []string{"t", "d.yaml"},
+			want: "db 5433 hi|hi",
+		},
+		{
 			name: "toml",
 			files: map[string]string{
 				"t":      `{{ title }} {{ db.port + 1 }} {% for u in users %}{{ u.name }}{% endfor %}`,
@@ -381,6 +390,21 @@ func TestExitStatus(t *testing.T) {
 			args:     []string{"t", "d.yaml"},
 			wantCode: 1,
 			wantErr:  "d.yaml: yaml: line 1:",
+		},
+		{
+			name:     "yaml excessive binary alias expansion rejected",
+			files:    map[string]string{"t": "", "d.yaml": buildYAMLBinaryAliasBomb(4096, 1365)},
+			args:     []string{"t", "d.yaml"},
+			wantCode: 1,
+			wantErr:  "d.yaml: yaml: document contains excessive aliasing",
+		},
+		{
+			name:     "yaml excessive binary alias expansion on stdin rejected",
+			files:    map[string]string{"t": ""},
+			stdin:    buildYAMLBinaryAliasBomb(4096, 1365),
+			args:     []string{"t", "-"},
+			wantCode: 1,
+			wantErr:  "stdin: yaml: document contains excessive aliasing",
 		},
 		{
 			name:     "broken toml",
@@ -768,5 +792,20 @@ func buildLongTOMLTableKeys(nameLen, keys int) string {
 		b.WriteString(strconv.Itoa(i))
 		b.WriteString(" = 1\n")
 	}
+	return b.String()
+}
+
+func buildYAMLBinaryAliasBomb(b64Len, refs int) string {
+	var b strings.Builder
+	b.WriteString("a: &a !!binary \"")
+	b.WriteString(strings.Repeat("A", b64Len))
+	b.WriteString("\"\nb: [")
+	for i := range refs {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString("*a")
+	}
+	b.WriteString("]\n")
 	return b.String()
 }
