@@ -21,6 +21,8 @@ var (
 	typeOfValuePtr         = reflect.TypeFor[*Value]()
 	typeOfExecCtxPtr       = reflect.TypeFor[*ExecutionContext]()
 	typeOfBlockInformation = reflect.TypeFor[tagBlockInformation]()
+	typeOfContext          = reflect.TypeFor[Context]()
+	typeOfContextPtr       = reflect.TypeFor[*Context]()
 )
 
 type identLookupCache struct {
@@ -607,7 +609,9 @@ func (vr *variableResolver) resolveNextPart(
 
 		// Check for method call first; in a set with method calls banned only
 		// block.Super is ever cached, so the cache above returns no other.
-		if origType.NumMethod() > 0 {
+		// Context/*Context methods (such as Update) are never callable from
+		// templates so shared metadata and nested Context maps stay read-only.
+		if origType.NumMethod() > 0 && origType != typeOfContext && origType != typeOfContextPtr {
 			if m, ok := origType.MethodByName(part.s); ok {
 				// block.Super is the engine's own method and stays available.
 				if ctx.template.set.methodCallsBanned.Load() && origType != typeOfBlockInformation {
@@ -753,6 +757,8 @@ func (vr *variableResolver) resolveIdentifier(current reflect.Value, part *varia
 			case map[string]any:
 				return reflect.ValueOf(m[part.s]), false, nil
 			case Context:
+				return reflect.ValueOf(m[part.s]), false, nil
+			case pongo2Meta:
 				return reflect.ValueOf(m[part.s]), false, nil
 			default:
 			}

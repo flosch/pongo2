@@ -113,7 +113,11 @@ type ExecutionContext struct {
 	numBuf [32]byte
 }
 
-var pongo2MetaContext = Context{
+// pongo2Meta is an unexported methodless map type for engine-provided metadata
+// so templates can read pongo2.version without invoking Context.Update.
+type pongo2Meta map[string]any
+
+var pongo2MetaContext = pongo2Meta{
 	"version": Version,
 }
 

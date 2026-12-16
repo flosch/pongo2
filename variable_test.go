@@ -5,6 +5,7 @@ import (
 	"math"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -1026,4 +1027,111 @@ func TestSubscriptAndContainsIntegerMapKeys(t *testing.T) {
 	if got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
+}
+
+// TestPongo2MetaAndContextUpdateImmutable ensures templates cannot invoke
+// Context.Update on engine-provided pongo2 metadata or nested Context/*Context
+// maps in Globals or Public context.
+func TestPongo2MetaAndContextUpdateImmutable(t *testing.T) {
+	t.Cleanup(func() {
+		clear(pongo2MetaContext)
+		pongo2MetaContext["version"] = Version
+	})
+
+	setA := NewSet("ctx-update-a", &DummyLoader{})
+	setB := NewSet("ctx-update-b", &DummyLoader{})
+	if err := setB.BanMethodCalls(); err != nil {
+		t.Fatalf("BanMethodCalls: %v", err)
+	}
+
+	nested := Context{"mode": "safe"}
+	nestedPtr := &Context{"mode": "safe"}
+	withKey := Context{"Update": "literal-value"}
+	patch := Context{"version": "POISONED", "mode": "mutated", "leaked": "secret"}
+
+	// Metadata reads continue to work.
+	tplVer, err := setB.FromString(`{{ pongo2.version }}|{{ pongo2["version"] }}|{{ withKey.Update }}`)
+	if err != nil {
+		t.Fatalf("parse version: %v", err)
+	}
+	got, err := tplVer.Execute(Context{"withKey": withKey})
+	if err != nil {
+		t.Fatalf("execute version: %v", err)
+	}
+	if want := Version + "|" + Version + "|literal-value"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+
+	// Attempt to mutate pongo2MetaContext, nested Context, and *Context via Update().
+	for _, tc := range []struct {
+		name string
+		tpl  string
+	}{
+		{"pongo2.Update", `{{ pongo2.Update(patch) }}`},
+		{"nested Context.Update", `{{ nested.Update(patch) }}`},
+		{"nested *Context.Update", `{{ nestedPtr.Update(patch) }}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tpl, err := setA.FromString(tc.tpl)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			out, err := tpl.Execute(Context{
+				"nested":    nested,
+				"nestedPtr": nestedPtr,
+				"patch":     patch,
+			})
+			if err != nil {
+				t.Fatalf("%s unexpected error: %v", tc.name, err)
+			}
+			if out != "" {
+				t.Errorf("%s got %q, want empty string", tc.name, out)
+			}
+		})
+	}
+
+	if nested["mode"] != "safe" {
+		t.Errorf("nested Context mutated in place: %v", nested)
+	}
+	if (*nestedPtr)["mode"] != "safe" {
+		t.Errorf("nested *Context mutated in place: %v", *nestedPtr)
+	}
+
+	// Isolated setB must still see unmodified pongo2 metadata.
+	tplCheck, err := setB.FromString(`{{ pongo2.version }}|{{ pongo2.leaked }}`)
+	if err != nil {
+		t.Fatalf("parse check: %v", err)
+	}
+	got, err = tplCheck.Execute(nil)
+	if err != nil {
+		t.Fatalf("execute check: %v", err)
+	}
+	if want := Version + "|"; got != want {
+		t.Errorf("setB saw poisoned pongo2MetaContext: got %q, want %q", got, want)
+	}
+
+	// Concurrent pongo2.Update(pongo2) and pongo2.version must not race.
+	tplMut, err := setA.FromString(`{{ pongo2.Update(pongo2) }}`)
+	if err != nil {
+		t.Fatalf("parse mut: %v", err)
+	}
+	tplRead, err := setB.FromString(`{{ pongo2.version }}`)
+	if err != nil {
+		t.Fatalf("parse read: %v", err)
+	}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for range 50 {
+			_, _ = tplMut.Execute(nil)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 50 {
+			_, _ = tplRead.Execute(nil)
+		}
+	}()
+	wg.Wait()
 }
