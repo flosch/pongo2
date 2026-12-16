@@ -4,6 +4,7 @@
 
 ### Security
 
+- **`pongo2` command (TOML array nesting)**: Enforce a 128-level array nesting depth limit in `decodeTOML` before `toml.Unmarshal` runs (matching `BurntSushi/toml`'s table nesting cap), preventing unbounded Go call-stack recursion on deeply nested TOML arrays.
 - **`pongo2` command (TOML key-path DoS)**: Pre-scan TOML documents in `decodeTOML` to cap cumulative formatted key-path byte expansion across table headers, keys, arrays, and inline tables before `toml.Unmarshal`, preventing quadratic `O(N^2)` memory and CPU amplification on long single-level table names.
 - **`pongo2` command (`-D` / `.env` secret redaction)**: Never echo malformed `-D` arguments when `=` is missing, and validate top-level key identifiers in `-D` and `.env` before storing them into template context so mistyped delimiters whose secret values contain `=` cannot leak to stderr or logs.
 - **Custom `escape` / `e` filter enforcement**: Keep `ReplaceFilter("e", ...)` in sync with `ReplaceFilter("escape", ...)` and autoescaping, and route escaping inside `join`, `escapeseq`, `linebreaks`, `linebreaksbr`, `urlize`, `urlizetrunc`, and `unordered_list` (including under `MaxValueBytes` and fast paths) through the `TemplateSet`'s custom escape filter when installed.
