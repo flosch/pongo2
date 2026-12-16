@@ -4853,6 +4853,23 @@ func TestFilterLinebreaksEscapesUnsafeInput(t *testing.T) {
 	})
 }
 
+// TestAutoescapingFiltersDoNotLeakSafeFromAutoescapeOff ensures autoescaping
+// filters called with autoescape off do not mark unescaped untrusted output
+// safe when saved via set and rendered later under active autoescape.
+func TestAutoescapingFiltersDoNotLeakSafeFromAutoescapeOff(t *testing.T) {
+	t.Parallel()
+	xss := `<script>alert(1)</script>`
+	esc := `&lt;script&gt;alert(1)&lt;/script&gt;`
+	runFilterEscapingCases(t, []filterEscapingCase{
+		{"linebreaks", "{% autoescape off %}{% set x = d|linebreaks %}{% endautoescape %}{{ x }}", xss, "&lt;p&gt;" + esc + "&lt;/p&gt;"},
+		{"linebreaksbr", "{% autoescape off %}{% set x = d|linebreaksbr %}{% endautoescape %}{{ x }}", xss, esc},
+		{"urlize", "{% autoescape off %}{% set x = d|urlize %}{% endautoescape %}{{ x }}", xss, esc},
+		{"urlizetrunc", "{% autoescape off %}{% set x = d|urlizetrunc:5 %}{% endautoescape %}{{ x }}", xss, esc},
+		{"unordered_list", "{% autoescape off %}{% set x = d|unordered_list %}{% endautoescape %}{{ x }}", []string{xss}, "\t&lt;li&gt;" + esc + "&lt;/li&gt;"},
+		{"explicit safe input keeps safe", "{% autoescape off %}{% set x = d|safe|linebreaksbr %}{% endautoescape %}{{ x }}", "<b>ok</b>", "<b>ok</b>"},
+	})
+}
+
 // TestFilterUrlizeEscapesUnsafeInput ensures urlize/urlizetrunc escape the
 // non-URL text of unsafe input under autoescape before marking their output safe.
 func TestFilterUrlizeEscapesUnsafeInput(t *testing.T) {

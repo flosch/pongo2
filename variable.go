@@ -1188,7 +1188,9 @@ func (v *nodeFilteredVariable) writeTo(ctx *ExecutionContext, writer TemplateWri
 	}
 	// The value size limit is only checked by executeVal's general path.
 	if last.strFilter != nil && !ctx.template.set.isFilterReplaced(last.name) && ctx.render.limits.MaxValueBytes == 0 {
+		clearSafe := false
 		if !ctx.Autoescape && last.isAutoescaping {
+			clearSafe = !val.isMarkedSafe()
 			val.safe = true
 		}
 		var param Value
@@ -1201,6 +1203,9 @@ func (v *nodeFilteredVariable) writeTo(ctx *ExecutionContext, writer TemplateWri
 		s, safe, err := last.strFilter(val, param)
 		if err != nil {
 			return updateErrorToken(err, ctx.template, last.token)
+		}
+		if clearSafe {
+			safe = false
 		}
 		return writeStringValue(ctx, writer, s, safe)
 	}

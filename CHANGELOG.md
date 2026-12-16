@@ -9,6 +9,7 @@
 
 ### Security
 
+- **Autoescape**: Stop marking output of built-in autoescaping filters (`linebreaks`, `linebreaksbr`, `urlize`, `urlizetrunc`, `unordered_list`) safe when evaluated on untrusted input under `{% autoescape off %}`, preventing unescaped values saved via `{% set %}` from bypassing autoescaping later.
 - **`Limits.MaxValueBytes`**: Enforce `MaxValueBytes` when `escape` or `e` is the final filter in a `{{ ... }}` expression instead of bypassing the limit via the streaming fast path.
 
 ### Bug Fixes

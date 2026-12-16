@@ -90,7 +90,9 @@ func (node *tagFilterNode) Execute(ctx *ExecutionContext, writer TemplateWriter)
 			param = valueNil
 		}
 		in := value
+		clearSafe := false
 		if !ctx.Autoescape && autoescapingFilters[call.name] && !ctx.template.set.isFilterReplaced(call.name) && !in.safe {
+			clearSafe = !in.isMarkedSafe()
 			in = &Value{val: in.val, safe: true}
 		}
 		var fn FilterFunction = func(in, param *Value) (*Value, error) {
@@ -109,6 +111,8 @@ func (node *tagFilterNode) Execute(ctx *ExecutionContext, writer TemplateWriter)
 		}
 		if value == nil {
 			value = valueNil
+		} else if clearSafe && value.safe {
+			value = &Value{val: value.val, safe: false}
 		}
 	}
 

@@ -131,8 +131,11 @@ func (fc *filterCall) Execute(v *Value, ctx *ExecutionContext) (*Value, error) {
 		fn = fc.unescapedFunc
 	}
 
-	// With autoescape off, built-in escaping filters must treat their input as trusted.
+	// With autoescape off, built-in escaping filters must treat their input as trusted
+	// without promoting unescaped untrusted input to safe.
+	clearSafe := false
 	if !ctx.Autoescape && fc.isAutoescaping && !replaced {
+		clearSafe = !v.isMarkedSafe()
 		v = &Value{val: v.val, safe: true}
 	}
 
@@ -149,6 +152,9 @@ func (fc *filterCall) Execute(v *Value, ctx *ExecutionContext) (*Value, error) {
 	if err != nil {
 		return nil, updateErrorToken(err, ctx.template, fc.token)
 	}
+	if clearSafe && filteredValue != nil && filteredValue.safe {
+		filteredValue = &Value{val: filteredValue.val, safe: false}
+	}
 	return filteredValue, nil
 }
 
@@ -161,7 +167,9 @@ func (fc *filterCall) executeVal(val Value, ctx *ExecutionContext) (Value, error
 	}
 	// The fast path is the variant for use while autoescape is on.
 	if fc.valFilter != nil && (ctx.Autoescape || fc.unescapedFunc == nil) && !ctx.template.set.isFilterReplaced(fc.name) {
+		clearSafe := false
 		if !ctx.Autoescape && fc.isAutoescaping {
+			clearSafe = !val.isMarkedSafe()
 			val.safe = true
 		}
 		var param Value
@@ -176,10 +184,15 @@ func (fc *filterCall) executeVal(val Value, ctx *ExecutionContext) (Value, error
 		if err != nil {
 			return Value{}, updateErrorToken(err, ctx.template, fc.token)
 		}
+		if clearSafe {
+			out.safe = false
+		}
 		return out, nil
 	}
 	if fc.strFilter != nil && !ctx.template.set.isFilterReplaced(fc.name) {
+		clearSafe := false
 		if !ctx.Autoescape && fc.isAutoescaping {
+			clearSafe = !val.isMarkedSafe()
 			val.safe = true
 		}
 		var param Value
@@ -193,6 +206,9 @@ func (fc *filterCall) executeVal(val Value, ctx *ExecutionContext) (Value, error
 		s, safe, err := fc.strFilter(val, param)
 		if err != nil {
 			return Value{}, updateErrorToken(err, ctx.template, fc.token)
+		}
+		if clearSafe {
+			safe = false
 		}
 		if s == "" {
 			if safe {
