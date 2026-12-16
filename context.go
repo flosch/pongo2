@@ -104,13 +104,6 @@ type ExecutionContext struct {
 	// tag communication.
 	Shared Context
 
-	// tagState stores per-execution mutable state for tags that need it
-	// (e.g., cycle index, ifchanged last values). Keyed by the tag node
-	// pointer to ensure each tag instance has its own state. This map is
-	// shared across all child contexts within a single execution, so tags
-	// maintain consistent state regardless of nesting depth.
-	tagState map[any]any
-
 	// overriddenDefs records top-level macro/import names already registered
 	// by child templates so the base template's top-level definitions do not
 	// overwrite child overrides during Execute.
@@ -154,7 +147,6 @@ func newExecutionContext(tpl *Template, ctx Context) *ExecutionContext {
 		Private:    privateCtx,
 		Shared:     make(Context),
 		Autoescape: tpl.set.getAutoescape(),
-		tagState:   make(map[any]any),
 	}
 	ec.root = ec
 	ec.renderVal = renderState{limits: tpl.set.getLimits()}
@@ -191,13 +183,6 @@ func releaseRootExecutionContext(ctx *ExecutionContext) {
 	} else {
 		clear(ctx.Shared)
 	}
-	if ctx.tagState != nil {
-		if len(ctx.tagState) > 64 {
-			ctx.tagState = nil
-		} else {
-			clear(ctx.tagState)
-		}
-	}
 	if ctx.overriddenDefs != nil {
 		if len(ctx.overriddenDefs) > 64 {
 			ctx.overriddenDefs = nil
@@ -225,7 +210,6 @@ func acquireChildExecutionContext(parent *ExecutionContext) *ExecutionContext {
 	ctx.Autoescape = parent.Autoescape
 	ctx.Public = parent.Public
 	ctx.Shared = parent.Shared
-	ctx.tagState = parent.tagState
 	maps.Copy(ctx.Private, parent.Private)
 	return ctx
 }
@@ -240,7 +224,6 @@ func releaseChildExecutionContext(ctx *ExecutionContext) {
 	ctx.root = nil
 	ctx.Public = nil
 	ctx.Shared = nil // Never clear parent's Shared map.
-	ctx.tagState = nil
 	ctx.render = nil
 	childExecCtxPool.Put(ctx)
 }
@@ -261,7 +244,6 @@ func NewChildExecutionContext(parent *ExecutionContext) *ExecutionContext {
 		Public:     parent.Public,
 		Private:    make(Context, len(parent.Private)+2),
 		Autoescape: parent.Autoescape,
-		tagState:   parent.tagState,
 		render:     parent.render,
 	}
 	newctx.Shared = parent.Shared
@@ -270,17 +252,6 @@ func NewChildExecutionContext(parent *ExecutionContext) *ExecutionContext {
 	newctx.Private.Update(parent.Private)
 
 	return newctx
-}
-
-func (ctx *ExecutionContext) stateMap() map[any]any {
-	target := ctx.root
-	if target == nil {
-		target = ctx
-	}
-	if target.tagState == nil {
-		target.tagState = make(map[any]any, 4)
-	}
-	return target.tagState
 }
 
 // enterNested counts a macro call or include into the render's nesting depth
