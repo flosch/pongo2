@@ -54,9 +54,8 @@ type renderState struct {
 	depth          int // nesting depth of macro calls and includes
 	steps          int // nodes and loop iterations executed
 	output         int // bytes written
-	nextLoopID     uint64
 	cycleState     map[*tagCycleNode]int
-	ifchangedState map[ifchangedStateKey]*ifchangedState
+	ifchangedState map[*tagIfchangedNode]*ifchangedState
 	lazyIncludes   map[lazyIncludeKey]*Template
 }
 
