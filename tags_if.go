@@ -58,6 +58,11 @@ type tagIfNode struct {
 // If no condition is true and an else block exists, it renders the else block.
 func (node *tagIfNode) Execute(ctx *ExecutionContext, writer TemplateWriter) error {
 	for i, condition := range node.conditions {
+		if i > 0 {
+			if err := ctx.countSteps(1); err != nil {
+				return err
+			}
+		}
 		result, err := evalValue(condition, ctx)
 		if err != nil {
 			return err

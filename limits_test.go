@@ -964,3 +964,42 @@ func TestLimitsSSIAndParseFileBounds(t *testing.T) {
 		_ = closer.Close()
 	})
 }
+
+func TestLimitsMultiExprTagsChargeMaxSteps(t *testing.T) {
+	var elifs, firstofArgs, withPairs, watched strings.Builder
+	for i := range 50 {
+		if i > 0 {
+			elifs.WriteString("{% elif false %}")
+			firstofArgs.WriteByte(' ')
+			withPairs.WriteByte(' ')
+			watched.WriteByte(' ')
+		}
+		firstofArgs.WriteString("false")
+		withPairs.WriteString("v")
+		withPairs.WriteString(strconv.Itoa(i))
+		withPairs.WriteString("=false")
+		watched.WriteString("false")
+	}
+
+	cases := []struct {
+		name string
+		src  string
+	}{
+		{"if/elif", `{% if false %}` + elifs.String() + `{% endif %}`},
+		{"firstof", `{% firstof ` + firstofArgs.String() + ` %}`},
+		{"with", `{% with ` + withPairs.String() + ` %}{% endwith %}`},
+		{"ifchanged", `{% ifchanged ` + watched.String() + ` %}{% endifchanged %}`},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tpl, err := limitedSet(t, fstest.MapFS{}, pongo2.Limits{MaxSteps: 10, MaxOutputBytes: 64, MaxValueBytes: 1024}).FromString(tc.src)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			if _, err := tpl.Execute(nil); err == nil || !strings.Contains(err.Error(), "render limit exceeded") {
+				t.Errorf("%s: got err=%v, want render limit exceeded", tc.name, err)
+			}
+		})
+	}
+}

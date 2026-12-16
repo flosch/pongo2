@@ -36,7 +36,12 @@ type tagFirstofNode struct {
 // HTML escaping is applied when autoescape is enabled, unless the final value
 // is marked safe (e.g. via |safe at the end of the filter chain).
 func (node *tagFirstofNode) Execute(ctx *ExecutionContext, writer TemplateWriter) error {
-	for _, arg := range node.args {
+	for i, arg := range node.args {
+		if i > 0 {
+			if err := ctx.countSteps(1); err != nil {
+				return err
+			}
+		}
 		val, err := evalValue(arg, ctx)
 		if err != nil {
 			return err

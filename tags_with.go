@@ -48,6 +48,11 @@ type tagWithNode struct {
 // Execute creates a child context with the with-pairs and executes the
 // wrapped content. The with-pairs are only visible within the block.
 func (node *tagWithNode) Execute(ctx *ExecutionContext, writer TemplateWriter) error {
+	if n := len(node.withPairs); n > 1 {
+		if err := ctx.countSteps(n - 1); err != nil {
+			return err
+		}
+	}
 	// new context for block
 	withctx, err := acquireChildExecutionContext(ctx)
 	if err != nil {
