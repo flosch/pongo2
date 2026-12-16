@@ -644,7 +644,7 @@ func (tpl *Template) ExecuteBlocks(context Context, blocks []string) (map[string
 			if blockWrapper, ok := t.blocks[blockName]; ok {
 				// assign the context if we haven't done so
 				if ctx == nil {
-					_, ctx, err = t.newContextForExecution(context, render)
+					_, ctx, err = tpl.newContextForExecution(context, render)
 					if err != nil {
 						return nil, err
 					}
