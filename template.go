@@ -273,7 +273,7 @@ func trimLeadingLineIndent(s string, col int) string {
 
 // applyWhitespaceOptions trims each text token once, checking indentation before removing a newline.
 func (tpl *Template) applyWhitespaceOptions() {
-	if !tpl.Options.TrimBlocks && !tpl.Options.LStripBlocks {
+	if tpl.Options == nil || (!tpl.Options.TrimBlocks && !tpl.Options.LStripBlocks) {
 		return
 	}
 

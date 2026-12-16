@@ -9,6 +9,7 @@
 
 ### Bug Fixes
 
+- **`Template.Options`**: Avoid panicking during template execution when `Template.Options` is set to `nil`.
 - **Method calls**: Guard against panics when calling promoted value-receiver or interface methods through nil embedded pointers or interfaces on structs and pointers to structs.
 - **`Value.String`**: Guard against panics when formatting pointers to structs with nil embedded `fmt.Stringer` pointers and structs or pointers with nil embedded `fmt.Stringer` interfaces.
 - **`LStripBlocks`** now preserves mid-line spaces and tabs before a block tag, including the space in `{{ name }} {% if show %}Smith{% endif %}`.
