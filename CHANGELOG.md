@@ -9,6 +9,7 @@
 
 ### Security
 
+- **`pongo2` command (`-D` / `.env` secret redaction)**: Never echo malformed `-D` arguments when `=` is missing, and validate top-level key identifiers in `-D` and `.env` before storing them into template context so mistyped delimiters whose secret values contain `=` cannot leak to stderr or logs.
 - **Custom `escape` / `e` filter enforcement**: Keep `ReplaceFilter("e", ...)` in sync with `ReplaceFilter("escape", ...)` and autoescaping, and route escaping inside `join`, `escapeseq`, `linebreaks`, `linebreaksbr`, `urlize`, `urlizetrunc`, and `unordered_list` (including under `MaxValueBytes` and fast paths) through the `TemplateSet`'s custom escape filter when installed.
 - **Runtime error redaction**: Omit raw runtime context values from validation error messages in `range()`, `yesno`, and `removetags` (consistent with `Context` key validation), preventing secret disclosure and newline log injection when execution errors are logged.
 - **`urlize` / `urlizetrunc` HTML-tag safety**: Skip existing HTML tags, comments, anchors, `<script>`, and `<style>` elements when linkifying safe HTML or `{% filter urlize %}` / `{% filter urlizetrunc %}` blocks, and require start-of-text or whitespace before `https?://` and email matches, preventing double-quoted HTML attribute breakout XSS.
