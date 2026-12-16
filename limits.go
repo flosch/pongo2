@@ -50,13 +50,14 @@ type lazyIncludeKey struct {
 
 // renderState is the state all execution contexts of one render share.
 type renderState struct {
-	limits       Limits
-	depth        int // nesting depth of macro calls and includes
-	steps        int // nodes and loop iterations executed
-	output       int // bytes written
-	nextLoopID   uint64
-	cycleState   map[*tagCycleNode]int
-	lazyIncludes map[lazyIncludeKey]*Template
+	limits         Limits
+	depth          int // nesting depth of macro calls and includes
+	steps          int // nodes and loop iterations executed
+	output         int // bytes written
+	nextLoopID     uint64
+	cycleState     map[*tagCycleNode]int
+	ifchangedState map[ifchangedStateKey]*ifchangedState
+	lazyIncludes   map[lazyIncludeKey]*Template
 }
 
 // limitError returns the error for an exceeded render limit.

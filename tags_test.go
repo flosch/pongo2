@@ -1342,3 +1342,40 @@ func TestForloopParentloopAcrossInclude(t *testing.T) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
+
+// TestIfchangedAcrossInclude ensures {% ifchanged %} keeps its state across
+// iterations when placed inside an {% include %} within a {% for %} loop.
+func TestIfchangedAcrossInclude(t *testing.T) {
+	t.Parallel()
+	memFS := fstest.MapFS{
+		"main_expr.html": {Data: []byte(`{% for g in groups %}[{% for x in g %}{% include "row_expr.html" %}{% endfor %}]{% endfor %}`)},
+		"row_expr.html":  {Data: []byte(`{% ifchanged x %}{{ x }}{% endifchanged %}`)},
+		"main_body.html": {Data: []byte(`{% for x in items %}{% include "row_body.html" %}{% endfor %}`)},
+		"row_body.html":  {Data: []byte(`{% ifchanged %}[{{ x }}]{% endifchanged %}`)},
+	}
+	set := NewSet("ifchanged-inc", NewFSLoader(memFS))
+
+	tplExpr, err := set.FromFile("main_expr.html")
+	if err != nil {
+		t.Fatalf("parse expr: %v", err)
+	}
+	gotExpr, err := tplExpr.Execute(Context{"groups": [][]string{{"a", "a", "b"}, {"b", "b", "c"}}})
+	if err != nil {
+		t.Fatalf("execute expr: %v", err)
+	}
+	if gotExpr != "[ab][bc]" {
+		t.Errorf("watched expr across include: got %q, want %q", gotExpr, "[ab][bc]")
+	}
+
+	tplBody, err := set.FromFile("main_body.html")
+	if err != nil {
+		t.Fatalf("parse body: %v", err)
+	}
+	gotBody, err := tplBody.Execute(Context{"items": []string{"a", "a", "b", "b"}})
+	if err != nil {
+		t.Fatalf("execute body: %v", err)
+	}
+	if gotBody != "[a][b]" {
+		t.Errorf("rendered body across include: got %q, want %q", gotBody, "[a][b]")
+	}
+}

@@ -61,21 +61,23 @@ type tagIfchangedNode struct {
 	elseWrapper *NodeWrapper
 }
 
-// getState returns the per-execution ifchanged state for this node,
-// creating it on first access. Each template execution gets its own
-// independent state via ctx.tagState.
+// getState returns the per-render ifchanged state for this node and enclosing
+// loop, creating it on first access. Storing the map on ctx.render preserves
+// state across {% include %} boundaries within the same loop.
 func (node *tagIfchangedNode) getState(ctx *ExecutionContext) *ifchangedState {
 	var loopID uint64
-	if fl, ok := ctx.Private["forloop"].(*tagForLoopInformation); ok && fl != nil {
+	if fl := currentForLoop(ctx); fl != nil {
 		loopID = fl.loopID
 	}
 	key := ifchangedStateKey{node: node, loopID: loopID}
-	sm := ctx.stateMap()
-	if s, ok := sm[key].(*ifchangedState); ok {
+	if ctx.render.ifchangedState == nil {
+		ctx.render.ifchangedState = make(map[ifchangedStateKey]*ifchangedState)
+	}
+	if s, ok := ctx.render.ifchangedState[key]; ok {
 		return s
 	}
 	s := &ifchangedState{}
-	sm[key] = s
+	ctx.render.ifchangedState[key] = s
 	return s
 }
 
