@@ -1174,7 +1174,7 @@ func (v *nodeFilteredVariable) writeTo(ctx *ExecutionContext, writer TemplateWri
 	}
 
 	last := v.filterChain[lastIdx]
-	if last.isEscape && ctx.template.set.getCustomEscape() == nil && !ctx.template.set.isFilterReplaced(last.name) {
+	if last.isEscape && ctx.template.set.getCustomEscape() == nil && !ctx.template.set.isFilterReplaced(last.name) && ctx.render.limits.MaxValueBytes == 0 {
 		if last.parameter != nil {
 			if _, err := evalValue(last.parameter, ctx); err != nil {
 				return err

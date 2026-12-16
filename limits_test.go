@@ -240,6 +240,27 @@ func TestLimitsSortedLoopAndLazyIncludeCache(t *testing.T) {
 			t.Errorf("part.html loaded %d times, want 1", loads)
 		}
 	})
+
+	t.Run("MaxValueBytes enforced on final escape and e filters", func(t *testing.T) {
+		set := pongo2.NewSet("escape-limit", &pongo2.DummyLoader{})
+		if err := set.SetLimits(pongo2.Limits{MaxValueBytes: 10}); err != nil {
+			t.Fatal(err)
+		}
+		for _, tplStr := range []string{`{{ x|escape }}`, `{{ x|e }}`} {
+			tpl, err := set.FromString(tplStr)
+			if err != nil {
+				t.Fatalf("parse %q: %v", tplStr, err)
+			}
+			// "<<<" escapes to "&lt;&lt;&lt;" (12 bytes > 10).
+			if out, err := tpl.Execute(pongo2.Context{"x": "<<<"}); err == nil {
+				t.Errorf("%s: got %q, want MaxValueBytes error", tplStr, out)
+			}
+			// "<<" escapes to "&lt;&lt;" (8 bytes <= 10).
+			if out, err := tpl.Execute(pongo2.Context{"x": "<<"}); err != nil || out != "&lt;&lt;" {
+				t.Errorf("%s: got %q, %v; want %q, nil", tplStr, out, err, "&lt;&lt;")
+			}
+		}
+	})
 }
 
 type countingLoader struct {

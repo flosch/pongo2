@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Security
+
+- **`Limits.MaxValueBytes`**: Enforce `MaxValueBytes` when `escape` or `e` is the final filter in a `{{ ... }}` expression instead of bypassing the limit via the streaming fast path.
+
 ### Bug Fixes
 
 - **`Template.Options`**: Avoid panicking during template execution when `Template.Options` is set to `nil`.
