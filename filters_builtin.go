@@ -2540,15 +2540,20 @@ func filterRemovetags(in *Value, param *Value) (*Value, error) {
 //
 // Output: "   42"
 func filterRjust(in *Value, param *Value) (*Value, error) {
-	// Like Python's str.rjust, a negative width leaves the value unchanged.
-	padding := max(param.Integer(), 0)
-	if padding > maxCharPadding {
+	s := in.String()
+	width := param.Integer()
+	slen := utf8.RuneCountInString(s)
+	if width <= slen {
+		return AsValue(s), nil
+	}
+	times := width - slen
+	if times > maxCharPadding {
 		return nil, &Error{
 			Sender:    "filter:rjust",
 			OrigError: fmt.Errorf("rjust doesn't support more padding than %d chars", maxCharPadding),
 		}
 	}
-	return AsValue(fmt.Sprintf(fmt.Sprintf("%%%ds", padding), in.String())), nil
+	return AsValue(strings.Repeat(" ", times) + s), nil
 }
 
 // filterSlice returns a slice of a list using the "from:to" syntax (Python-style).
