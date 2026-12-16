@@ -5715,3 +5715,43 @@ func TestFilterRjustCapsAddedPadding(t *testing.T) {
 		t.Errorf("rjust(\"äöü\", 5) = %q, want %q", gotUTF8.String(), "  äöü")
 	}
 }
+
+// TestFilterUrlizeAutoescapeOffUnescapedTitle ensures urlize and urlizetrunc
+// leave link titles unescaped under {% autoescape off %} unless urlize:true is
+// explicitly requested, without marking untrusted output safe.
+func TestFilterUrlizeAutoescapeOffUnescapedTitle(t *testing.T) {
+	t.Parallel()
+	in := `<b>hi</b> http://example.com/?a=1&b=2`
+	runFilterEscapingCases(t, []filterEscapingCase{
+		{
+			name:     "urlize under autoescape off",
+			tpl:      `{% autoescape off %}{{ d|urlize }}{% endautoescape %}`,
+			d:        in,
+			expected: `<b>hi</b> <a href="http://example.com/?a=1&amp;b=2" rel="nofollow">http://example.com/?a=1&b=2</a>`,
+		},
+		{
+			name:     "urlizetrunc under autoescape off",
+			tpl:      `{% autoescape off %}{{ d|urlizetrunc:26 }}{% endautoescape %}`,
+			d:        in,
+			expected: `<b>hi</b> <a href="http://example.com/?a=1&amp;b=2" rel="nofollow">http://example.com/?a=1&b…</a>`,
+		},
+		{
+			name:     "urlize:true under autoescape off still escapes",
+			tpl:      `{% autoescape off %}{{ d|urlize:true }}{% endautoescape %}`,
+			d:        in,
+			expected: `&lt;b&gt;hi&lt;/b&gt; <a href="http://example.com/?a=1&amp;b=2" rel="nofollow">http://example.com/?a=1&amp;b=2</a>`,
+		},
+		{
+			name:     "filter tag urlize under autoescape off",
+			tpl:      `{% autoescape off %}{% filter urlize %}<b>hi</b> http://example.com/?a=1&b=2{% endfilter %}{% endautoescape %}`,
+			d:        nil,
+			expected: `<b>hi</b> <a href="http://example.com/?a=1&amp;b=2" rel="nofollow">http://example.com/?a=1&b=2</a>`,
+		},
+		{
+			name:     "safe input stays safe across autoescape off",
+			tpl:      `{% autoescape off %}{% set x = d|safe|urlize %}{% endautoescape %}{{ x }}`,
+			d:        in,
+			expected: `<b>hi</b> <a href="http://example.com/?a=1&amp;b=2" rel="nofollow">http://example.com/?a=1&b=2</a>`,
+		},
+	})
+}

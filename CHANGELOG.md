@@ -14,6 +14,7 @@
 
 ### Bug Fixes
 
+- **`urlize` / `urlizetrunc` filters**: Keep link titles unescaped under `{% autoescape off %}` (matching Django and non-URL text) unless `urlize:true` is passed explicitly, without marking untrusted output safe.
 - **Whitespace control (`{% verbatim %}`)**: Allow `{%- verbatim %}` and `{% endverbatim -%}` to trim adjacent whitespace across discarded `{# ... #}` comments, matching regular block tags.
 - **Map key lookup (`GetItem`, `[]`, `in`)**: Guard unsigned integer map key conversion in `Value.GetItem` against negative values and overflow wraparound, and safely convert integer keys across integer widths and signedness in map subscript (`m[1]`) and `in` lookups.
 - **`rjust` filter**: Cap the number of added padding spaces (`width - runeCount`) rather than the total target width, matching `ljust` and `center`.

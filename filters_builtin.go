@@ -2066,6 +2066,23 @@ func filterUrlize(in *Value, param *Value) (*Value, error) {
 	return AsSafeValue(s), nil
 }
 
+func filterUrlizeUnescaped(in *Value, param *Value) (*Value, error) {
+	if param != nil && param.IsBool() && param.Bool() {
+		return filterUrlize(in, param)
+	}
+	s, err := filterUrlizeHelper(in.String(), false, false, -1)
+	if err != nil {
+		return nil, &Error{
+			Sender:    "filter:urlize",
+			OrigError: err,
+		}
+	}
+	if in.isMarkedSafe() {
+		return AsSafeValue(s), nil
+	}
+	return AsValue(s), nil
+}
+
 // filterUrlizetrunc works like urlize but truncates URLs longer than the given
 // character limit. An ellipsis is appended to truncated URLs. Text is escaped
 // like in urlize.
@@ -2084,6 +2101,20 @@ func filterUrlizetrunc(in *Value, param *Value) (*Value, error) {
 		}
 	}
 	return AsSafeValue(s), nil
+}
+
+func filterUrlizetruncUnescaped(in *Value, param *Value) (*Value, error) {
+	s, err := filterUrlizeHelper(in.String(), false, false, param.Integer())
+	if err != nil {
+		return nil, &Error{
+			Sender:    "filter:urlizetrunc",
+			OrigError: err,
+		}
+	}
+	if in.isMarkedSafe() {
+		return AsSafeValue(s), nil
+	}
+	return AsValue(s), nil
 }
 
 // filterStringformat formats the value according to the argument, which is a
