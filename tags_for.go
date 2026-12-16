@@ -81,6 +81,17 @@ type tagForLoopInformation struct {
 	loopID      uint64
 }
 
+// currentForLoop returns the active enclosing forloop, checking Private before
+// Public so loops inside {% include %} still see the caller's loop.
+func currentForLoop(ctx *ExecutionContext) *tagForLoopInformation {
+	val, ok := ctx.Private["forloop"]
+	if !ok {
+		val = ctx.Public["forloop"]
+	}
+	fl, _ := val.(*tagForLoopInformation)
+	return fl
+}
+
 // Execute iterates over the object and renders the body for each item.
 // If the object is empty, it renders the empty wrapper (if present).
 func (node *tagForNode) Execute(ctx *ExecutionContext, writer TemplateWriter) (forError error) {
@@ -99,13 +110,9 @@ func (node *tagForNode) Execute(ctx *ExecutionContext, writer TemplateWriter) (f
 	// another render after releaseChildExecutionContext.
 	ctx.render.nextLoopID++
 	loopInfo := &tagForLoopInformation{
-		First:  true,
-		loopID: ctx.render.nextLoopID,
-	}
-
-	// Is it a loop in a loop? Guard against templates overwriting "forloop".
-	if parent, ok := ctx.Private["forloop"].(*tagForLoopInformation); ok {
-		loopInfo.Parentloop = parent
+		First:      true,
+		Parentloop: currentForLoop(ctx),
+		loopID:     ctx.render.nextLoopID,
 	}
 
 	// Bound upfront O(N log N) sorting before IterateOrder allocates and sorts.
