@@ -1275,6 +1275,9 @@ func writeValue(ctx *ExecutionContext, writer TemplateWriter, v Value) error {
 			if err != nil {
 				return err
 			}
+			if escaped == nil {
+				return nil
+			}
 			_, err = writer.WriteString(escaped.String())
 			return err
 		}
@@ -1339,6 +1342,9 @@ func writeStringValue(ctx *ExecutionContext, writer TemplateWriter, s string, sa
 			escaped, err := customEscape(AsValue(s), valueNil)
 			if err != nil {
 				return err
+			}
+			if escaped == nil {
+				return nil
 			}
 			_, err = writer.WriteString(escaped.String())
 			return err

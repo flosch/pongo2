@@ -1145,3 +1145,46 @@ func TestGetItemUnsignedMapKeyBounds(t *testing.T) {
 		t.Errorf("map[uint64] GetItem(\"18446744073709551615\") = %q, want %q", got.String(), "max")
 	}
 }
+
+func TestCustomEscapeNilReturnDoesNotPanic(t *testing.T) {
+	t.Parallel()
+	set := NewSet("custom-escape-nil", DefaultLoader)
+	err := set.ReplaceFilter("escape", func(in, _ *Value) (*Value, error) {
+		if in.IsNil() || in.String() == "" {
+			return nil, nil
+		}
+		return AsSafeValue("ESC:" + in.String()), nil
+	})
+	if err != nil {
+		t.Fatalf("ReplaceFilter: %v", err)
+	}
+
+	cases := []struct {
+		name string
+		tpl  string
+		ctx  Context
+		want string
+	}{
+		{"writeValue nil", `{{ x }}`, Context{"x": nil}, ""},
+		{"writeValue undefined", `{{ missing }}`, nil, ""},
+		{"writeValue non-empty", `{{ x }}`, Context{"x": "ok"}, "ESC:ok"},
+		{"writeStringValue empty", `{{ x|upper }}`, Context{"x": ""}, ""},
+		{"writeStringValue non-empty", `{{ x|upper }}`, Context{"x": "ok"}, "ESC:OK"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tpl, err := set.FromString(tc.tpl)
+			if err != nil {
+				t.Fatalf("FromString: %v", err)
+			}
+			got, err := tpl.Execute(tc.ctx)
+			if err != nil {
+				t.Fatalf("Execute: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

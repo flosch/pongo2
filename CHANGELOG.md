@@ -33,6 +33,7 @@
 
 ### Bug Fixes
 
+- **Custom `escape` nil return guard**: Guard `escaped == nil` in `writeValue` and `writeStringValue` when a custom `ReplaceFilter("escape", ...)` filter returns `(nil, nil)`, matching normal filter nil guards instead of panicking.
 - **Macro context pooling**: Mark `ExecutionContext`s captured by `tagMacroNode.boundFunc` as retained so `releaseRootExecutionContext` and `releaseChildExecutionContext` do not clear or re-pool them, and bind `tagMacroNode.call` to the caller's active render state while preserving the macro's defining `template`, `Public`, and `Private` scopes, preventing nil-pointer panics and cross-render pool aliasing when custom tags retain macros past scope exit.
 - **Multi-loader error preservation**: Preserve the first non-missing loader error (such as `fs.ErrPermission` or an `os.Root` symlink escape) in `resolveTemplate` and `fromResolvedPaths` instead of letting a later fallback loader's `fs.ErrNotExist` overwrite it and bypass `{% include ... if_exists %}` fail-closed handling.
 - **`FSLoader` directory handling**: Stat opened handles in `FSLoader.Get` and reject directories with a virtual-path `&fs.PathError` so `os.Root.FS()` never leaks host absolute paths via `io.ReadAll`, and reject empty static `{% include "" %}` filenames consistently with dynamic includes.
