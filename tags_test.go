@@ -1379,3 +1379,51 @@ func TestIfchangedAcrossInclude(t *testing.T) {
 		t.Errorf("rendered body across include: got %q, want %q", gotBody, "[a][b]")
 	}
 }
+
+// TestCycleSelfReferencingAdvance ensures advancing a self-referencing named
+// cycle via single-argument {% cycle name %} unwraps *tagCycleValue instead of
+// creating a cycle whose String() collapses to "".
+func TestCycleSelfReferencingAdvance(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		tpl  string
+		ctx  Context
+		want string
+	}{
+		{
+			name: "visible",
+			tpl:  `{% cycle x 'b' as x %}-{% cycle x %}-{% cycle x %}-{{ x }}`,
+			ctx:  Context{"x": "a"},
+			want: "a-b-b-b",
+		},
+		{
+			name: "three values",
+			tpl:  `{% cycle x 'b' 'c' as x %}-{% cycle x %}-{% cycle x %}-{% cycle x %}-{{ x }}`,
+			ctx:  Context{"x": "a"},
+			want: "a-b-c-c-c",
+		},
+		{
+			name: "silent",
+			tpl:  `{% cycle x 'b' as x silent %}{% cycle x %}{% cycle x %}{{ x }}`,
+			ctx:  Context{"x": "a"},
+			want: "b",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tpl, err := FromString(tc.tpl)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			got, err := tpl.Execute(tc.ctx)
+			if err != nil {
+				t.Fatalf("execute: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

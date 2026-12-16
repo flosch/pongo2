@@ -82,7 +82,7 @@ func (node *tagCycleNode) Execute(ctx *ExecutionContext, writer TemplateWriter) 
 		if err != nil {
 			return err
 		}
-		if t, ok := val.Interface().(*tagCycleValue); ok {
+		if t, ok := val.Interface().(*tagCycleValue); ok && t != nil {
 			refIdx := t.node.cycleIdx(ctx)
 			item := t.node.args[refIdx%len(t.node.args)]
 
@@ -91,7 +91,9 @@ func (node *tagCycleNode) Execute(ctx *ExecutionContext, writer TemplateWriter) 
 				return err
 			}
 
-			t.value = nextVal
+			// Unwrap a *tagCycleValue (e.g. {% cycle x 'b' as x %} advanced by
+			// {% cycle x %}) so t.value does not chain back to itself.
+			t.value = unwrapCycleValue(nextVal)
 
 			if !t.node.silent {
 				return writeCycleValue(ctx, writer, t.value)
@@ -109,12 +111,9 @@ func (node *tagCycleNode) Execute(ctx *ExecutionContext, writer TemplateWriter) 
 		return err
 	}
 
-	// Regular call: if the evaluated expression resolved to a self-referencing
-	// *tagCycleValue (e.g. {% cycle x 'b' as x %}), unwrap its underlying value
+	// Regular call: unwrap a *tagCycleValue (e.g. {% cycle x 'b' as x %})
 	// so the cycle value does not chain back to itself.
-	if cv, ok := val.Interface().(*tagCycleValue); ok && cv != nil {
-		val = cv.value
-	}
+	val = unwrapCycleValue(val)
 
 	cycleValue := &tagCycleValue{
 		node:  node,
@@ -129,6 +128,28 @@ func (node *tagCycleNode) Execute(ctx *ExecutionContext, writer TemplateWriter) 
 	}
 
 	return nil
+}
+
+// unwrapCycleValue unwraps nested *tagCycleValue references (e.g.
+// {% cycle x 'b' as x %}) so stored cycle values do not chain back to
+// themselves, while preserving explicit safe markings.
+func unwrapCycleValue(val *Value) *Value {
+	if val == nil {
+		return nil
+	}
+	safe := val.safe
+	for range maxDerefDepth {
+		cv, ok := val.Interface().(*tagCycleValue)
+		if !ok || cv == nil || cv.value == nil {
+			break
+		}
+		val = cv.value
+		safe = safe || val.safe
+	}
+	if safe && !val.safe {
+		return AsSafeValue(val)
+	}
+	return val
 }
 
 // writeCycleValue writes val, HTML-escaping it under autoescape unless it is
