@@ -257,17 +257,12 @@ func newTemplate(set *TemplateSet, ts templateSource) (*Template, error) {
 	return t, nil
 }
 
-// applyWhitespaceOptions applies TrimBlocks/LStripBlocks whitespace options
-// to the template's token list. It mutates the tokens in place, so it must run
-// only once per template (via whitespaceOnce) on its first execution.
-//
-// Issue #94 https://github.com/flosch/pongo2/issues/94
-// Issue #386 https://github.com/flosch/pongo2/issues/386
-// trimLeadingLineIndent strips trailing spaces/tabs from s only when they
-// occupy the start of the last line (i.e. after the last '\n', or the entire
-// string if it contains no '\n').
-func trimLeadingLineIndent(s string) string {
+// trimLeadingLineIndent removes spaces and tabs only when they start a source line.
+func trimLeadingLineIndent(s string, col int) string {
 	lineStart := strings.LastIndexByte(s, '\n') + 1
+	if lineStart == 0 && col != 1 {
+		return s
+	}
 	for i := lineStart; i < len(s); i++ {
 		if s[i] != ' ' && s[i] != '\t' {
 			return s
@@ -276,25 +271,23 @@ func trimLeadingLineIndent(s string) string {
 	return s[:lineStart]
 }
 
+// applyWhitespaceOptions trims each text token once, checking indentation before removing a newline.
 func (tpl *Template) applyWhitespaceOptions() {
 	if !tpl.Options.TrimBlocks && !tpl.Options.LStripBlocks {
 		return
 	}
 
-	prev := &Token{
-		Typ: TokenHTML,
-		Val: "\n",
-	}
-
-	for _, t := range tpl.tokens {
-		if tpl.Options.LStripBlocks {
-			if prev.Typ == TokenHTML && !prev.verbatim && t.Typ != TokenHTML && t.Val == "{%" {
-				prev.Val = trimLeadingLineIndent(prev.Val)
+	for i, t := range tpl.tokens {
+		if t.Typ != TokenHTML || t.verbatim {
+			continue
+		}
+		if tpl.Options.LStripBlocks && i+1 < len(tpl.tokens) {
+			if next := tpl.tokens[i+1]; next.Typ == TokenSymbol && next.Val == "{%" {
+				t.Val = trimLeadingLineIndent(t.Val, t.Col)
 			}
 		}
-
-		if tpl.Options.TrimBlocks {
-			if prev.Typ != TokenHTML && t.Typ == TokenHTML && !t.verbatim && prev.Val == "%}" {
+		if tpl.Options.TrimBlocks && i > 0 {
+			if prev := tpl.tokens[i-1]; prev.Typ == TokenSymbol && prev.Val == "%}" {
 				if strings.HasPrefix(t.Val, "\r\n") {
 					t.Val = t.Val[2:]
 				} else if len(t.Val) > 0 && t.Val[0] == '\n' {
@@ -302,8 +295,6 @@ func (tpl *Template) applyWhitespaceOptions() {
 				}
 			}
 		}
-
-		prev = t
 	}
 }
 
