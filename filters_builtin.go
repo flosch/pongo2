@@ -166,14 +166,6 @@ func withInputSafety(in *Value, s string) *Value {
 	return AsValue(s)
 }
 
-// escapeUnlessSafe returns the string of in, HTML-escaped unless in is marked safe.
-func escapeUnlessSafe(in *Value) string {
-	if in.isMarkedSafe() {
-		return in.String()
-	}
-	return htmlEscapeReplacer.Replace(in.String())
-}
-
 // stripTagsIteratively applies tag-stripping regex patterns iteratively until convergence.
 // This handles obfuscated tags like "<sc<script>ript>" which become "<script>" after first pass.
 // Returns an error if stripping doesn't converge within maxIterations.
@@ -881,10 +873,57 @@ func filterSafeVal(in Value, _ Value) (Value, error) {
 // With name = "John's \"Quote\"":
 //
 // Output: <script>var name = "John\u0027s \u0022Quote\u0022";</script>
-func filterEscapejs(in *Value, param *Value) (*Value, error) {
+func writeEscapedJSRune(b *valueLimitBuilder, c rune) error {
+	var esc string
+	switch c {
+	// Characters that must be escaped for JavaScript string and template-literal safety
+	case '\\':
+		esc = `\u005C`
+	case '\'':
+		esc = `\u0027`
+	case '"':
+		esc = `\u0022`
+	case '`':
+		esc = `\u0060`
+	case '$':
+		esc = `\u0024`
+	case '{':
+		esc = `\u007B`
+	case '<':
+		esc = `\u003C`
+	case '>':
+		esc = `\u003E`
+	case '&':
+		esc = `\u0026`
+	case '=':
+		esc = `\u003D`
+	case '-':
+		esc = `\u002D`
+	case ';':
+		esc = `\u003B`
+	case '\u2028': // Line separator
+		esc = `\u2028`
+	case '\u2029': // Paragraph separator
+		esc = `\u2029`
+	default:
+		// Control characters (0x00-0x1F, 0x7F, 0x80-0x9F)
+		if c <= 0x1F || c == 0x7F || (c >= 0x80 && c <= 0x9F) {
+			const hex = "0123456789ABCDEF"
+			buf := [6]byte{'\\', 'u', '0', '0', hex[(c>>4)&0xF], hex[c&0xF]}
+			_, err := b.Write(buf[:])
+			return err
+		}
+		_, err := b.WriteRune(c)
+		return err
+	}
+	_, err := b.WriteString(esc)
+	return err
+}
+
+func filterEscapejsCore(in *Value, limit int) (*Value, error) {
 	sin := in.String()
 
-	var b bytes.Buffer
+	b := valueLimitBuilder{limit: limit}
 
 	// Use index-based iteration to handle pongo2-specific \r and \n escape sequences
 	idx := 0
@@ -899,64 +938,40 @@ func filterEscapejs(in *Value, param *Value) (*Value, error) {
 		// Handle pongo2-specific escape sequences: \r -> \u000D, \n -> \u000A,
 		// and \\ -> \u005C\u005C so \\n does not turn into \u005C\u000A.
 		if c == '\\' && idx+size < len(sin) {
-			nextByte := sin[idx+size]
-			switch nextByte {
+			var seq string
+			switch sin[idx+size] {
 			case '\\':
-				b.WriteString(`\u005C\u005C`)
-				idx += size + 1
-				continue
+				seq = `\u005C\u005C`
 			case 'r':
-				b.WriteString(`\u000D`)
-				idx += size + 1
-				continue
+				seq = `\u000D`
 			case 'n':
-				b.WriteString(`\u000A`)
+				seq = `\u000A`
+			}
+			if seq != "" {
+				if _, err := b.WriteString(seq); err != nil {
+					return nil, err
+				}
 				idx += size + 1
 				continue
 			}
 		}
 
-		switch {
-		// Characters that must be escaped for JavaScript string and template-literal safety
-		case c == '\\':
-			b.WriteString(`\u005C`)
-		case c == '\'':
-			b.WriteString(`\u0027`)
-		case c == '"':
-			b.WriteString(`\u0022`)
-		case c == '`':
-			b.WriteString(`\u0060`)
-		case c == '$':
-			b.WriteString(`\u0024`)
-		case c == '{':
-			b.WriteString(`\u007B`)
-		case c == '<':
-			b.WriteString(`\u003C`)
-		case c == '>':
-			b.WriteString(`\u003E`)
-		case c == '&':
-			b.WriteString(`\u0026`)
-		case c == '=':
-			b.WriteString(`\u003D`)
-		case c == '-':
-			b.WriteString(`\u002D`)
-		case c == ';':
-			b.WriteString(`\u003B`)
-		case c == '\u2028': // Line separator
-			b.WriteString(`\u2028`)
-		case c == '\u2029': // Paragraph separator
-			b.WriteString(`\u2029`)
-		// Control characters (0x00-0x1F, 0x7F, 0x80-0x9F)
-		case c <= 0x1F, c == 0x7F, (c >= 0x80 && c <= 0x9F):
-			fmt.Fprintf(&b, `\u%04X`, c)
-		default:
-			b.WriteRune(c)
+		if err := writeEscapedJSRune(&b, c); err != nil {
+			return nil, err
 		}
 
 		idx += size
 	}
 
 	return AsSafeValue(b.String()), nil
+}
+
+func filterEscapejs(in *Value, param *Value) (*Value, error) {
+	return filterEscapejsCore(in, 0)
+}
+
+func filterEscapejsLimited(in, _ *Value, limit int, _ bool) (*Value, error) {
+	return filterEscapejsCore(in, limit)
 }
 
 // filterAdd adds the argument to the value like Django: both are converted to
@@ -1400,63 +1415,101 @@ func filterIriencode(in *Value, param *Value) (*Value, error) {
 	return AsValue(urlQuote(in.String(), filterIRIChars)), nil
 }
 
+func filterJoinString(s, sep string, escape bool, limit int) (string, error) {
+	b := valueLimitBuilder{limit: limit}
+	if sep == "" {
+		// Joining the runes of a string without a separator yields the string.
+		if escape {
+			if limit == 0 {
+				return htmlEscapeReplacer.Replace(s), nil
+			}
+			if err := writeEscapedHTML(&b, s); err != nil {
+				return "", err
+			}
+			return b.String(), nil
+		}
+		if limit > 0 && len(s) > limit {
+			return "", errValueLimitExceeded
+		}
+		return s, nil
+	}
+	gaps := max(utf8.RuneCountInString(s)-1, 0)
+	if gaps <= (math.MaxInt-len(s))/len(sep) {
+		grow := len(s) + gaps*len(sep)
+		if limit > 0 && grow > limit {
+			return "", errValueLimitExceeded
+		}
+		if grow <= 1<<20 {
+			b.Grow(grow)
+		}
+	}
+	for i, r := range s {
+		if i > 0 {
+			if _, err := b.WriteString(sep); err != nil {
+				return "", err
+			}
+		}
+		if escape && r < utf8.RuneSelf {
+			if err := writeEscapedHTML(&b, s[i:i+1]); err != nil {
+				return "", err
+			}
+		} else {
+			if _, err := b.WriteRune(r); err != nil {
+				return "", err
+			}
+		}
+	}
+	return b.String(), nil
+}
+
 // filterJoinCore joins the items of in, or the runes of a string, with param,
 // HTML-escaping the separator and every item not marked safe if autoescape is
-// set; it reports false if in cannot be joined.
-func filterJoinCore(in Value, param Value, autoescape bool) (string, bool) {
+// set; it reports false if in cannot be joined. When limit > 0, it aborts with
+// errValueLimitExceeded as soon as output bytes exceed limit.
+func filterJoinCore(in Value, param Value, autoescape bool, limit int) (string, bool, error) {
 	if !in.CanSlice() {
-		return "", false
+		return "", false, nil
 	}
-	sep := param.String()
-	if autoescape && !param.isMarkedSafe() {
-		sep = htmlEscapeReplacer.Replace(sep)
-	}
-
-	var b strings.Builder
-	if in.IsString() {
-		s := in.String()
-		// The runes of a string are as safe as the string.
-		escape := autoescape && !in.isMarkedSafe()
-		if sep == "" {
-			// Joining the runes of a string without a separator yields the string.
-			if escape {
-				return htmlEscapeReplacer.Replace(s), true
-			}
-			return s, true
-		}
-		gaps := max(utf8.RuneCountInString(s)-1, 0)
-		if gaps <= (math.MaxInt-len(s))/len(sep) {
-			grow := len(s) + gaps*len(sep)
-			if grow <= 1<<20 {
-				b.Grow(grow)
-			}
-		}
-		for i, r := range s {
-			if i > 0 {
-				b.WriteString(sep)
-			}
-			if escape && r < utf8.RuneSelf {
-				_ = writeEscapedHTML(&b, s[i:i+1])
+	var sep string
+	if in.Len() > 1 {
+		sep = param.String()
+		if autoescape && !param.isMarkedSafe() {
+			if limit > 0 {
+				sb := valueLimitBuilder{limit: limit}
+				if err := writeEscapedHTML(&sb, sep); err != nil {
+					return "", false, err
+				}
+				sep = sb.String()
 			} else {
-				b.WriteRune(r)
+				sep = htmlEscapeReplacer.Replace(sep)
 			}
+		} else if limit > 0 && len(sep) > limit {
+			return "", false, errValueLimitExceeded
 		}
-		return b.String(), true
 	}
 
+	if in.IsString() {
+		s, err := filterJoinString(in.String(), sep, autoescape && !in.isMarkedSafe(), limit)
+		if err != nil {
+			return "", false, err
+		}
+		return s, true, nil
+	}
+
+	b := valueLimitBuilder{limit: limit}
 	rv := in.getResolvedValue()
 	for i := range rv.Len() {
 		if i > 0 {
-			b.WriteString(sep)
+			if _, err := b.WriteString(sep); err != nil {
+				return "", false, err
+			}
 		}
 		item := valueFromReflect(rv.Index(i))
-		if autoescape && !item.isMarkedSafe() {
-			_ = writeEscapedHTML(&b, item.String())
-		} else {
-			b.WriteString(item.String())
+		if err := writeHTMLSegment(&b, item.String(), autoescape && !item.isMarkedSafe()); err != nil {
+			return "", false, err
 		}
 	}
-	return b.String(), true
+	return b.String(), true, nil
 }
 
 // filterJoin joins a list with the given separator string. For strings, each
@@ -1476,7 +1529,7 @@ func filterJoinCore(in Value, param Value, autoescape bool) (string, bool) {
 //
 // Output: "a-b-c"
 func filterJoin(in *Value, param *Value) (*Value, error) {
-	s, ok := filterJoinCore(*in, *param, true)
+	s, ok, _ := filterJoinCore(*in, *param, true, 0)
 	if !ok {
 		return in, nil
 	}
@@ -1485,16 +1538,30 @@ func filterJoin(in *Value, param *Value) (*Value, error) {
 
 // filterJoinUnescaped joins like filterJoin without escaping anything, for use while autoescape is off.
 func filterJoinUnescaped(in *Value, param *Value) (*Value, error) {
-	s, ok := filterJoinCore(*in, *param, false)
+	s, ok, _ := filterJoinCore(*in, *param, false, 0)
 	if !ok {
 		return in, nil
 	}
 	return AsValue(s), nil
 }
 
+func filterJoinLimited(in, param *Value, limit int, autoescape bool) (*Value, error) {
+	s, ok, err := filterJoinCore(*in, *param, autoescape, limit)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return in, nil
+	}
+	if autoescape {
+		return AsSafeValue(s), nil
+	}
+	return AsValue(s), nil
+}
+
 // filterJoinVal is the value-based fast path of filterJoin.
 func filterJoinVal(in Value, param Value) (Value, error) {
-	s, ok := filterJoinCore(in, param, true)
+	s, ok, _ := filterJoinCore(in, param, true, 0)
 	if !ok {
 		return in, nil
 	}
@@ -1574,13 +1641,26 @@ func filterLowerStr(in Value, _ Value) (string, bool, error) {
 //	{% for char in "Hello"|make_list %}{{ char }}-{% endfor %}
 //
 // Output: "H-e-l-l-o-"
-func filterMakelist(in *Value, param *Value) (*Value, error) {
+func filterMakelistCore(in *Value, limit int) (*Value, error) {
 	s := in.String()
+	if limit > 0 {
+		if len(s) > limit || saturatingAdd(len(s), utf8.RuneCountInString(s)) > limit {
+			return nil, errValueLimitExceeded
+		}
+	}
 	result := make([]string, 0, len(s))
 	for _, c := range s {
 		result = append(result, string(c))
 	}
 	return AsValue(result), nil
+}
+
+func filterMakelist(in *Value, param *Value) (*Value, error) {
+	return filterMakelistCore(in, 0)
+}
+
+func filterMakelistLimited(in, _ *Value, limit int, _ bool) (*Value, error) {
+	return filterMakelistCore(in, limit)
 }
 
 // filterCapfirst capitalizes the first character of a string.
@@ -1775,19 +1855,69 @@ func filterInteger(in *Value, param *Value) (*Value, error) {
 //	{{ "Para 1\n\nPara 2"|linebreaks }}
 //
 // Output: "<p>Para 1</p>\n\n<p>Para 2</p>"
-func filterLinebreaks(in *Value, param *Value) (*Value, error) {
-	s := normalizeNewlines(escapeUnlessSafe(in))
-
-	// Split on two or more consecutive newlines (paragraph breaks)
-	paras := reDoubleNewline.Split(s, -1)
-
-	var parts []string
-	for _, para := range paras {
-		para = strings.ReplaceAll(para, "\n", "<br />")
-		parts = append(parts, "<p>"+para+"</p>")
+func writeHTMLSegment(w *valueLimitBuilder, s string, escape bool) error {
+	if escape {
+		return writeEscapedHTML(w, s)
 	}
+	_, err := w.WriteString(s)
+	return err
+}
 
-	return AsSafeValue(strings.Join(parts, "\n\n")), nil
+func filterLinebreaksCore(in *Value, limit int) (*Value, error) {
+	s := in.String()
+	escape := !in.isMarkedSafe()
+	b := valueLimitBuilder{limit: limit}
+	if _, err := b.WriteString("<p>"); err != nil {
+		return nil, err
+	}
+	segStart := 0
+	for i := 0; i < len(s); {
+		if s[i] != '\n' && s[i] != '\r' {
+			i++
+			continue
+		}
+		if i > segStart {
+			if err := writeHTMLSegment(&b, s[segStart:i], escape); err != nil {
+				return nil, err
+			}
+		}
+		newlines := 0
+		for i < len(s) && (s[i] == '\n' || s[i] == '\r') {
+			if s[i] == '\r' && i+1 < len(s) && s[i+1] == '\n' {
+				i += 2
+			} else {
+				i++
+			}
+			newlines++
+		}
+		if newlines >= 2 {
+			if _, err := b.WriteString("</p>\n\n<p>"); err != nil {
+				return nil, err
+			}
+		} else {
+			if _, err := b.WriteString("<br />"); err != nil {
+				return nil, err
+			}
+		}
+		segStart = i
+	}
+	if segStart < len(s) {
+		if err := writeHTMLSegment(&b, s[segStart:], escape); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := b.WriteString("</p>"); err != nil {
+		return nil, err
+	}
+	return AsSafeValue(b.String()), nil
+}
+
+func filterLinebreaks(in *Value, param *Value) (*Value, error) {
+	return filterLinebreaksCore(in, 0)
+}
+
+func filterLinebreaksLimited(in, _ *Value, limit int, _ bool) (*Value, error) {
+	return filterLinebreaksCore(in, limit)
 }
 
 // filterSplit splits a string by the given separator and returns a list.
@@ -1818,9 +1948,45 @@ func filterSplit(in *Value, param *Value) (*Value, error) {
 //	{{ "First line\nSecond line\nThird line"|linebreaksbr }}
 //
 // Output: "First line<br />Second line<br />Third line"
+func filterLinebreaksbrCore(in *Value, limit int) (*Value, error) {
+	s := in.String()
+	escape := !in.isMarkedSafe()
+	b := valueLimitBuilder{limit: limit}
+	segStart := 0
+	for i := 0; i < len(s); {
+		if s[i] != '\n' && s[i] != '\r' {
+			i++
+			continue
+		}
+		if i > segStart {
+			if err := writeHTMLSegment(&b, s[segStart:i], escape); err != nil {
+				return nil, err
+			}
+		}
+		if _, err := b.WriteString("<br />"); err != nil {
+			return nil, err
+		}
+		if s[i] == '\r' && i+1 < len(s) && s[i+1] == '\n' {
+			i += 2
+		} else {
+			i++
+		}
+		segStart = i
+	}
+	if segStart < len(s) {
+		if err := writeHTMLSegment(&b, s[segStart:], escape); err != nil {
+			return nil, err
+		}
+	}
+	return AsSafeValue(b.String()), nil
+}
+
 func filterLinebreaksbr(in *Value, param *Value) (*Value, error) {
-	s := normalizeNewlines(escapeUnlessSafe(in))
-	return AsSafeValue(strings.ReplaceAll(s, "\n", "<br />")), nil
+	return filterLinebreaksbrCore(in, 0)
+}
+
+func filterLinebreaksbrLimited(in, _ *Value, limit int, _ bool) (*Value, error) {
+	return filterLinebreaksbrCore(in, limit)
 }
 
 // filterLinenumbers prepends line numbers to each line in the text.
@@ -1835,16 +2001,70 @@ func filterLinebreaksbr(in *Value, param *Value) (*Value, error) {
 //  1. first
 //  2. second
 //  3. third
-func filterLinenumbers(in *Value, param *Value) (*Value, error) {
-	s := normalizeNewlines(in.String())
-	lines := strings.Split(s, "\n")
-	// Calculate padding width for zero-padded line numbers (matching Django)
-	width := len(strconv.Itoa(len(lines)))
-	output := make([]string, 0, len(lines))
-	for idx, line := range lines {
-		output = append(output, fmt.Sprintf("%0*d. %s", width, idx+1, line))
+func filterLinenumbersCore(in *Value, limit int) (*Value, error) {
+	s := in.String()
+	lines, normalizedLen := countNormalizedLines(s)
+	width := len(strconv.Itoa(lines))
+	prefixLen := width + 2 // "<num>. "
+	if limit > 0 {
+		if lines > math.MaxInt/prefixLen || saturatingAdd(normalizedLen, lines*prefixLen) > limit {
+			return nil, errValueLimitExceeded
+		}
 	}
-	return AsValue(strings.Join(output, "\n")), nil
+	b := valueLimitBuilder{limit: limit}
+	lineNum := 1
+	lineStart := 0
+	writeLine := func(line string, first bool) error {
+		if !first {
+			if err := b.WriteByte('\n'); err != nil {
+				return err
+			}
+		}
+		numStr := strconv.Itoa(lineNum)
+		for range width - len(numStr) {
+			if err := b.WriteByte('0'); err != nil {
+				return err
+			}
+		}
+		if _, err := b.WriteString(numStr); err != nil {
+			return err
+		}
+		if _, err := b.WriteString(". "); err != nil {
+			return err
+		}
+		if _, err := b.WriteString(line); err != nil {
+			return err
+		}
+		lineNum++
+		return nil
+	}
+	for i := 0; i < len(s); {
+		if s[i] != '\n' && s[i] != '\r' {
+			i++
+			continue
+		}
+		if err := writeLine(s[lineStart:i], lineNum == 1); err != nil {
+			return nil, err
+		}
+		if s[i] == '\r' && i+1 < len(s) && s[i+1] == '\n' {
+			i += 2
+		} else {
+			i++
+		}
+		lineStart = i
+	}
+	if err := writeLine(s[lineStart:], lineNum == 1); err != nil {
+		return nil, err
+	}
+	return AsValue(b.String()), nil
+}
+
+func filterLinenumbers(in *Value, param *Value) (*Value, error) {
+	return filterLinenumbersCore(in, 0)
+}
+
+func filterLinenumbersLimited(in, _ *Value, limit int, _ bool) (*Value, error) {
+	return filterLinenumbersCore(in, limit)
 }
 
 // filterLjust left-aligns the value in a field of a given width by padding
@@ -1961,24 +2181,39 @@ var (
 
 // filterUrlizeHelper turns URLs and email addresses in input into links. Link
 // titles are HTML-escaped if escapeTitle is set, all other text if escapeText is set.
-func filterUrlizeHelper(input string, escapeTitle, escapeText bool, trunc int) (string, error) {
-	var b strings.Builder
+func filterUrlizeHelper(input string, escapeTitle, escapeText bool, trunc, limit int) (string, error) {
+	if limit > 0 && len(input) > limit {
+		return "", errValueLimitExceeded
+	}
+	maxURLMatches := -1
+	if limit > 0 {
+		// Every URL link emits at least 37 bytes of anchor markup.
+		maxURLMatches = limit/30 + 2
+	}
+	locs := filterUrlizeURLRegexp.FindAllStringIndex(input, maxURLMatches)
+	if limit > 0 && len(locs) == maxURLMatches && len(locs)*30 > limit {
+		return "", errValueLimitExceeded
+	}
+
+	b := valueLimitBuilder{limit: limit}
 	last := 0
-	for _, loc := range filterUrlizeURLRegexp.FindAllStringIndex(input, -1) {
-		b.WriteString(urlizeEmails(input[last:loc[0]], escapeText, trunc))
-		link, err := urlizeURL(input[loc[0]:loc[1]], escapeTitle, trunc)
-		if err != nil {
+	for _, loc := range locs {
+		if err := urlizeEmailsWrite(&b, input[last:loc[0]], escapeText, trunc, limit); err != nil {
 			return "", err
 		}
-		b.WriteString(link)
+		if err := urlizeURLWrite(&b, input[loc[0]:loc[1]], escapeTitle, trunc); err != nil {
+			return "", err
+		}
 		last = loc[1]
 	}
-	b.WriteString(urlizeEmails(input[last:], escapeText, trunc))
+	if err := urlizeEmailsWrite(&b, input[last:], escapeText, trunc, limit); err != nil {
+		return "", err
+	}
 	return b.String(), nil
 }
 
-// urlizeURL renders a matched URL (preserving any leading whitespace) as a link.
-func urlizeURL(rawURL string, escapeTitle bool, trunc int) (string, error) {
+// urlizeURLWrite renders a matched URL (preserving any leading whitespace) as a link into b.
+func urlizeURLWrite(b *valueLimitBuilder, rawURL string, escapeTitle bool, trunc int) error {
 	trimStart := 0
 	for trimStart < len(rawURL) && isHTMLWhitespace(rawURL[trimStart]) {
 		trimStart++
@@ -1986,44 +2221,68 @@ func urlizeURL(rawURL string, escapeTitle bool, trunc int) (string, error) {
 	prefix := rawURL[:trimStart]
 	rawURL = rawURL[trimStart:]
 
-	t, err := ApplyFilter("iriencode", AsValue(rawURL), nil)
-	if err != nil {
-		return "", err
+	href := urlQuote(rawURL, filterIRIChars)
+	if _, err := b.WriteString(prefix); err != nil {
+		return err
 	}
-	href := t.String()
+	if _, err := b.WriteString(`<a href="`); err != nil {
+		return err
+	}
 	if !strings.HasPrefix(href, "http://") && !strings.HasPrefix(href, "https://") {
-		href = fmt.Sprintf("https://%s", href)
+		if _, err := b.WriteString("https://"); err != nil {
+			return err
+		}
 	}
-	href = htmlEscapeReplacer.Replace(href)
-
+	if err := writeEscapedHTML(b, href); err != nil {
+		return err
+	}
+	if _, err := b.WriteString(`" rel="nofollow">`); err != nil {
+		return err
+	}
 	title := urlizeTruncate(rawURL, trunc)
-	if escapeTitle {
-		title = htmlEscapeReplacer.Replace(title)
+	if err := writeHTMLSegment(b, title, escapeTitle); err != nil {
+		return err
 	}
-
-	return fmt.Sprintf(`%s<a href="%s" rel="nofollow">%s</a>`, prefix, href, title), nil
+	_, err := b.WriteString(`</a>`)
+	return err
 }
 
-// urlizeEmails turns email addresses in text into mailto links and escapes the
-// remaining text if escapeText is set.
-func urlizeEmails(text string, escapeText bool, trunc int) string {
-	escape := func(s string) string {
-		if escapeText {
-			return htmlEscapeReplacer.Replace(s)
-		}
-		return s
+// urlizeEmailsWrite turns email addresses in text into mailto links and escapes the
+// remaining text if escapeText is set, writing directly into b.
+func urlizeEmailsWrite(b *valueLimitBuilder, text string, escapeText bool, trunc, limit int) error {
+	maxEmailMatches := -1
+	if limit > 0 {
+		// Every email link emits at least 22 bytes of anchor markup.
+		maxEmailMatches = limit/20 + 2
 	}
-
-	var b strings.Builder
+	locs := filterUrlizeEmailRegexp.FindAllStringIndex(text, maxEmailMatches)
+	if limit > 0 && len(locs) == maxEmailMatches && len(locs)*20 > limit {
+		return errValueLimitExceeded
+	}
 	last := 0
-	for _, loc := range filterUrlizeEmailRegexp.FindAllStringIndex(text, -1) {
+	for _, loc := range locs {
 		mail := text[loc[0]:loc[1]]
-		b.WriteString(escape(text[last:loc[0]]))
-		fmt.Fprintf(&b, `<a href="mailto:%s">%s</a>`, mail, urlizeTruncate(mail, trunc))
+		if err := writeHTMLSegment(b, text[last:loc[0]], escapeText); err != nil {
+			return err
+		}
+		if _, err := b.WriteString(`<a href="mailto:`); err != nil {
+			return err
+		}
+		if _, err := b.WriteString(mail); err != nil {
+			return err
+		}
+		if _, err := b.WriteString(`">`); err != nil {
+			return err
+		}
+		if _, err := b.WriteString(urlizeTruncate(mail, trunc)); err != nil {
+			return err
+		}
+		if _, err := b.WriteString(`</a>`); err != nil {
+			return err
+		}
 		last = loc[1]
 	}
-	b.WriteString(escape(text[last:]))
-	return b.String()
+	return writeHTMLSegment(b, text[last:], escapeText)
 }
 
 // urlizeTruncate shortens a link title to trunc runes (including the ellipsis) if trunc > 0.
@@ -2050,14 +2309,34 @@ func urlizeTruncate(title string, trunc int) string {
 //	{{ "Contact: user@example.com"|urlize }}
 //
 // Output: 'Contact: <a href="mailto:user@example.com">user@example.com</a>'
-func filterUrlize(in *Value, param *Value) (*Value, error) {
-	autoescape := true
-	if param.IsBool() {
-		autoescape = param.Bool()
+func filterUrlizeCore(in *Value, param *Value, autoescape bool, limit int) (*Value, error) {
+	if !autoescape && (param == nil || !param.IsBool() || !param.Bool()) {
+		s, err := filterUrlizeHelper(in.String(), false, false, -1, limit)
+		if err != nil {
+			if errors.Is(err, errValueLimitExceeded) {
+				return nil, err
+			}
+			return nil, &Error{
+				Sender:    "filter:urlize",
+				OrigError: err,
+			}
+		}
+		if in.isMarkedSafe() {
+			return AsSafeValue(s), nil
+		}
+		return AsValue(s), nil
 	}
 
-	s, err := filterUrlizeHelper(in.String(), autoescape, autoescape && !in.isMarkedSafe(), -1)
+	escape := true
+	if param != nil && param.IsBool() {
+		escape = param.Bool()
+	}
+
+	s, err := filterUrlizeHelper(in.String(), escape, escape && !in.isMarkedSafe(), -1, limit)
 	if err != nil {
+		if errors.Is(err, errValueLimitExceeded) {
+			return nil, err
+		}
 		return nil, &Error{
 			Sender:    "filter:urlize",
 			OrigError: err,
@@ -2067,21 +2346,16 @@ func filterUrlize(in *Value, param *Value) (*Value, error) {
 	return AsSafeValue(s), nil
 }
 
+func filterUrlize(in *Value, param *Value) (*Value, error) {
+	return filterUrlizeCore(in, param, true, 0)
+}
+
 func filterUrlizeUnescaped(in *Value, param *Value) (*Value, error) {
-	if param != nil && param.IsBool() && param.Bool() {
-		return filterUrlize(in, param)
-	}
-	s, err := filterUrlizeHelper(in.String(), false, false, -1)
-	if err != nil {
-		return nil, &Error{
-			Sender:    "filter:urlize",
-			OrigError: err,
-		}
-	}
-	if in.isMarkedSafe() {
-		return AsSafeValue(s), nil
-	}
-	return AsValue(s), nil
+	return filterUrlizeCore(in, param, false, 0)
+}
+
+func filterUrlizeLimited(in, param *Value, limit int, autoescape bool) (*Value, error) {
+	return filterUrlizeCore(in, param, autoescape, limit)
 }
 
 // filterUrlizetrunc works like urlize but truncates URLs longer than the given
@@ -2093,29 +2367,35 @@ func filterUrlizeUnescaped(in *Value, param *Value) (*Value, error) {
 //	{{ "Check out www.reallylongdomainname.com/path"|urlizetrunc:20 }}
 //
 // Output: 'Check out <a href="https://www.reallylongdomainname.com/path" rel="nofollow">www.reallylongdomai…</a>'
-func filterUrlizetrunc(in *Value, param *Value) (*Value, error) {
-	s, err := filterUrlizeHelper(in.String(), true, !in.isMarkedSafe(), param.Integer())
+func filterUrlizetruncCore(in *Value, param *Value, autoescape bool, limit int) (*Value, error) {
+	escapeTitle := autoescape
+	escapeText := autoescape && !in.isMarkedSafe()
+	s, err := filterUrlizeHelper(in.String(), escapeTitle, escapeText, param.Integer(), limit)
 	if err != nil {
+		if errors.Is(err, errValueLimitExceeded) {
+			return nil, err
+		}
 		return nil, &Error{
 			Sender:    "filter:urlizetrunc",
 			OrigError: err,
 		}
 	}
-	return AsSafeValue(s), nil
-}
-
-func filterUrlizetruncUnescaped(in *Value, param *Value) (*Value, error) {
-	s, err := filterUrlizeHelper(in.String(), false, false, param.Integer())
-	if err != nil {
-		return nil, &Error{
-			Sender:    "filter:urlizetrunc",
-			OrigError: err,
-		}
-	}
-	if in.isMarkedSafe() {
+	if autoescape || in.isMarkedSafe() {
 		return AsSafeValue(s), nil
 	}
 	return AsValue(s), nil
+}
+
+func filterUrlizetrunc(in *Value, param *Value) (*Value, error) {
+	return filterUrlizetruncCore(in, param, true, 0)
+}
+
+func filterUrlizetruncUnescaped(in *Value, param *Value) (*Value, error) {
+	return filterUrlizetruncCore(in, param, false, 0)
+}
+
+func filterUrlizetruncLimited(in, param *Value, limit int, autoescape bool) (*Value, error) {
+	return filterUrlizetruncCore(in, param, autoescape, limit)
 }
 
 // filterStringformat formats the value according to the argument, which is a
@@ -2271,7 +2551,6 @@ func stringformatArg(in *Value) any {
 //   - [^>] : any char except >
 //
 // - > : closing angle bracket
-var reDoubleNewline = regexp.MustCompile(`\n{2,}`)
 var reStriptags = regexp.MustCompile(`<!--(?:>|->|[\s\S]*?-->)|<[a-zA-Z!/?\[](?:"[^"]*"|'[^']*'|[^>])*>`)
 var striptagsPatterns = []*regexp.Regexp{reStriptags}
 
@@ -3254,71 +3533,117 @@ func dictsortHelper(in *Value, param *Value, reverse bool) (*Value, error) {
 // with tab indentation matching Django's format. Each nesting level adds one tab.
 //
 // Django reference: django/template/defaultfilters.py list_formatter()
-func filterUnorderedList(in *Value, param *Value) (*Value, error) {
+func filterUnorderedListCore(in *Value, limit int) (*Value, error) {
 	if !in.IsSliceOrArray() {
 		return AsSafeValue(""), nil
 	}
 	// When autoescape is off, filters.go marks the input safe so items are not escaped.
 	escapeItems := !in.isMarkedSafe()
-	result := unorderedListFormatter(in, 1, escapeItems)
-	return AsSafeValue(result), nil
+	b := valueLimitBuilder{limit: limit}
+	if err := unorderedListWrite(&b, in, 1, escapeItems); err != nil {
+		return nil, err
+	}
+	return AsSafeValue(b.String()), nil
+}
+
+func filterUnorderedList(in *Value, param *Value) (*Value, error) {
+	return filterUnorderedListCore(in, 0)
+}
+
+func filterUnorderedListLimited(in, _ *Value, limit int, _ bool) (*Value, error) {
+	return filterUnorderedListCore(in, limit)
 }
 
 const maxUnorderedListDepth = 100
 
-// unorderedListFormatter formats a nested list with tab indentation, matching Django's
-// list_formatter function. tabs starts at 1 and increments for each nesting level.
-func unorderedListFormatter(in *Value, tabs int, escapeItems bool) string {
-	if tabs > maxUnorderedListDepth {
-		return ""
-	}
-
+func hasUnorderedListItems(in Value) bool {
 	if !in.IsSliceOrArray() {
-		return ""
+		return false
+	}
+	rv := in.getResolvedValue()
+	for i := range rv.Len() {
+		item := valueFromReflect(rv.Index(i))
+		if !item.IsSliceOrArray() {
+			return true
+		}
+	}
+	return false
+}
+
+// unorderedListWrite writes a nested list with tab indentation directly into b,
+// matching Django's list_formatter function and aborting once b exceeds limit.
+func unorderedListWrite(b *valueLimitBuilder, in *Value, tabs int, escapeItems bool) error {
+	if tabs > maxUnorderedListDepth || !in.IsSliceOrArray() {
+		return nil
 	}
 
-	// Collect all items from the list
-	items := make([]*Value, 0)
-	in.Iterate(func(idx, count int, key, value *Value) bool {
-		if value != nil {
-			items = append(items, value)
-		} else {
-			items = append(items, key)
-		}
-		return true
-	}, func() {})
-
+	rv := in.getResolvedValue()
+	n := rv.Len()
 	indent := strings.Repeat("\t", tabs)
-	var output []string
+	first := true
 
-	// Walk items, pairing each non-list item with its following sublist (if any)
-	for i := 0; i < len(items); i++ {
-		item := items[i]
-
-		// Skip bare sublists at this level (they should only appear after text items)
+	for i := 0; i < n; i++ {
+		item := valueFromReflect(rv.Index(i))
 		if item.IsSliceOrArray() {
 			continue
 		}
 
-		itemText := item.String()
-		if escapeItems && !item.isMarkedSafe() {
-			itemText = htmlEscapeReplacer.Replace(itemText)
-		}
-		sublist := ""
-
-		// Check if the next item is a sublist for this item
-		if i+1 < len(items) && items[i+1].IsSliceOrArray() {
-			children := unorderedListFormatter(items[i+1], tabs+1, escapeItems)
-			if children != "" {
-				sublist = fmt.Sprintf("\n%s<ul>\n%s\n%s</ul>\n%s", indent, children, indent, indent)
+		if !first {
+			if err := b.WriteByte('\n'); err != nil {
+				return err
 			}
-			i++ // Skip the sublist item
+		}
+		first = false
+
+		if _, err := b.WriteString(indent); err != nil {
+			return err
+		}
+		if _, err := b.WriteString("<li>"); err != nil {
+			return err
+		}
+		if err := writeHTMLSegment(b, item.String(), escapeItems && !item.isMarkedSafe()); err != nil {
+			return err
 		}
 
-		output = append(output, fmt.Sprintf("%s<li>%s%s</li>", indent, itemText, sublist))
+		if i+1 < n {
+			next := valueFromReflect(rv.Index(i + 1))
+			if next.IsSliceOrArray() {
+				if tabs < maxUnorderedListDepth && hasUnorderedListItems(next) {
+					if err := b.WriteByte('\n'); err != nil {
+						return err
+					}
+					if _, err := b.WriteString(indent); err != nil {
+						return err
+					}
+					if _, err := b.WriteString("<ul>\n"); err != nil {
+						return err
+					}
+					if err := unorderedListWrite(b, &next, tabs+1, escapeItems); err != nil {
+						return err
+					}
+					if err := b.WriteByte('\n'); err != nil {
+						return err
+					}
+					if _, err := b.WriteString(indent); err != nil {
+						return err
+					}
+					if _, err := b.WriteString("</ul>\n"); err != nil {
+						return err
+					}
+					if _, err := b.WriteString(indent); err != nil {
+						return err
+					}
+				}
+				i++ // Skip the sublist item
+			}
+		}
+
+		if _, err := b.WriteString("</li>"); err != nil {
+			return err
+		}
 	}
 
-	return strings.Join(output, "\n")
+	return nil
 }
 
 // filterSlugify converts a string to a URL-friendly slug.
@@ -3330,40 +3655,74 @@ func unorderedListFormatter(in *Value, tabs int, escapeItems bool) string {
 //	{{ "Hello World!"|slugify }}
 //
 // Output: "hello-world"
-func filterSlugify(in *Value, param *Value) (*Value, error) {
+func filterSlugifyCore(in *Value, limit int) (*Value, error) {
 	s := in.String()
 
-	// Apply NFKD normalization to decompose accented characters into their
-	// base form + combining marks (e.g., é → e + ́). This matches Django's
-	// slugify behavior which uses unicodedata.normalize('NFKD') before
-	// encoding to ASCII.
-	s = norm.NFKD.String(s)
+	// Stream NFKD normalization grapheme-by-grapheme to avoid materializing large
+	// intermediate strings before non-ASCII runes and combining marks are stripped.
+	var iter norm.Iter
+	iter.InitString(norm.NFKD, s)
 
-	s = strings.ToLower(s)
-
-	// Replace whitespace with hyphens and strip non-alphanumeric characters
-	// (except hyphens and underscores), collapsing consecutive hyphens.
-	// After NFKD normalization, combining marks (like accents) are separate
-	// Unicode code points in the Mark category and are stripped here.
-	var result strings.Builder
+	result := valueLimitBuilder{limit: limit}
+	var trail []byte
+	trailOverflow := false
+	hasAlnum := false
 	prevHyphen := false
-	for _, r := range s {
-		switch {
-		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_':
-			result.WriteRune(r)
-			prevHyphen = false
-		case r == '-' || unicode.IsSpace(r):
-			if !prevHyphen {
-				result.WriteByte('-')
-				prevHyphen = true
+
+	appendTrail := func(c byte) {
+		if !hasAlnum {
+			return
+		}
+		if limit > 0 && len(trail) > limit {
+			trailOverflow = true
+			return
+		}
+		trail = append(trail, c)
+	}
+
+	for !iter.Done() {
+		chunk := iter.Next()
+		for len(chunk) > 0 {
+			r, size := utf8.DecodeRune(chunk)
+			chunk = chunk[size:]
+			r = unicode.ToLower(r)
+			switch {
+			case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+				if trailOverflow {
+					return nil, errValueLimitExceeded
+				}
+				if len(trail) > 0 {
+					if _, err := result.Write(trail); err != nil {
+						return nil, err
+					}
+					trail = trail[:0]
+				}
+				if _, err := result.WriteRune(r); err != nil {
+					return nil, err
+				}
+				hasAlnum = true
+				prevHyphen = false
+			case r == '_':
+				appendTrail('_')
+				prevHyphen = false
+			case r == '-' || unicode.IsSpace(r):
+				if !prevHyphen {
+					appendTrail('-')
+					prevHyphen = true
+				}
 			}
 		}
 	}
 
-	// Trim leading and trailing hyphens and underscores
-	s = strings.Trim(result.String(), "-_")
+	return AsValue(result.String()), nil
+}
 
-	return AsValue(s), nil
+func filterSlugify(in *Value, param *Value) (*Value, error) {
+	return filterSlugifyCore(in, 0)
+}
+
+func filterSlugifyLimited(in, _ *Value, limit int, _ bool) (*Value, error) {
+	return filterSlugifyCore(in, limit)
 }
 
 // filterFilesizeformat formats a file size in bytes to a human-readable string.
@@ -3463,12 +3822,14 @@ func filterSafeseq(in *Value, param *Value) (*Value, error) {
 // Usage:
 //
 //	{% for item in items|escapeseq %}{{ item }}{% endfor %}
-func filterEscapeseq(in *Value, param *Value) (*Value, error) {
+func filterEscapeseqCore(in *Value, limit int) (*Value, error) {
 	if !in.CanSlice() {
 		return in, nil
 	}
 
 	var result []*Value
+	var limitErr error
+	total := 0
 	in.Iterate(func(idx, count int, key, value *Value) bool {
 		var item *Value
 		if value != nil {
@@ -3476,13 +3837,39 @@ func filterEscapeseq(in *Value, param *Value) (*Value, error) {
 		} else {
 			item = key
 		}
+		if limit > 0 {
+			total++
+			if total > limit {
+				limitErr = errValueLimitExceeded
+				return false
+			}
+			b := valueLimitBuilder{limit: limit - total}
+			if err := writeEscapedHTML(&b, item.String()); err != nil {
+				limitErr = err
+				return false
+			}
+			total += b.Len()
+			result = append(result, AsSafeValue(b.String()))
+			return true
+		}
 		// filterEscape marks its result safe, so autoescape won't escape it again.
 		escaped, _ := filterEscape(item, nil)
 		result = append(result, escaped)
 		return true
 	}, func() {})
 
+	if limitErr != nil {
+		return nil, limitErr
+	}
 	return AsValue(result), nil
+}
+
+func filterEscapeseq(in *Value, param *Value) (*Value, error) {
+	return filterEscapeseqCore(in, 0)
+}
+
+func filterEscapeseqLimited(in, _ *Value, limit int, _ bool) (*Value, error) {
+	return filterEscapeseqCore(in, limit)
 }
 
 var (
@@ -3510,105 +3897,239 @@ func canContainValue(t reflect.Type, depth int) bool {
 	}
 }
 
-// unwrapContainerForJSON unwraps custom or typed maps, slices, and arrays that
-// may hold Value/*Value elements without disturbing custom JSON/text marshalers.
-func unwrapContainerForJSON(v any, depth int) any {
-	if _, ok := v.(json.Marshaler); ok {
-		return v
+// consumeJSONBudget subtracts n from *budget (when budget != nil) and returns
+// errValueLimitExceeded once the strict lower-bound serialized JSON size exceeds limit.
+func consumeJSONBudget(budget *int, n int) error {
+	if budget == nil {
+		return nil
 	}
-	if _, ok := v.(encoding.TextMarshaler); ok {
-		return v
+	if n < 0 || n > *budget {
+		*budget = -1
+		return errValueLimitExceeded
 	}
-	rv := reflect.ValueOf(v)
-	switch rv.Kind() {
-	case reflect.Map:
-		if rv.IsNil() || !canContainValue(rv.Type().Elem(), 0) {
-			return v
+	*budget -= n
+	return nil
+}
+
+func checkJSONSliceMin(budget *int, n int) error {
+	if budget == nil {
+		return nil
+	}
+	if n == 0 {
+		return consumeJSONBudget(budget, 2)
+	}
+	// Minimum JSON array with n elements is [0,0,...] = 2*n + 1 bytes.
+	if n > (*budget-1)/2 {
+		*budget = -1
+		return errValueLimitExceeded
+	}
+	return consumeJSONBudget(budget, 2+(n-1))
+}
+
+func checkJSONMapMin(budget *int, n int) error {
+	if budget == nil {
+		return nil
+	}
+	if n == 0 {
+		return consumeJSONBudget(budget, 2)
+	}
+	// Minimum JSON object with n entries is {"":0,...} >= 5*n + 1 bytes.
+	if n > (*budget-1)/5 {
+		*budget = -1
+		return errValueLimitExceeded
+	}
+	return consumeJSONBudget(budget, 2+(n-1))
+}
+
+func unwrapReflectMapForJSON(v any, rv reflect.Value, depth int, budget *int) (any, error) {
+	if rv.IsNil() {
+		return v, consumeJSONBudget(budget, 4)
+	}
+	if err := checkJSONMapMin(budget, rv.Len()); err != nil {
+		return nil, err
+	}
+	needsCopy := canContainValue(rv.Type().Elem(), 0)
+	if !needsCopy && budget == nil {
+		return v, nil
+	}
+	var out reflect.Value
+	if needsCopy {
+		out = reflect.MakeMapWithSize(reflect.MapOf(rv.Type().Key(), typeOfAny), rv.Len())
+	}
+	iter := rv.MapRange()
+	for iter.Next() {
+		if budget != nil {
+			keyLen := 0
+			if iter.Key().Kind() == reflect.String {
+				keyLen = iter.Key().Len()
+			}
+			if err := consumeJSONBudget(budget, keyLen+3); err != nil {
+				return nil, err
+			}
 		}
-		out := reflect.MakeMapWithSize(reflect.MapOf(rv.Type().Key(), typeOfAny), rv.Len())
-		iter := rv.MapRange()
-		for iter.Next() {
-			u := unwrapForJSON(iter.Value().Interface(), depth+1)
+		u, err := unwrapForJSON(iter.Value().Interface(), depth+1, budget)
+		if err != nil {
+			return nil, err
+		}
+		if needsCopy {
 			if u == nil {
 				out.SetMapIndex(iter.Key(), reflect.Zero(typeOfAny))
 			} else {
 				out.SetMapIndex(iter.Key(), reflect.ValueOf(u))
 			}
 		}
-		return out.Interface()
-	case reflect.Slice, reflect.Array:
-		if (rv.Kind() == reflect.Slice && rv.IsNil()) || !canContainValue(rv.Type().Elem(), 0) {
-			return v
-		}
-		out := make([]any, rv.Len())
-		for i := range rv.Len() {
-			out[i] = unwrapForJSON(rv.Index(i).Interface(), depth+1)
-		}
-		return out
-	default:
-		return v
 	}
+	if needsCopy {
+		return out.Interface(), nil
+	}
+	return v, nil
+}
+
+func unwrapReflectSliceForJSON(v any, rv reflect.Value, depth int, budget *int) (any, error) {
+	if rv.Kind() == reflect.Slice && rv.IsNil() {
+		return v, consumeJSONBudget(budget, 4)
+	}
+	if rv.Kind() == reflect.Slice && rv.Type().Elem().Kind() == reflect.Uint8 {
+		// encoding/json encodes []byte as a base64-encoded JSON string.
+		encodedLen := 2 + 4*((rv.Len()+2)/3)
+		return v, consumeJSONBudget(budget, encodedLen)
+	}
+	if err := checkJSONSliceMin(budget, rv.Len()); err != nil {
+		return nil, err
+	}
+	needsCopy := canContainValue(rv.Type().Elem(), 0)
+	if !needsCopy && budget == nil {
+		return v, nil
+	}
+	var out []any
+	if needsCopy {
+		out = make([]any, rv.Len())
+	}
+	for i := range rv.Len() {
+		u, err := unwrapForJSON(rv.Index(i).Interface(), depth+1, budget)
+		if err != nil {
+			return nil, err
+		}
+		if needsCopy {
+			out[i] = u
+		}
+	}
+	if needsCopy {
+		return out, nil
+	}
+	return v, nil
+}
+
+// unwrapContainerForJSON unwraps custom or typed maps, slices, and arrays that
+// may hold Value/*Value elements without disturbing custom JSON/text marshalers.
+func unwrapContainerForJSON(v any, depth int, budget *int) (any, error) {
+	if _, ok := v.(json.Marshaler); ok {
+		return v, consumeJSONBudget(budget, 1)
+	}
+	if _, ok := v.(encoding.TextMarshaler); ok {
+		return v, consumeJSONBudget(budget, 1)
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.String:
+		return v, consumeJSONBudget(budget, rv.Len()+2)
+	case reflect.Bool:
+		if rv.Bool() {
+			return v, consumeJSONBudget(budget, 4)
+		}
+		return v, consumeJSONBudget(budget, 5)
+	case reflect.Pointer:
+		if rv.IsNil() {
+			return v, consumeJSONBudget(budget, 4)
+		}
+		return v, consumeJSONBudget(budget, 1)
+	case reflect.Struct:
+		return v, consumeJSONBudget(budget, 2)
+	case reflect.Map:
+		return unwrapReflectMapForJSON(v, rv, depth, budget)
+	case reflect.Slice, reflect.Array:
+		return unwrapReflectSliceForJSON(v, rv, depth, budget)
+	default:
+		return v, consumeJSONBudget(budget, 1)
+	}
+}
+
+func unwrapStringMapForJSON[V any](m map[string]V, depth int, budget *int) (any, error) {
+	if m == nil {
+		return nil, consumeJSONBudget(budget, 4)
+	}
+	if err := checkJSONMapMin(budget, len(m)); err != nil {
+		return nil, err
+	}
+	out := make(map[string]any, len(m))
+	for k, elem := range m {
+		if err := consumeJSONBudget(budget, len(k)+3); err != nil {
+			return nil, err
+		}
+		u, err := unwrapForJSON(elem, depth+1, budget)
+		if err != nil {
+			return nil, err
+		}
+		out[k] = u
+	}
+	return out, nil
+}
+
+func unwrapTypedSliceForJSON[T any](s []T, depth int, budget *int) (any, error) {
+	if err := checkJSONSliceMin(budget, len(s)); err != nil {
+		return nil, err
+	}
+	out := make([]any, len(s))
+	for i, elem := range s {
+		u, err := unwrapForJSON(elem, depth+1, budget)
+		if err != nil {
+			return nil, err
+		}
+		out[i] = u
+	}
+	return out, nil
 }
 
 // unwrapForJSON recursively converts *Value / []*Value containers into plain Go
 // values so json.Marshal serializes in-template list literals, safeseq slices,
 // Context maps, and typed Value containers properly instead of emitting {}.
-func unwrapForJSON(v any, depth int) any {
-	if v == nil || depth > maxRenderDepth {
-		return v
+func unwrapForJSON(v any, depth int, budget *int) (any, error) {
+	if v == nil {
+		return nil, consumeJSONBudget(budget, 4)
+	}
+	if depth > maxRenderDepth {
+		return v, consumeJSONBudget(budget, 1)
 	}
 	switch x := v.(type) {
 	case *Value:
 		if x == nil {
-			return nil
+			return nil, consumeJSONBudget(budget, 4)
 		}
-		return unwrapForJSON(x.Interface(), depth+1)
+		return unwrapForJSON(x.Interface(), depth+1, budget)
 	case Value:
-		return unwrapForJSON(x.Interface(), depth+1)
-	case []*Value:
-		out := make([]any, len(x))
-		for i, elem := range x {
-			out[i] = unwrapForJSON(elem, depth+1)
+		return unwrapForJSON(x.Interface(), depth+1, budget)
+	case string:
+		return x, consumeJSONBudget(budget, len(x)+2)
+	case bool:
+		if x {
+			return x, consumeJSONBudget(budget, 4)
 		}
-		return out
+		return x, consumeJSONBudget(budget, 5)
+	case []*Value:
+		return unwrapTypedSliceForJSON(x, depth, budget)
 	case []any:
 		if x == nil {
-			return nil
+			return nil, consumeJSONBudget(budget, 4)
 		}
-		out := make([]any, len(x))
-		for i, elem := range x {
-			out[i] = unwrapForJSON(elem, depth+1)
-		}
-		return out
+		return unwrapTypedSliceForJSON(x, depth, budget)
 	case map[string]any:
-		if x == nil {
-			return nil
-		}
-		out := make(map[string]any, len(x))
-		for k, elem := range x {
-			out[k] = unwrapForJSON(elem, depth+1)
-		}
-		return out
+		return unwrapStringMapForJSON(x, depth, budget)
 	case Context:
-		if x == nil {
-			return nil
-		}
-		out := make(map[string]any, len(x))
-		for k, elem := range x {
-			out[k] = unwrapForJSON(elem, depth+1)
-		}
-		return out
+		return unwrapStringMapForJSON(x, depth, budget)
 	case map[string]*Value:
-		if x == nil {
-			return nil
-		}
-		out := make(map[string]any, len(x))
-		for k, elem := range x {
-			out[k] = unwrapForJSON(elem, depth+1)
-		}
-		return out
+		return unwrapStringMapForJSON(x, depth, budget)
 	default:
-		return unwrapContainerForJSON(v, depth)
+		return unwrapContainerForJSON(v, depth, budget)
 	}
 }
 
@@ -3624,24 +4145,58 @@ func unwrapForJSON(v any, depth int) any {
 //
 //	<script id="my-data" type="application/json">{"key":"value"}</script>
 //	<script type="application/json">{"key":"value"}</script>
-func filterJSONScript(in *Value, param *Value) (*Value, error) {
-	var result strings.Builder
+func filterJSONScriptCore(in *Value, param *Value, limit int) (*Value, error) {
+	result := valueLimitBuilder{limit: limit}
 
 	// element_id is optional (Django 4.1+)
 	if param == nil || param.IsNil() || param.String() == "" {
-		result.WriteString(`<script type="application/json">`)
+		if _, err := result.WriteString(`<script type="application/json">`); err != nil {
+			return nil, err
+		}
 	} else {
-		elementID := htmlEscapeReplacer.Replace(param.String())
-		fmt.Fprintf(&result, `<script id="%s" type="application/json">`, elementID)
+		if _, err := result.WriteString(`<script id="`); err != nil {
+			return nil, err
+		}
+		if err := writeEscapedHTML(&result, param.String()); err != nil {
+			return nil, err
+		}
+		if _, err := result.WriteString(`" type="application/json">`); err != nil {
+			return nil, err
+		}
+	}
+
+	var budget *int
+	if limit > 0 {
+		rem := limit - result.Len() - len("</script>")
+		if rem <= 0 {
+			return nil, errValueLimitExceeded
+		}
+		budget = &rem
+	}
+
+	unwrapped, err := unwrapForJSON(in.Interface(), 0, budget)
+	if err != nil {
+		return nil, err
 	}
 
 	// Convert the value to JSON (json.Marshal doesn't add trailing newline)
-	jsonBytes, err := json.Marshal(unwrapForJSON(in.Interface(), 0))
+	jsonBytes, err := json.Marshal(unwrapped)
 	if err != nil {
 		return nil, fmt.Errorf("json marshalling error: %w", err)
 	}
-	result.Write(jsonBytes)
-
-	result.WriteString("</script>")
+	if _, err := result.Write(jsonBytes); err != nil {
+		return nil, err
+	}
+	if _, err := result.WriteString("</script>"); err != nil {
+		return nil, err
+	}
 	return AsSafeValue(result.String()), nil
+}
+
+func filterJSONScript(in *Value, param *Value) (*Value, error) {
+	return filterJSONScriptCore(in, param, 0)
+}
+
+func filterJSONScriptLimited(in, param *Value, limit int, _ bool) (*Value, error) {
+	return filterJSONScriptCore(in, param, limit)
 }

@@ -374,15 +374,34 @@ func dictsortOutputBytes(in, _ *Value, limit int, _ bool) int {
 	return addValueBytes(0, in.val, limit, 0)
 }
 
+// countNormalizedLines counts lines and byte length of s after normalizing
+// \r\n and lone \r to \n, without allocating a copy of s.
+func countNormalizedLines(s string) (lines, normalizedLen int) {
+	lines = 1
+	normalizedLen = len(s)
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\r':
+			lines++
+			if i+1 < len(s) && s[i+1] == '\n' {
+				normalizedLen--
+				i++
+			}
+		case '\n':
+			lines++
+		}
+	}
+	return lines, normalizedLen
+}
+
 // linenumbersOutputBytes estimates the byte length of linenumbers before allocation.
 func linenumbersOutputBytes(in, _ *Value, _ int, _ bool) int {
-	s := in.String()
-	lines := strings.Count(s, "\n") + 1
+	lines, normalizedLen := countNormalizedLines(in.String())
 	prefixLen := len(strconv.Itoa(lines)) + 2 // "<num>. "
 	if lines > math.MaxInt/prefixLen {
 		return math.MaxInt
 	}
-	return saturatingAdd(len(s), lines*prefixLen)
+	return saturatingAdd(normalizedLen, lines*prefixLen)
 }
 
 // unorderedListOutputBytes estimates the byte length of unordered_list before allocation.
@@ -429,6 +448,77 @@ func estimateUnorderedList(size int, v reflect.Value, limit, depth int) int {
 	return size
 }
 
+var errValueLimitExceeded = errors.New("value limit exceeded")
+
+// valueLimitBuilder wraps strings.Builder and aborts writes as soon as its
+// accumulated length would exceed limit (when limit > 0).
+type valueLimitBuilder struct {
+	strings.Builder
+	limit int
+}
+
+func (b *valueLimitBuilder) checkAdd(n int) error {
+	if b.limit > 0 && (n < 0 || n > b.limit-b.Len()) {
+		return errValueLimitExceeded
+	}
+	return nil
+}
+
+func (b *valueLimitBuilder) Write(p []byte) (int, error) {
+	if err := b.checkAdd(len(p)); err != nil {
+		return 0, err
+	}
+	n, _ := b.Builder.Write(p)
+	return n, nil
+}
+
+func (b *valueLimitBuilder) WriteString(s string) (int, error) {
+	if err := b.checkAdd(len(s)); err != nil {
+		return 0, err
+	}
+	n, _ := b.Builder.WriteString(s)
+	return n, nil
+}
+
+func (b *valueLimitBuilder) WriteByte(c byte) error {
+	if err := b.checkAdd(1); err != nil {
+		return err
+	}
+	_ = b.Builder.WriteByte(c)
+	return nil
+}
+
+func (b *valueLimitBuilder) WriteRune(r rune) (int, error) {
+	n := utf8.RuneLen(r)
+	if n < 0 {
+		n = utf8.RuneLen(utf8.RuneError)
+	}
+	if err := b.checkAdd(n); err != nil {
+		return 0, err
+	}
+	written, _ := b.Builder.WriteRune(r)
+	return written, nil
+}
+
+type limitedFilterFunc func(in, param *Value, limit int, autoescape bool) (*Value, error)
+
+// limitedFilters are built-in filters with incremental MaxValueBytes
+// enforcement so they stop allocating as soon as output exceeds the limit.
+var limitedFilters = map[string]limitedFilterFunc{
+	"join":           filterJoinLimited,
+	"escapeseq":      filterEscapeseqLimited,
+	"unordered_list": filterUnorderedListLimited,
+	"make_list":      filterMakelistLimited,
+	"json_script":    filterJSONScriptLimited,
+	"linenumbers":    filterLinenumbersLimited,
+	"urlize":         filterUrlizeLimited,
+	"urlizetrunc":    filterUrlizetruncLimited,
+	"linebreaks":     filterLinebreaksLimited,
+	"linebreaksbr":   filterLinebreaksbrLimited,
+	"escapejs":       filterEscapejsLimited,
+	"slugify":        filterSlugifyLimited,
+}
+
 // applyFilter applies the filter fn named name to in and param, keeping the
 // value it creates within the render's value size limit.
 func (ctx *ExecutionContext) applyFilter(name string, fn FilterFunction, in, param *Value, token *Token) (*Value, error) {
@@ -437,15 +527,34 @@ func (ctx *ExecutionContext) applyFilter(name string, fn FilterFunction, in, par
 		(ctx.template.set.isFilterBanned("safe") || ctx.template.set.isTagBanned("autoescape")) {
 		return nil, ctx.Error("disabling escaping in filter 'urlize' is not allowed (sandbox restriction active)", token)
 	}
-	if ctx.render.limits.MaxValueBytes <= 0 {
+	limit := ctx.render.limits.MaxValueBytes
+	if limit <= 0 {
 		return fn(in, param)
 	}
-	if estimate, ok := filterOutputEstimates[name]; ok {
-		if err := ctx.checkValueBytes(estimate(in, param, ctx.render.limits.MaxValueBytes, ctx.Autoescape), token); err != nil {
-			return nil, err
+	replaced := ctx.template.set.isFilterReplaced(name)
+	if !replaced {
+		if estimate, ok := filterOutputEstimates[name]; ok {
+			if err := ctx.checkValueBytes(estimate(in, param, limit, ctx.Autoescape), token); err != nil {
+				return nil, err
+			}
 		}
 	}
-	out, err := fn(in, param)
+	var (
+		out *Value
+		err error
+	)
+	if !replaced {
+		if limitedFn, ok := limitedFilters[name]; ok {
+			out, err = limitedFn(in, param, limit, ctx.Autoescape)
+			if errors.Is(err, errValueLimitExceeded) {
+				return nil, ctx.limitError("value larger than %d bytes", limit, token)
+			}
+		} else {
+			out, err = fn(in, param)
+		}
+	} else {
+		out, err = fn(in, param)
+	}
 	if err != nil || out == nil {
 		return out, err
 	}
