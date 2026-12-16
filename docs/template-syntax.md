@@ -199,25 +199,68 @@ Many tags have opening and closing parts:
 
 ### TrimBlocks and LStripBlocks
 
-Control whitespace around block tags:
+By default, pongo2 preserves whitespace, including a final newline. Both options
+start disabled. Enable them on the template set before compiling templates.
 
 ```go
 set := pongo2.NewSet("name", pongo2.DefaultLoader)
-set.Options.TrimBlocks = true   // Remove first newline after block tags
-set.Options.LStripBlocks = true // Strip leading whitespace from block tags
+set.Options.TrimBlocks = true
+set.Options.LStripBlocks = true
 ```
+
+These options apply to block tags (`{% … %}`) and single-line comments (`{# … #}`).
+Variables (`{{ … }}`) keep their surrounding whitespace.
+
+- `LStripBlocks` removes spaces and tabs from the start of a line up to the
+  delimiter. In `{{ name }} {% if show %}Smith{% endif %}` the space after
+  `{{ name }}` stays because the tag is mid-line.
+- `TrimBlocks` removes one LF or CRLF immediately after the delimiter.
+  Spaces or tabs between the delimiter and the newline prevent this.
+
+See [template set options](template-sets.md#trimblocks-and-lstripblocks) for
+the output of each combination.
 
 ### Manual Whitespace Control
 
-Use `-` to trim whitespace:
+Attach `-` directly to a delimiter to remove all adjacent spaces, tabs, CRs
+and LFs on that side. Each side works independently, even with both options
+disabled. The value of a variable and the contents of a `verbatim` block
+stay intact.
 
-```django
-{%- if condition -%}   {# Trims whitespace on both sides #}
-  content
-{%- endif -%}
+| Template | Output |
+|---|---|
+| `A  {{- "X" }}  B` | `AX  B` |
+| `A  {% if true -%}  B{% endif %}` | `A  B` |
+| `A  {#- note -#}  B` | `AB` |
+| `A  {# note -#}  B` | `A  B` |
 
-{{- variable -}}        {# Trims whitespace around variable #}
-```
+For a negative number, write `{{ -1 }}`. In `{{-1 }}`, the minus sign belongs
+to the opening delimiter and the value is positive.
+
+### Keeping whitespace with `+`
+
+Attach `+` to a block or comment delimiter to disable automatic trimming
+on that side only. With both options enabled, these examples render as follows
+(`\n` represents a newline).
+
+| Template | Output |
+|---|---|
+| `A\n  {% if true %}\nB{% endif %}` | `A\nB` |
+| `A\n  {%+ if true %}\nB{% endif %}` | `A\n  B` |
+| `A\n  {% if true +%}\nB{% endif %}` | `A\n\nB` |
+| `A\n  {#+ note +#}\nB` | `A\n  \nB` |
+
+The same rules apply to closing tags such as `{%+ endif +%}`. You can mix
+markers, for example `{%+ if show -%}` keeps indentation and strips the
+following whitespace.
+
+Two differences matter when porting [Jinja2 templates](https://jinja.palletsprojects.com/en/stable/templates/#whitespace-control).
+
+- An explicit `-` on a variable or block can trim across a discarded comment.
+  For example, `A  {# note #}  {{- "B" }}` renders as `AB` in pongo2 and
+  `A  B` in Jinja2.
+- Jinja2 strips a final newline by default. Pongo2 keeps it unless a whitespace
+  control removes it.
 
 ### Spaceless Tag
 

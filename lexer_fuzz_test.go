@@ -32,6 +32,10 @@ func FuzzLexer(f *testing.F) {
 	f.Add("  {%- x -%}  ")
 	f.Add("{{-x-}}")
 	f.Add("{%-x-%}")
+	f.Add("A {#- note -#} B")
+	f.Add("{#-#}{#+#}{#--#}")
+	f.Add("  {%+ if true +%}\n{#+ note +#}\n{% endif %}")
+	f.Add("  {%+ verbatim %}{#- text -#}{% endverbatim +%}\n")
 
 	// String literals with escapes
 	f.Add(`{{ "hello" }}`)

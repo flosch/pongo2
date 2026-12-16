@@ -79,12 +79,12 @@ var (
 	// greedy matching: "{{-" is matched before "{{".
 	//
 	// Symbol categories:
-	//   - 3-char: Whitespace-trimming delimiters ({{-, -}}, {%-, -%})
+	//   - 3-char: Whitespace control ({{-, -}}, {%-, -%}, {%+, +%})
 	//   - 2-char: Comparison ops, logical ops, template delimiters
 	//   - 1-char: Arithmetic, punctuation, filter pipe, etc.
 	TokenSymbols = []string{
 		// 3-Char symbols
-		"{{-", "-}}", "{%-", "-%}",
+		"{{-", "-}}", "{%-", "-%}", "{%+", "+%}",
 
 		// 2-Char symbols
 		"==", ">=", "<=", "&&", "||", "{{", "}}", "{%", "%}", "!=", "<>",
@@ -147,6 +147,10 @@ type Token struct {
 	// When true, adjacent whitespace in HTML content should be stripped.
 	TrimWhitespaces bool
 
+	// Text tokens retain their block and comment boundaries until the first render.
+	stripIndent bool
+	trimNewline bool
+
 	// verbatim marks raw HTML emitted inside a {% verbatim %} block so
 	// surrounding whitespace trimming never alters verbatim content.
 	verbatim bool
@@ -168,7 +172,7 @@ type lexerStateFn func() lexerStateFn
 //   - Block tags: {% tag_name ... %}
 //   - Comments: {# comment #}
 //   - Verbatim blocks: {% verbatim %}...{% endverbatim %}
-//   - Whitespace trimming: {{- ... -}}, {%- ... -%}
+//   - Whitespace control on variables, blocks and comments
 type lexer struct {
 	// name is the template name/filename for error reporting.
 	name string
@@ -209,9 +213,9 @@ type lexer struct {
 	// In verbatim mode, template tags are treated as raw HTML.
 	inVerbatim bool
 
-	// trimNextHTML trims leading whitespace on the next non-verbatim HTML token
-	// (set by {%- verbatim -%} / {% endverbatim -%}).
-	trimNextHTML bool
+	// A closing delimiter can request explicit trimming or defer to TrimBlocks.
+	trimNextHTML    bool
+	trimNextNewline bool
 }
 
 // String returns a human-readable representation of the token for debugging.
@@ -295,39 +299,12 @@ func (l *lexer) length() int {
 	return l.pos - l.start
 }
 
-// emit creates a token of the given type from the current lexer state
-// and appends it to the token list. After emitting, the lexer's start
-// position is advanced to prepare for the next token.
-//
-// Special handling:
-//   - TokenString: Escape sequences are processed (\\, \", \', \n, \t, \r)
-//   - TokenSymbol: Whitespace-trimming symbols ({{-, -}}, {%-, -%}) have
-//     TrimWhitespaces set to true and the "-" is removed from Val
-func (l *lexer) emit(t TokenType) {
-	val := l.value()
-	if t == TokenHTML && !l.inVerbatim {
-		if l.trimNextHTML {
-			val = strings.TrimLeft(val, tokenSpaceChars)
-			l.trimNextHTML = false
-		}
-		if len(l.tokens) > 0 {
-			prev := l.tokens[len(l.tokens)-1]
-			if prev.Typ == TokenHTML && !prev.verbatim {
-				prev.Val += val
-				l.start = l.pos
-				l.startline = l.line
-				l.startcol = l.col
-				return
-			}
-		}
-	} else if t == TokenSymbol {
-		l.trimNextHTML = false
-	}
-
+// emit records the current token and normalizes delimiters for the parser.
+func (l *lexer) emit(t TokenType) *Token {
 	tok := &Token{
 		Filename: l.name,
 		Typ:      t,
-		Val:      val,
+		Val:      l.value(),
 		Line:     l.startline,
 		Col:      l.startcol,
 		verbatim: t == TokenHTML && l.inVerbatim,
@@ -338,15 +315,14 @@ func (l *lexer) emit(t TokenType) {
 		tok.Val = stringEscapeReplacer.Replace(tok.Val)
 	}
 
-	if t == TokenSymbol && len(tok.Val) == 3 && (strings.HasSuffix(tok.Val, "-") || strings.HasPrefix(tok.Val, "-")) {
-		tok.TrimWhitespaces = true
-		tok.Val = strings.ReplaceAll(tok.Val, "-", "")
+	if t == TokenSymbol && len(tok.Val) == 3 {
+		tok.TrimWhitespaces = strings.Contains(tok.Val, "-")
+		tok.Val = strings.Trim(tok.Val, "+-")
 	}
 
 	l.tokens = append(l.tokens, tok)
-	l.start = l.pos
-	l.startline = l.line
-	l.startcol = l.col
+	l.ignore()
+	return tok
 }
 
 // next advances the lexer by one rune and returns it.
@@ -429,19 +405,31 @@ func (l *lexer) errorf(format string, args ...any) lexerStateFn {
 	return nil
 }
 
-// emitRemainingHTML emits any accumulated HTML content as a TokenHTML.
-// Called before entering a template tag or at end of input to flush
-// any raw HTML that was being collected.
+// emitRemainingHTML keeps text on opposite sides of a comment separate for whitespace control.
 func (l *lexer) emitRemainingHTML() {
-	if l.pos > l.start {
-		l.emit(TokenHTML)
+	trim, newline := l.trimNextHTML, l.trimNextNewline
+	l.trimNextHTML, l.trimNextNewline = false, false
+	if l.pos == l.start {
+		return
+	}
+	text := l.emit(TokenHTML)
+	if text.verbatim {
+		return
+	}
+	if trim {
+		text.Val = strings.TrimLeft(text.Val, tokenSpaceChars)
+	}
+	text.trimNewline = newline
+	next := l.input[l.pos:]
+	if strings.HasPrefix(next, "{%") || strings.HasPrefix(next, "{#") {
+		text.stripIndent = len(next) > 2 && next[2] != '+'
+	}
+	if strings.HasPrefix(next, "{#-") {
+		text.Val = strings.TrimRight(text.Val, tokenSpaceChars)
 	}
 }
 
-// ignoreSingleLineComment skips over a single-line comment {# ... #}.
-// Comments are not emitted as tokens; they are completely discarded.
-// Reports an error if the comment is not closed or contains a newline.
-// Returns true if a comment (or comment error) was processed.
+// ignoreSingleLineComment discards a comment while retaining its closing whitespace control.
 func (l *lexer) ignoreSingleLineComment() bool {
 	if !strings.HasPrefix(l.input[l.pos:], "{#") {
 		return false
@@ -451,6 +439,8 @@ func (l *lexer) ignoreSingleLineComment() bool {
 
 	l.pos += 2 // pass '{#'
 	l.col += 2
+	l.accept("+-")
+	bodyStart := l.pos
 
 	for {
 		switch l.peek() {
@@ -463,6 +453,9 @@ func (l *lexer) ignoreSingleLineComment() bool {
 		}
 
 		if strings.HasPrefix(l.input[l.pos:], "#}") {
+			body := l.input[bodyStart:l.pos]
+			l.trimNextHTML = strings.HasSuffix(body, "-")
+			l.trimNextNewline = !strings.HasSuffix(body, "+")
 			l.pos += 2 // pass '#}'
 			l.col += 2
 			break
@@ -474,73 +467,61 @@ func (l *lexer) ignoreSingleLineComment() bool {
 	return true
 }
 
-// matchVerbatimTag checks whether s starts with {% [-]? <spaces> name <spaces> [-]? %}.
-func matchVerbatimTag(s, name string) (width int, trimLeft, trimRight, ok bool) {
+// matchVerbatimTag recognizes a verbatim delimiter and its whitespace markers.
+func matchVerbatimTag(s, name string) (width int, left, right byte) {
 	if !strings.HasPrefix(s, "{%") {
-		return 0, false, false, false
+		return 0, 0, 0
 	}
 	i := 2
-	if i < len(s) && s[i] == '-' {
-		trimLeft = true
+	if i < len(s) && (s[i] == '-' || s[i] == '+') {
+		left = s[i]
 		i++
 	}
 	for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
 		i++
 	}
 	if !strings.HasPrefix(s[i:], name) {
-		return 0, false, false, false
+		return 0, 0, 0
 	}
 	i += len(name)
 	for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
 		i++
 	}
-	if i < len(s) && s[i] == '-' {
-		trimRight = true
+	if i < len(s) && (s[i] == '-' || s[i] == '+') {
+		right = s[i]
 		i++
 	}
 	if !strings.HasPrefix(s[i:], "%}") {
-		return 0, false, false, false
+		return 0, 0, 0
 	}
-	return i + 2, trimLeft, trimRight, true
+	return i + 2, left, right
 }
 
-// processVerbatimTag handles {% verbatim %} and {% endverbatim %} tags.
-// Content inside verbatim blocks is treated as raw HTML, not parsed as
-// template syntax. This allows including literal {{ }} or {% %} in output.
-// Returns true if a verbatim open/close tag was consumed.
-//
-// TODO: Support verbatim tag names as per Django docs:
-// https://docs.djangoproject.com/en/dev/ref/templates/builtins/#verbatim
+// processVerbatimTag applies whitespace control only outside the literal content.
 func (l *lexer) processVerbatimTag() bool {
+	name := "verbatim"
 	if l.inVerbatim {
-		if w, _, trimRight, ok := matchVerbatimTag(l.input[l.pos:], "endverbatim"); ok {
-			l.emitRemainingHTML()
-			l.pos += w
-			l.col += w
-			l.ignore()
-			l.inVerbatim = false
-			if trimRight {
-				l.trimNextHTML = true
-			}
-			return true
-		}
+		name = "endverbatim"
+	}
+	width, left, right := matchVerbatimTag(l.input[l.pos:], name)
+	if width == 0 {
 		return false
 	}
 
-	if w, trimLeft, _, ok := matchVerbatimTag(l.input[l.pos:], "verbatim"); ok {
-		l.emitRemainingHTML()
-		if trimLeft && len(l.tokens) > 0 {
-			if prev := l.tokens[len(l.tokens)-1]; prev.Typ == TokenHTML && !prev.verbatim {
-				prev.Val = strings.TrimRight(prev.Val, tokenSpaceChars)
-			}
+	l.emitRemainingHTML()
+	if l.inVerbatim {
+		l.trimNextHTML = right == '-'
+		l.trimNextNewline = right == 0
+	} else if left == '-' && len(l.tokens) > 0 {
+		if prev := l.tokens[len(l.tokens)-1]; prev.Typ == TokenHTML && !prev.verbatim {
+			prev.Val = strings.TrimRight(prev.Val, tokenSpaceChars)
 		}
-		l.inVerbatim = true
-		l.pos += w
-		l.col += w
-		l.ignore()
-		return true
 	}
-	return false
+	l.inVerbatim = !l.inVerbatim
+	l.pos += width
+	l.col += width
+	l.ignore()
+	return true
 }
 
 // run is the main lexer loop that processes the entire input.
@@ -604,11 +585,7 @@ func (l *lexer) tokenizeTemplateCode() {
 	}
 }
 
-// stateCode is the main state for tokenizing inside template tags.
-// It handles whitespace, identifies the start of identifiers, numbers,
-// strings, and symbols, and dispatches to the appropriate sub-state.
-//
-// Returns nil when a closing delimiter (}}, %}. -}}, -%}) is encountered.
+// stateCode tokenizes template code up to the closing delimiter.
 func (l *lexer) stateCode() lexerStateFn {
 outer_loop:
 	for {
@@ -632,10 +609,9 @@ outer_loop:
 			if strings.HasPrefix(l.input[l.start:], sym) {
 				l.pos += len(sym)
 				l.col += l.length()
-				l.emit(TokenSymbol)
-
-				if sym == "%}" || sym == "-%}" || sym == "}}" || sym == "-}}" {
-					// Tag/variable end, return after emit
+				tok := l.emit(TokenSymbol)
+				if tok.Val == "%}" || tok.Val == "}}" {
+					l.trimNextNewline = sym == "%}"
 					return nil
 				}
 

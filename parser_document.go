@@ -2,19 +2,31 @@ package pongo2
 
 import "strings"
 
-// Doc = { ( Filter | Tag | HTML ) }
+// trimAdjacentHTML lets explicit variable and tag markers trim across discarded comments.
+func (p *Parser) trimAdjacentHTML(step int, trim func(string, string) string) {
+	for offset := 0; ; offset += step {
+		text := p.PeekTypeN(offset, TokenHTML)
+		if text == nil || text.verbatim {
+			return
+		}
+		text.Val = trim(text.Val, tokenSpaceChars)
+		if text.Val != "" {
+			return
+		}
+	}
+}
+
+// parseDocElement parses a single text span, variable or tag.
 func (p *Parser) parseDocElement() (INode, error) {
 	t := p.Current()
 
 	switch t.Typ {
 	case TokenHTML:
-		if !t.verbatim {
-			if left := p.PeekTypeN(-1, TokenSymbol); left != nil && left.TrimWhitespaces {
-				t.Val = strings.TrimLeft(t.Val, tokenSpaceChars)
-			}
-			if right := p.PeekTypeN(1, TokenSymbol); right != nil && right.TrimWhitespaces {
-				t.Val = strings.TrimRight(t.Val, tokenSpaceChars)
-			}
+		if left := p.PeekTypeN(-1, TokenSymbol); left != nil && left.TrimWhitespaces {
+			p.trimAdjacentHTML(1, strings.TrimLeft)
+		}
+		if right := p.PeekTypeN(1, TokenSymbol); right != nil && right.TrimWhitespaces {
+			p.trimAdjacentHTML(-1, strings.TrimRight)
 		}
 		n := &nodeHTML{token: t}
 		p.Consume() // consume HTML element

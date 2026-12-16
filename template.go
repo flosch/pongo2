@@ -277,22 +277,15 @@ func (tpl *Template) applyWhitespaceOptions() {
 		return
 	}
 
-	for i, t := range tpl.tokens {
-		if t.Typ != TokenHTML || t.verbatim {
-			continue
+	for _, t := range tpl.tokens {
+		if tpl.Options.LStripBlocks && t.stripIndent {
+			t.Val = trimLeadingLineIndent(t.Val, t.Col)
 		}
-		if tpl.Options.LStripBlocks && i+1 < len(tpl.tokens) {
-			if next := tpl.tokens[i+1]; next.Typ == TokenSymbol && next.Val == "{%" {
-				t.Val = trimLeadingLineIndent(t.Val, t.Col)
-			}
-		}
-		if tpl.Options.TrimBlocks && i > 0 {
-			if prev := tpl.tokens[i-1]; prev.Typ == TokenSymbol && prev.Val == "%}" {
-				if strings.HasPrefix(t.Val, "\r\n") {
-					t.Val = t.Val[2:]
-				} else if len(t.Val) > 0 && t.Val[0] == '\n' {
-					t.Val = t.Val[1:]
-				}
+		if tpl.Options.TrimBlocks && t.trimNewline {
+			if strings.HasPrefix(t.Val, "\r\n") {
+				t.Val = t.Val[2:]
+			} else {
+				t.Val = strings.TrimPrefix(t.Val, "\n")
 			}
 		}
 	}

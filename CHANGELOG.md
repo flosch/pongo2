@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Features
+
+- **[Whitespace control](docs/template-syntax.md#whitespace-control)** now supports `{#- comment -#}` to trim whitespace on either or both sides of a comment. Use `{%+` or `{#+` to keep indentation and `+%}` or `+#}` to keep the following newline.
+- **[Backwards-Incompatible]** `LStripBlocks` and `TrimBlocks` now also apply to single-line comments and the outside of `verbatim` blocks. Both options remain off by default. If a comment starts or ends with a literal `-` or `+`, separate it from the delimiter with a space.
+
+### Bug Fixes
+
+- **`LStripBlocks`** now preserves mid-line spaces and tabs before a block tag, including the space in `{{ name }} {% if show %}Smith{% endif %}`.
+
 ## v8.0.1
 
 pongo2 v8.0.1 is a security release: `urlize` and `urlizetrunc` link URLs without a scheme to `https://`. This changes their output, so the entry is marked **[Backwards-Incompatible]**, but it ships as a patch release so that v8 users get it without changing their import path.

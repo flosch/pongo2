@@ -211,25 +211,28 @@ set.Debug = true
 
 ### TrimBlocks and LStripBlocks
 
-Control whitespace around block tags:
+Both options default to `false`. Set them before compiling templates so that
+includes, parent templates, and imported macros use the same settings.
 
 ```go
-set.Options.TrimBlocks = true   // Remove first newline after block tags
-set.Options.LStripBlocks = true // Strip leading whitespace before block tags
+set.Options.TrimBlocks = true   // Remove one newline after a block or comment
+set.Options.LStripBlocks = true // Remove indentation before a block or comment
 ```
 
-Example:
+For the template `"A\n  {% if true %}\nB{% endif %}"`, each option affects
+a different side of the opening tag.
 
-```django
-{% if true %}
-Hello
-{% endif %}
-```
+| Options enabled | Output |
+|---|---|
+| Neither | `"A\n  \nB"` |
+| `TrimBlocks` | `"A\n  B"` |
+| `LStripBlocks` | `"A\n\nB"` |
+| Both | `"A\nB"` |
 
-Without options: `\nHello\n`
-With TrimBlocks: `Hello\n`
-With LStripBlocks: `\nHello\n`
-With both: `Hello\n`
+Each template copies the set options when compiled. Changes to `tpl.Options`
+affect only that template and must be made before its first execution.
+Use [the `+` and `-` markers](template-syntax.md#whitespace-control) to
+override whitespace handling at individual delimiters.
 
 ## Global Variables
 

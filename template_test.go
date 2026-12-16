@@ -230,6 +230,64 @@ func TestLStripBlocksLineBoundaries(t *testing.T) {
 	}
 }
 
+// TestWhitespaceControls checks that each delimiter controls its own side on repeated renders.
+func TestWhitespaceControls(t *testing.T) {
+	t.Parallel()
+	both := Options{LStripBlocks: true, TrimBlocks: true}
+	for _, tc := range []struct {
+		name, source, want string
+		options            Options
+	}{
+		{"defaults", "  {# note #}\n  {% if true %}\nX{% endif %}\n", "  \n  \nX\n", Options{}},
+		{"left minus", "A \t\r\n {#- note #}  B", "A  B", Options{}},
+		{"right minus", "A  {# note -#} \t\r\n\n B", "A  B", Options{}},
+		{"both minus", "A \n {#- note -#} \n B", "AB", Options{}},
+		{"empty comment", "A  {#-#}  B", "A  B", Options{}},
+		{"adjacent comments", "A  {#- a -#}{# b #}  B", "A  B", Options{}},
+		{"separate comments", "A  {# a #}  {#- b -#}  B", "A  B", Options{}},
+		{"comment before variable", "A {# note -#}{{ ' B ' }} C", "A  B  C", Options{}},
+		{"comment lstrip", "A\n \t{# note #}\nB", "A\n\nB", Options{LStripBlocks: true}},
+		{"comment trim", "A\n  {# note #}\r\n\r\nB", "A\n  \r\nB", Options{TrimBlocks: true}},
+		{"space before newline", "A{# note #} \nB", "A \nB", both},
+		{"comment both", "A\n  {# note #}\nB", "A\nB", both},
+		{"inline comment", "{{ 'A' }} {# note #} B", "A  B", both},
+		{"comment left plus", "A\n  {#+ note #}\nB", "A\n  B", both},
+		{"comment right plus", "A\n  {# note +#}\nB", "A\n\nB", both},
+		{"comment both plus", "A\n  {#+ note +#}\nB", "A\n  \nB", both},
+		{"mixed comment", "A\n  {#- note +#}\nB", "A\nB", both},
+		{"block left plus", "A\n  {%+ if true %}\nB{% endif %}", "A\n  B", both},
+		{"block right plus", "A\n  {% if true +%}\r\nB{% endif %}", "A\n\r\nB", both},
+		{"block both plus", "A\n  {%+ if true +%}\nB{% endif %}", "A\n  \nB", both},
+		{"end tag plus", "{% if true %}X\n  {%+ endif +%}\nY", "X\n  \nY", both},
+		{"mixed block", "A\n  {%+ if true -%}\n B \n{%- endif +%}\nC", "A\n  B\nC", both},
+		{"plus with defaults", "  {%+ if true +%}\nX{% endif %}", "  \nX", Options{}},
+		{"plus is local", "  {%+ if true +%}\nX\n  {% endif %}\nY", "  \nX\nY", both},
+		{"comment before tag", "A\n  {# note #}  {% if true %}\nB{% endif %}", "A\n  B", both},
+		{"block minus across comment", "{% if true -%}  {# note #}\nB{% endif %}", "B", Options{}},
+		{"variable preserves whitespace", "A\n  {{ 'X' }}\nB", "A\n  X\nB", both},
+		{"addition", "{% if 1+2 == 3 +%}\n{{ 1+2 }}{% endif %}", "\n3", both},
+		{"literal markers", "{% verbatim %} {#- x -#} {%+ if true +%} {% endverbatim %}", " {#- x -#} {%+ if true +%} ", both},
+		{"verbatim outside", "  {% verbatim %}\n X\n  {% endverbatim %}\nY", "\n X\n  Y", both},
+		{"verbatim plus", "  {%+ verbatim %}\n X\n  {% endverbatim +%}\nY", "  \n X\n  \nY", both},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tpl, err := NewSet("whitespace", &DummyLoader{}).FromString(tc.source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.options != (Options{}) {
+				tpl.Options.Update(&tc.options)
+			}
+			for range 2 {
+				if got, err := tpl.Execute(nil); err != nil || got != tc.want {
+					t.Errorf("Execute() = %q, %v, want %q", got, err, tc.want)
+				}
+			}
+		})
+	}
+}
+
 func TestWhitespaceOptionsAndEstimatedSize(t *testing.T) {
 	t.Run("LStripBlocks only strips at start of line", func(t *testing.T) {
 		set := NewSet("lstrip", &DummyLoader{})

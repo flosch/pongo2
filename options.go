@@ -1,17 +1,15 @@
 package pongo2
 
-// Options allow you to change the behavior of template-engine. You can change
-// the options before calling the Execute method.
+// Options controls automatic whitespace trimming before the first template execution.
 type Options struct {
-	// If this is set to true the first newline after a block is removed (block,
-	// not variable tag!). Defaults to false.
+	// TrimBlocks removes one LF or CRLF immediately after a block or comment unless it ends in +%} or +#}.
 	TrimBlocks bool
 
-	// If this is set to true leading spaces and tabs are stripped from the
-	// start of a line to a block. Defaults to false
+	// LStripBlocks removes indentation before a block or comment unless it starts with {%+ or {#+.
 	LStripBlocks bool
 }
 
+// newOptions returns independent defaults that preserve whitespace.
 func newOptions() *Options {
 	return &Options{
 		TrimBlocks:   false,
@@ -19,7 +17,7 @@ func newOptions() *Options {
 	}
 }
 
-// Update updates this options from another options.
+// Update copies the settings from other if both option pointers are non-nil.
 func (opt *Options) Update(other *Options) *Options {
 	if opt == nil || other == nil {
 		return opt
