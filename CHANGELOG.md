@@ -14,6 +14,7 @@
 
 ### Bug Fixes
 
+- **`truncatechars_html` / `truncatewords_html` filters**: Recognize HTML5 abrupt-closing comments (`<!-->` and `<!--->`) instead of treating them as unclosed comments that swallow the rest of the input.
 - **`Error.RawLine`**: Read lines with `bufio.Reader` instead of `bufio.Scanner` so template lines longer than 64 KiB (such as minified HTML) are returned instead of failing with `token too long`.
 - **`pongo2` command (`-ban-filter`)**: Deduplicate the `e` / `escape` filter alias pair so passing `-ban-filter e,escape` (or both across repeated flags) succeeds instead of failing with `filter 'escape' is already banned`.
 - **`pongo2` command (XML)**: Validate the remainder of XML data files after the root element so multiple root elements, trailing text, and malformed trailing markup return an error instead of being silently dropped.
