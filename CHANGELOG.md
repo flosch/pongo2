@@ -9,6 +9,7 @@
 
 ### Security
 
+- **Custom `escape` / `e` filter enforcement**: Keep `ReplaceFilter("e", ...)` in sync with `ReplaceFilter("escape", ...)` and autoescaping, and route escaping inside `join`, `escapeseq`, `linebreaks`, `linebreaksbr`, `urlize`, `urlizetrunc`, and `unordered_list` (including under `MaxValueBytes` and fast paths) through the `TemplateSet`'s custom escape filter when installed.
 - **Runtime error redaction**: Omit raw runtime context values from validation error messages in `range()`, `yesno`, and `removetags` (consistent with `Context` key validation), preventing secret disclosure and newline log injection when execution errors are logged.
 - **`urlize` / `urlizetrunc` HTML-tag safety**: Skip existing HTML tags, comments, anchors, `<script>`, and `<style>` elements when linkifying safe HTML or `{% filter urlize %}` / `{% filter urlizetrunc %}` blocks, and require start-of-text or whitespace before `https?://` and email matches, preventing double-quoted HTML attribute breakout XSS.
 - **`unordered_list` container safety**: Stop propagating a safe marking on an outer slice or array to its elements in `unordered_list` (route `{% autoescape off %}` through `unescapedFilters` instead), so `AsSafeValue([]string{...})|unordered_list` still HTML-escapes individual untrusted items while preserving explicitly safe elements.

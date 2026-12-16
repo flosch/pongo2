@@ -451,6 +451,7 @@ var errValueLimitExceeded = errors.New("value limit exceeded")
 type valueLimitBuilder struct {
 	strings.Builder
 	limit int
+	esc   FilterFunction
 }
 
 func (b *valueLimitBuilder) checkAdd(n int) error {
@@ -498,6 +499,8 @@ func (b *valueLimitBuilder) WriteRune(r rune) (int, error) {
 
 type limitedFilterFunc func(in, param *Value, limit int, autoescape bool) (*Value, error)
 
+type customEscapeFilterFunc func(in, param *Value, limit int, autoescape bool, esc FilterFunction) (*Value, error)
+
 // limitedFilters are built-in filters with incremental MaxValueBytes
 // enforcement so they stop allocating as soon as output exceeds the limit.
 var limitedFilters = map[string]limitedFilterFunc{
@@ -515,6 +518,35 @@ var limitedFilters = map[string]limitedFilterFunc{
 	"slugify":        filterSlugifyLimited,
 }
 
+// customEscapingFilters are built-in filters that escape text themselves and
+// mark output safe; when a TemplateSet replaces "escape"/"e", they delegate
+// escaping to the custom escape filter instead of hardcoded HTML escaping.
+var customEscapingFilters = map[string]customEscapeFilterFunc{
+	"join":           filterJoinCustom,
+	"escapeseq":      filterEscapeseqCustom,
+	"unordered_list": filterUnorderedListCustom,
+	"urlize":         filterUrlizeCustom,
+	"urlizetrunc":    filterUrlizetruncCustom,
+	"linebreaks":     filterLinebreaksCustom,
+	"linebreaksbr":   filterLinebreaksbrCustom,
+}
+
+func (ctx *ExecutionContext) chargeDictsortSteps(name string, in *Value) error {
+	if (name != "dictsort" && name != "dictsortreversed") ||
+		ctx.template.set.isFilterReplaced(name) ||
+		ctx.render.limits.MaxSteps <= 0 || !in.IsSliceOrArray() {
+		return nil
+	}
+	if n := in.Len(); n > 1 {
+		logN := max(1, bits.Len(uint(n))-1)
+		if n > math.MaxInt/logN {
+			return ctx.stepLimitError()
+		}
+		return ctx.countSteps(n * logN)
+	}
+	return nil
+}
+
 // applyFilter applies the filter fn named name to in and param, keeping the
 // value it creates within the render's value size limit.
 func (ctx *ExecutionContext) applyFilter(name string, fn FilterFunction, in, param *Value, token *Token) (*Value, error) {
@@ -523,56 +555,60 @@ func (ctx *ExecutionContext) applyFilter(name string, fn FilterFunction, in, par
 		(ctx.template.set.isFilterBanned("safe") || ctx.template.set.isTagBanned("autoescape")) {
 		return nil, ctx.Error("disabling escaping in filter 'urlize' is not allowed (sandbox restriction active)", token)
 	}
-	if (name == "dictsort" || name == "dictsortreversed") && !ctx.template.set.isFilterReplaced(name) &&
-		ctx.render.limits.MaxSteps > 0 && in.IsSliceOrArray() {
-		if n := in.Len(); n > 1 {
-			logN := max(1, bits.Len(uint(n))-1)
-			if n > math.MaxInt/logN {
-				return nil, ctx.stepLimitError()
-			}
-			if err := ctx.countSteps(n * logN); err != nil {
-				return nil, err
-			}
-		}
+	if err := ctx.chargeDictsortSteps(name, in); err != nil {
+		return nil, err
 	}
 	limit := ctx.render.limits.MaxValueBytes
-	if limit <= 0 {
+	replaced := ctx.template.set.isFilterReplaced(name)
+	customEsc := ctx.template.set.getCustomEscape()
+	customFn, hasCustomEscFilter := customEscapingFilters[name]
+	useCustomEsc := customEsc != nil && !replaced && hasCustomEscFilter
+	if limit <= 0 && !useCustomEsc {
 		return fn(in, param)
 	}
-	replaced := ctx.template.set.isFilterReplaced(name)
-	if !replaced {
+	if limit > 0 && !replaced && !useCustomEsc {
 		if estimate, ok := filterOutputEstimates[name]; ok {
 			if err := ctx.checkValueBytes(estimate(in, param, limit, ctx.Autoescape), token); err != nil {
 				return nil, err
 			}
 		}
 	}
-	var (
-		out *Value
-		err error
-	)
-	if !replaced {
-		if limitedFn, ok := limitedFilters[name]; ok {
-			out, err = limitedFn(in, param, limit, ctx.Autoescape)
-			if errors.Is(err, errValueLimitExceeded) {
-				return nil, ctx.limitError("value larger than %d bytes", limit, token)
-			}
-		} else {
-			out, err = fn(in, param)
-		}
-	} else {
-		out, err = fn(in, param)
+	out, err := ctx.runFilterBody(name, fn, in, param, limit, replaced, useCustomEsc, customFn, customEsc)
+	if limit > 0 && !replaced && errors.Is(err, errValueLimitExceeded) {
+		return nil, ctx.limitError("value larger than %d bytes", limit, token)
 	}
 	if err != nil || out == nil {
 		return out, err
 	}
-	if out.IsString() {
-		return out, ctx.checkValueBytes(len(out.String()), token)
-	}
-	if out.IsSliceOrArray() {
-		return out, ctx.checkListBytes(out.getResolvedValue(), token)
+	if limit > 0 {
+		if out.IsString() {
+			return out, ctx.checkValueBytes(len(out.String()), token)
+		}
+		if out.IsSliceOrArray() {
+			return out, ctx.checkListBytes(out.getResolvedValue(), token)
+		}
 	}
 	return out, nil
+}
+
+func (ctx *ExecutionContext) runFilterBody(
+	name string,
+	fn FilterFunction,
+	in, param *Value,
+	limit int,
+	replaced, useCustomEsc bool,
+	customFn customEscapeFilterFunc,
+	customEsc FilterFunction,
+) (*Value, error) {
+	if useCustomEsc {
+		return customFn(in, param, limit, ctx.Autoescape, customEsc)
+	}
+	if !replaced && limit > 0 {
+		if limitedFn, ok := limitedFilters[name]; ok {
+			return limitedFn(in, param, limit, ctx.Autoescape)
+		}
+	}
+	return fn(in, param)
 }
 
 // limitedWriter counts the bytes written through it against the render's

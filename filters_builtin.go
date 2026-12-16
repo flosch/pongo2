@@ -1415,15 +1415,15 @@ func filterIriencode(in *Value, param *Value) (*Value, error) {
 	return AsValue(urlQuote(in.String(), filterIRIChars)), nil
 }
 
-func filterJoinString(s, sep string, escape bool, limit int) (string, error) {
-	b := valueLimitBuilder{limit: limit}
+func filterJoinString(s, sep string, escape bool, limit int, esc FilterFunction) (string, error) {
+	b := valueLimitBuilder{limit: limit, esc: esc}
 	if sep == "" {
 		// Joining the runes of a string without a separator yields the string.
 		if escape {
-			if limit == 0 {
+			if limit == 0 && esc == nil {
 				return htmlEscapeReplacer.Replace(s), nil
 			}
-			if err := writeEscapedHTML(&b, s); err != nil {
+			if err := writeHTMLSegment(&b, s, true); err != nil {
 				return "", err
 			}
 			return b.String(), nil
@@ -1436,7 +1436,7 @@ func filterJoinString(s, sep string, escape bool, limit int) (string, error) {
 	gaps := max(utf8.RuneCountInString(s)-1, 0)
 	if gaps <= (math.MaxInt-len(s))/len(sep) {
 		grow := len(s) + gaps*len(sep)
-		if limit > 0 && grow > limit {
+		if limit > 0 && esc == nil && grow > limit {
 			return "", errValueLimitExceeded
 		}
 		if grow <= 1<<20 {
@@ -1449,7 +1449,11 @@ func filterJoinString(s, sep string, escape bool, limit int) (string, error) {
 				return "", err
 			}
 		}
-		if escape && r < utf8.RuneSelf {
+		if escape && esc != nil {
+			if err := writeHTMLSegment(&b, string(r), true); err != nil {
+				return "", err
+			}
+		} else if escape && r < utf8.RuneSelf {
 			if err := writeEscapedHTML(&b, s[i:i+1]); err != nil {
 				return "", err
 			}
@@ -1466,7 +1470,7 @@ func filterJoinString(s, sep string, escape bool, limit int) (string, error) {
 // HTML-escaping the separator and every item not marked safe if autoescape is
 // set; it reports false if in cannot be joined. When limit > 0, it aborts with
 // errValueLimitExceeded as soon as output bytes exceed limit.
-func filterJoinCore(in Value, param Value, autoescape bool, limit int) (string, bool, error) {
+func filterJoinCore(in Value, param Value, autoescape bool, limit int, esc FilterFunction) (string, bool, error) {
 	if !in.CanSlice() {
 		return "", false, nil
 	}
@@ -1474,9 +1478,9 @@ func filterJoinCore(in Value, param Value, autoescape bool, limit int) (string, 
 	if in.Len() > 1 {
 		sep = param.String()
 		if autoescape && !param.isMarkedSafe() {
-			if limit > 0 {
-				sb := valueLimitBuilder{limit: limit}
-				if err := writeEscapedHTML(&sb, sep); err != nil {
+			if limit > 0 || esc != nil {
+				sb := valueLimitBuilder{limit: limit, esc: esc}
+				if err := writeHTMLSegment(&sb, sep, true); err != nil {
 					return "", false, err
 				}
 				sep = sb.String()
@@ -1489,14 +1493,14 @@ func filterJoinCore(in Value, param Value, autoescape bool, limit int) (string, 
 	}
 
 	if in.IsString() {
-		s, err := filterJoinString(in.String(), sep, autoescape && !in.isMarkedSafe(), limit)
+		s, err := filterJoinString(in.String(), sep, autoescape && !in.isMarkedSafe(), limit, esc)
 		if err != nil {
 			return "", false, err
 		}
 		return s, true, nil
 	}
 
-	b := valueLimitBuilder{limit: limit}
+	b := valueLimitBuilder{limit: limit, esc: esc}
 	rv := in.getResolvedValue()
 	for i := range rv.Len() {
 		if i > 0 {
@@ -1529,7 +1533,7 @@ func filterJoinCore(in Value, param Value, autoescape bool, limit int) (string, 
 //
 // Output: "a-b-c"
 func filterJoin(in *Value, param *Value) (*Value, error) {
-	s, ok, _ := filterJoinCore(*in, *param, true, 0)
+	s, ok, _ := filterJoinCore(*in, *param, true, 0, nil)
 	if !ok {
 		return in, nil
 	}
@@ -1538,15 +1542,15 @@ func filterJoin(in *Value, param *Value) (*Value, error) {
 
 // filterJoinUnescaped joins like filterJoin without escaping anything, for use while autoescape is off.
 func filterJoinUnescaped(in *Value, param *Value) (*Value, error) {
-	s, ok, _ := filterJoinCore(*in, *param, false, 0)
+	s, ok, _ := filterJoinCore(*in, *param, false, 0, nil)
 	if !ok {
 		return in, nil
 	}
 	return AsValue(s), nil
 }
 
-func filterJoinLimited(in, param *Value, limit int, autoescape bool) (*Value, error) {
-	s, ok, err := filterJoinCore(*in, *param, autoescape, limit)
+func filterJoinCustom(in, param *Value, limit int, autoescape bool, esc FilterFunction) (*Value, error) {
+	s, ok, err := filterJoinCore(*in, *param, autoescape, limit, esc)
 	if err != nil {
 		return nil, err
 	}
@@ -1559,9 +1563,13 @@ func filterJoinLimited(in, param *Value, limit int, autoescape bool) (*Value, er
 	return AsValue(s), nil
 }
 
+func filterJoinLimited(in, param *Value, limit int, autoescape bool) (*Value, error) {
+	return filterJoinCustom(in, param, limit, autoescape, nil)
+}
+
 // filterJoinVal is the value-based fast path of filterJoin.
 func filterJoinVal(in Value, param Value) (Value, error) {
-	s, ok, _ := filterJoinCore(in, param, true, 0)
+	s, ok, _ := filterJoinCore(in, param, true, 0, nil)
 	if !ok {
 		return in, nil
 	}
@@ -1857,16 +1865,27 @@ func filterInteger(in *Value, param *Value) (*Value, error) {
 // Output: "<p>Para 1</p>\n\n<p>Para 2</p>"
 func writeHTMLSegment(w *valueLimitBuilder, s string, escape bool) error {
 	if escape {
+		if w.esc != nil {
+			escaped, err := w.esc(AsValue(s), valueNil)
+			if err != nil {
+				return err
+			}
+			if escaped == nil {
+				return nil
+			}
+			_, err = w.WriteString(escaped.String())
+			return err
+		}
 		return writeEscapedHTML(w, s)
 	}
 	_, err := w.WriteString(s)
 	return err
 }
 
-func filterLinebreaksCore(in *Value, limit int) (*Value, error) {
+func filterLinebreaksCore(in *Value, limit int, esc FilterFunction) (*Value, error) {
 	s := in.String()
 	escape := !in.isMarkedSafe()
-	b := valueLimitBuilder{limit: limit}
+	b := valueLimitBuilder{limit: limit, esc: esc}
 	if _, err := b.WriteString("<p>"); err != nil {
 		return nil, err
 	}
@@ -1913,11 +1932,15 @@ func filterLinebreaksCore(in *Value, limit int) (*Value, error) {
 }
 
 func filterLinebreaks(in *Value, param *Value) (*Value, error) {
-	return filterLinebreaksCore(in, 0)
+	return filterLinebreaksCore(in, 0, nil)
+}
+
+func filterLinebreaksCustom(in, _ *Value, limit int, _ bool, esc FilterFunction) (*Value, error) {
+	return filterLinebreaksCore(in, limit, esc)
 }
 
 func filterLinebreaksLimited(in, _ *Value, limit int, _ bool) (*Value, error) {
-	return filterLinebreaksCore(in, limit)
+	return filterLinebreaksCore(in, limit, nil)
 }
 
 // filterSplit splits a string by the given separator and returns a list.
@@ -1948,10 +1971,10 @@ func filterSplit(in *Value, param *Value) (*Value, error) {
 //	{{ "First line\nSecond line\nThird line"|linebreaksbr }}
 //
 // Output: "First line<br />Second line<br />Third line"
-func filterLinebreaksbrCore(in *Value, limit int) (*Value, error) {
+func filterLinebreaksbrCore(in *Value, limit int, esc FilterFunction) (*Value, error) {
 	s := in.String()
 	escape := !in.isMarkedSafe()
-	b := valueLimitBuilder{limit: limit}
+	b := valueLimitBuilder{limit: limit, esc: esc}
 	segStart := 0
 	for i := 0; i < len(s); {
 		if s[i] != '\n' && s[i] != '\r' {
@@ -1982,11 +2005,15 @@ func filterLinebreaksbrCore(in *Value, limit int) (*Value, error) {
 }
 
 func filterLinebreaksbr(in *Value, param *Value) (*Value, error) {
-	return filterLinebreaksbrCore(in, 0)
+	return filterLinebreaksbrCore(in, 0, nil)
+}
+
+func filterLinebreaksbrCustom(in, _ *Value, limit int, _ bool, esc FilterFunction) (*Value, error) {
+	return filterLinebreaksbrCore(in, limit, esc)
 }
 
 func filterLinebreaksbrLimited(in, _ *Value, limit int, _ bool) (*Value, error) {
-	return filterLinebreaksbrCore(in, limit)
+	return filterLinebreaksbrCore(in, limit, nil)
 }
 
 // filterLinenumbers prepends line numbers to each line in the text.
@@ -2182,11 +2209,11 @@ var (
 
 // filterUrlizeHelper turns URLs and email addresses in input into links. Link
 // titles are HTML-escaped if escapeTitle is set, all other text if escapeText is set.
-func filterUrlizeHelper(input string, escapeTitle, escapeText bool, trunc, limit int) (string, error) {
-	if limit > 0 && len(input) > limit {
+func filterUrlizeHelper(input string, escapeTitle, escapeText bool, trunc, limit int, esc FilterFunction) (string, error) {
+	if limit > 0 && esc == nil && len(input) > limit {
 		return "", errValueLimitExceeded
 	}
-	b := valueLimitBuilder{limit: limit}
+	b := valueLimitBuilder{limit: limit, esc: esc}
 	if escapeText {
 		if err := urlizeTextWrite(&b, input, escapeTitle, true, trunc, limit); err != nil {
 			return "", err
@@ -2469,9 +2496,9 @@ func urlizeTruncate(title string, trunc int) string {
 //	{{ "Contact: user@example.com"|urlize }}
 //
 // Output: 'Contact: <a href="mailto:user@example.com">user@example.com</a>'
-func filterUrlizeCore(in *Value, param *Value, autoescape bool, limit int) (*Value, error) {
+func filterUrlizeCore(in *Value, param *Value, autoescape bool, limit int, esc FilterFunction) (*Value, error) {
 	if !autoescape && (param == nil || !param.IsBool() || !param.Bool()) {
-		s, err := filterUrlizeHelper(in.String(), false, false, -1, limit)
+		s, err := filterUrlizeHelper(in.String(), false, false, -1, limit, esc)
 		if err != nil {
 			if errors.Is(err, errValueLimitExceeded) {
 				return nil, err
@@ -2492,7 +2519,7 @@ func filterUrlizeCore(in *Value, param *Value, autoescape bool, limit int) (*Val
 		escape = param.Bool()
 	}
 
-	s, err := filterUrlizeHelper(in.String(), escape, escape && !in.isMarkedSafe(), -1, limit)
+	s, err := filterUrlizeHelper(in.String(), escape, escape && !in.isMarkedSafe(), -1, limit, esc)
 	if err != nil {
 		if errors.Is(err, errValueLimitExceeded) {
 			return nil, err
@@ -2507,15 +2534,19 @@ func filterUrlizeCore(in *Value, param *Value, autoescape bool, limit int) (*Val
 }
 
 func filterUrlize(in *Value, param *Value) (*Value, error) {
-	return filterUrlizeCore(in, param, true, 0)
+	return filterUrlizeCore(in, param, true, 0, nil)
 }
 
 func filterUrlizeUnescaped(in *Value, param *Value) (*Value, error) {
-	return filterUrlizeCore(in, param, false, 0)
+	return filterUrlizeCore(in, param, false, 0, nil)
+}
+
+func filterUrlizeCustom(in, param *Value, limit int, autoescape bool, esc FilterFunction) (*Value, error) {
+	return filterUrlizeCore(in, param, autoescape, limit, esc)
 }
 
 func filterUrlizeLimited(in, param *Value, limit int, autoescape bool) (*Value, error) {
-	return filterUrlizeCore(in, param, autoescape, limit)
+	return filterUrlizeCore(in, param, autoescape, limit, nil)
 }
 
 // filterUrlizetrunc works like urlize but truncates URLs longer than the given
@@ -2527,10 +2558,10 @@ func filterUrlizeLimited(in, param *Value, limit int, autoescape bool) (*Value, 
 //	{{ "Check out www.reallylongdomainname.com/path"|urlizetrunc:20 }}
 //
 // Output: 'Check out <a href="https://www.reallylongdomainname.com/path" rel="nofollow">www.reallylongdomai…</a>'
-func filterUrlizetruncCore(in *Value, param *Value, autoescape bool, limit int) (*Value, error) {
+func filterUrlizetruncCore(in *Value, param *Value, autoescape bool, limit int, esc FilterFunction) (*Value, error) {
 	escapeTitle := autoescape
 	escapeText := autoescape && !in.isMarkedSafe()
-	s, err := filterUrlizeHelper(in.String(), escapeTitle, escapeText, param.Integer(), limit)
+	s, err := filterUrlizeHelper(in.String(), escapeTitle, escapeText, param.Integer(), limit, esc)
 	if err != nil {
 		if errors.Is(err, errValueLimitExceeded) {
 			return nil, err
@@ -2547,15 +2578,19 @@ func filterUrlizetruncCore(in *Value, param *Value, autoescape bool, limit int) 
 }
 
 func filterUrlizetrunc(in *Value, param *Value) (*Value, error) {
-	return filterUrlizetruncCore(in, param, true, 0)
+	return filterUrlizetruncCore(in, param, true, 0, nil)
 }
 
 func filterUrlizetruncUnescaped(in *Value, param *Value) (*Value, error) {
-	return filterUrlizetruncCore(in, param, false, 0)
+	return filterUrlizetruncCore(in, param, false, 0, nil)
+}
+
+func filterUrlizetruncCustom(in, param *Value, limit int, autoescape bool, esc FilterFunction) (*Value, error) {
+	return filterUrlizetruncCore(in, param, autoescape, limit, esc)
 }
 
 func filterUrlizetruncLimited(in, param *Value, limit int, autoescape bool) (*Value, error) {
-	return filterUrlizetruncCore(in, param, autoescape, limit)
+	return filterUrlizetruncCore(in, param, autoescape, limit, nil)
 }
 
 // filterStringformat formats the value according to the argument, which is a
@@ -3743,14 +3778,14 @@ func dictsortHelper(in *Value, param *Value, reverse bool) (*Value, error) {
 // with tab indentation matching Django's format. Each nesting level adds one tab.
 //
 // Django reference: django/template/defaultfilters.py list_formatter()
-func filterUnorderedListCore(in *Value, escapeItems bool, limit int) (*Value, error) {
+func filterUnorderedListCore(in *Value, escapeItems bool, limit int, esc FilterFunction) (*Value, error) {
 	if !in.IsSliceOrArray() {
 		if escapeItems {
 			return AsSafeValue(""), nil
 		}
 		return AsValue(""), nil
 	}
-	b := valueLimitBuilder{limit: limit}
+	b := valueLimitBuilder{limit: limit, esc: esc}
 	if err := unorderedListWrite(&b, in, 1, escapeItems); err != nil {
 		return nil, err
 	}
@@ -3761,15 +3796,19 @@ func filterUnorderedListCore(in *Value, escapeItems bool, limit int) (*Value, er
 }
 
 func filterUnorderedList(in *Value, param *Value) (*Value, error) {
-	return filterUnorderedListCore(in, true, 0)
+	return filterUnorderedListCore(in, true, 0, nil)
 }
 
 func filterUnorderedListUnescaped(in *Value, param *Value) (*Value, error) {
-	return filterUnorderedListCore(in, false, 0)
+	return filterUnorderedListCore(in, false, 0, nil)
+}
+
+func filterUnorderedListCustom(in, _ *Value, limit int, autoescape bool, esc FilterFunction) (*Value, error) {
+	return filterUnorderedListCore(in, autoescape, limit, esc)
 }
 
 func filterUnorderedListLimited(in, _ *Value, limit int, autoescape bool) (*Value, error) {
-	return filterUnorderedListCore(in, autoescape, limit)
+	return filterUnorderedListCore(in, autoescape, limit, nil)
 }
 
 const maxUnorderedListDepth = 100
@@ -4040,7 +4079,7 @@ func filterSafeseq(in *Value, param *Value) (*Value, error) {
 // Usage:
 //
 //	{% for item in items|escapeseq %}{{ item }}{% endfor %}
-func filterEscapeseqCore(in *Value, limit int) (*Value, error) {
+func filterEscapeseqCore(in *Value, limit int, esc FilterFunction) (*Value, error) {
 	if !in.CanSlice() {
 		return in, nil
 	}
@@ -4054,6 +4093,27 @@ func filterEscapeseqCore(in *Value, limit int) (*Value, error) {
 			item = value
 		} else {
 			item = key
+		}
+		if esc != nil {
+			escaped, err := esc(item, valueNil)
+			if err != nil {
+				limitErr = err
+				return false
+			}
+			var s string
+			if escaped != nil {
+				s = escaped.String()
+			}
+			if limit > 0 {
+				total++
+				if total > limit || len(s) > limit-total {
+					limitErr = errValueLimitExceeded
+					return false
+				}
+				total += len(s)
+			}
+			result = append(result, AsSafeValue(s))
+			return true
 		}
 		if limit > 0 {
 			total++
@@ -4083,11 +4143,15 @@ func filterEscapeseqCore(in *Value, limit int) (*Value, error) {
 }
 
 func filterEscapeseq(in *Value, param *Value) (*Value, error) {
-	return filterEscapeseqCore(in, 0)
+	return filterEscapeseqCore(in, 0, nil)
+}
+
+func filterEscapeseqCustom(in, _ *Value, limit int, _ bool, esc FilterFunction) (*Value, error) {
+	return filterEscapeseqCore(in, limit, esc)
 }
 
 func filterEscapeseqLimited(in, _ *Value, limit int, _ bool) (*Value, error) {
-	return filterEscapeseqCore(in, limit)
+	return filterEscapeseqCore(in, limit, nil)
 }
 
 var (

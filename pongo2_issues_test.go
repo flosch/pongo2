@@ -3747,7 +3747,13 @@ func TestBuiltinFilterFastPathsAndReplacements(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Execute: %v", err)
 				}
-				want := fmt.Sprintf("%s:raw|%s:raw!|MATCH", tag, tag)
+				wantMid := tag + ":raw!"
+				if name == "e" {
+					// Replacing "e" also updates the set's autoescape filter, so the
+					// unsafe output of |add:"!" is escaped by the custom escaper.
+					wantMid = tag + ":" + wantMid
+				}
+				want := fmt.Sprintf("%s:raw|%s|MATCH", tag, wantMid)
 				if got != want {
 					t.Errorf("got %q, want %q", got, want)
 				}
