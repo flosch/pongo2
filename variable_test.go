@@ -2,6 +2,7 @@ package pongo2
 
 import (
 	"fmt"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -995,5 +996,34 @@ func TestNestedValueUnwrapAndSafePropagation(t *testing.T) {
 				t.Errorf("got %q, want %q", out, tc.expected)
 			}
 		})
+	}
+}
+
+// TestSubscriptAndContainsIntegerMapKeys ensures map subscripts and "in" safely
+// convert integer keys across integer widths/signedness without wraparound.
+func TestSubscriptAndContainsIntegerMapKeys(t *testing.T) {
+	t.Parallel()
+	type customID int32
+
+	ctx := Context{
+		"mi64": map[int64]string{1: "one", -5: "neg"},
+		"mu64": map[uint64]string{1: "one", math.MaxUint64: "max"},
+		"mu8":  map[uint8]string{1: "one"},
+		"mid":  map[customID]string{7: "seven"},
+	}
+
+	tpl, err := NewSet("int-map-keys", &DummyLoader{}).FromString(
+		`{{ mi64[1] }}|{{ mi64[-5] }}|{{ mu64[1] }}|{{ mu64[-1] }}|{{ mu8[1] }}|{{ mu8[257] }}|{{ mu8[-1] }}|{{ mid[7] }}|{{ 1 in mi64 }}|{{ 1 in mu64 }}|{{ 257 in mu8 }}|{{ -1 in mu64 }}`,
+	)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	got, err := tpl.Execute(ctx)
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	want := "one|neg|one||one|||seven|True|True|False|False"
+	if got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }

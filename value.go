@@ -618,15 +618,10 @@ func (v *Value) Contains(other *Value) bool {
 		if !otherResolved.IsValid() || !otherResolved.Comparable() {
 			return false
 		}
-		// Match assignable keys (including interface map keys) and defined string keys.
-		keyType := baseValue.Type().Key()
-		var mapKey reflect.Value
-		switch {
-		case otherResolved.Type().AssignableTo(keyType):
-			mapKey = otherResolved
-		case keyType.Kind() == reflect.String && otherResolved.Kind() == reflect.String:
-			mapKey = otherResolved.Convert(keyType)
-		default:
+		// Match assignable keys (including interface map keys), defined string
+		// keys, and range-checked integer keys across widths/signedness.
+		mapKey, ok := convertMapKey(otherResolved, baseValue.Type().Key())
+		if !ok {
 			return false
 		}
 
@@ -721,6 +716,12 @@ func (v *Value) GetItem(key *Value) *Value {
 				return valueNil
 			}
 			mapKey = reflect.ValueOf(n).Convert(mapKeyType)
+		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+			u, ok := exactUint64(key)
+			if !ok || reflect.Zero(mapKeyType).OverflowUint(u) {
+				return valueNil
+			}
+			mapKey = reflect.ValueOf(u).Convert(mapKeyType)
 		default:
 			// Try direct conversion if the key type matches and is hashable.
 			keyResolved := key.getResolvedValue()
@@ -964,10 +965,20 @@ func (v *Value) Interface() any {
 	return nil
 }
 
+// isSignedKind reports whether k is a signed integer reflect.Kind.
+func isSignedKind(k reflect.Kind) bool {
+	switch k {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return true
+	default:
+		return false
+	}
+}
+
 // isUnsignedKind reports whether k is an unsigned integer reflect.Kind.
 func isUnsignedKind(k reflect.Kind) bool {
 	switch k {
-	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
 		return true
 	default:
 		return false
@@ -980,7 +991,7 @@ func exactInt64(v *Value) (int64, bool) {
 	switch rv.Kind() {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		return rv.Int(), true
-	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
 		u := rv.Uint()
 		if u > math.MaxInt64 {
 			return 0, false
@@ -992,6 +1003,72 @@ func exactInt64(v *Value) (int64, bool) {
 	default:
 		return 0, false
 	}
+}
+
+// exactUint64 extracts an exact uint64 from a non-negative integer or base-10
+// unsigned integer string.
+func exactUint64(v *Value) (uint64, bool) {
+	rv := v.getResolvedValue()
+	switch rv.Kind() {
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		return rv.Uint(), true
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		n := rv.Int()
+		if n < 0 {
+			return 0, false
+		}
+		return uint64(n), true
+	case reflect.String:
+		u, err := strconv.ParseUint(rv.String(), 10, 64)
+		return u, err == nil
+	default:
+		return 0, false
+	}
+}
+
+// convertMapKey converts a comparable keyVal to a map's keyType if it is
+// assignable, a defined string, or an integer that fits in keyType without
+// overflow or sign loss.
+func convertMapKey(keyVal reflect.Value, keyType reflect.Type) (reflect.Value, bool) {
+	if !keyVal.IsValid() || !keyVal.Comparable() {
+		return reflect.Value{}, false
+	}
+	if keyVal.Type().AssignableTo(keyType) {
+		return keyVal, true
+	}
+	switch keyType.Kind() {
+	case reflect.String:
+		if keyVal.Kind() == reflect.String {
+			return keyVal.Convert(keyType), true
+		}
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		if isSignedKind(keyVal.Kind()) {
+			n := keyVal.Int()
+			if !reflect.Zero(keyType).OverflowInt(n) {
+				return reflect.ValueOf(n).Convert(keyType), true
+			}
+		} else if isUnsignedKind(keyVal.Kind()) {
+			u := keyVal.Uint()
+			if u <= math.MaxInt64 && !reflect.Zero(keyType).OverflowInt(int64(u)) {
+				return reflect.ValueOf(int64(u)).Convert(keyType), true
+			}
+		}
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		if isUnsignedKind(keyVal.Kind()) {
+			u := keyVal.Uint()
+			if !reflect.Zero(keyType).OverflowUint(u) {
+				return reflect.ValueOf(u).Convert(keyType), true
+			}
+		} else if isSignedKind(keyVal.Kind()) {
+			n := keyVal.Int()
+			if n >= 0 && !reflect.Zero(keyType).OverflowUint(uint64(n)) {
+				return reflect.ValueOf(uint64(n)).Convert(keyType), true
+			}
+		}
+	default:
+		// Non-string, non-integer keys require direct assignability (handled above).
+	}
+	return reflect.Value{}, false
 }
 
 // compareIntegers compares two integer reflect.Values accurately across signed

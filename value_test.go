@@ -1110,3 +1110,34 @@ func TestContainsInterfaceAndNamedStringMapKeys(t *testing.T) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
+
+// TestGetItemUnsignedMapKeyBounds ensures GetItem rejects out-of-range and
+// negative keys for unsigned integer map keys instead of wrapping around, while
+// accepting valid integer and decimal string keys.
+func TestGetItemUnsignedMapKeyBounds(t *testing.T) {
+	t.Parallel()
+	u8 := AsValue(map[uint8]string{1: "one"})
+	if got := u8.GetItem(AsValue(257)); !got.IsNil() {
+		t.Errorf("map[uint8] GetItem(257) = %q, want nil", got.String())
+	}
+	if got := u8.GetItem(AsValue(-1)); !got.IsNil() {
+		t.Errorf("map[uint8] GetItem(-1) = %q, want nil", got.String())
+	}
+	if got := u8.GetItem(AsValue(1)); got.String() != "one" {
+		t.Errorf("map[uint8] GetItem(1) = %q, want %q", got.String(), "one")
+	}
+	if got := u8.GetItem(AsValue("1")); got.String() != "one" {
+		t.Errorf("map[uint8] GetItem(\"1\") = %q, want %q", got.String(), "one")
+	}
+
+	u64 := AsValue(map[uint64]string{math.MaxUint64: "max"})
+	if got := u64.GetItem(AsValue(-1)); !got.IsNil() {
+		t.Errorf("map[uint64] GetItem(-1) = %q, want nil", got.String())
+	}
+	if got := u64.GetItem(AsValue(uint64(math.MaxUint64))); got.String() != "max" {
+		t.Errorf("map[uint64] GetItem(MaxUint64) = %q, want %q", got.String(), "max")
+	}
+	if got := u64.GetItem(AsValue("18446744073709551615")); got.String() != "max" {
+		t.Errorf("map[uint64] GetItem(\"18446744073709551615\") = %q, want %q", got.String(), "max")
+	}
+}
