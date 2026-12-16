@@ -14,6 +14,7 @@
 
 ### Bug Fixes
 
+- **`pongo2` command (`-ban-filter`)**: Deduplicate the `e` / `escape` filter alias pair so passing `-ban-filter e,escape` (or both across repeated flags) succeeds instead of failing with `filter 'escape' is already banned`.
 - **`pongo2` command (XML)**: Validate the remainder of XML data files after the root element so multiple root elements, trailing text, and malformed trailing markup return an error instead of being silently dropped.
 - **`pongo2` command (JSON)**: Reject trailing closing delimiters (such as `{"a": 1}}}` or `{"a": 1}]`) after the top-level JSON object instead of silently ignoring them.
 - **`urlize` / `urlizetrunc` filters**: Keep link titles unescaped under `{% autoescape off %}` (matching Django and non-URL text) unless `urlize:true` is passed explicitly, without marking untrusted output safe.
