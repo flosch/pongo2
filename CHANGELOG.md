@@ -14,6 +14,7 @@
 
 ### Bug Fixes
 
+- **`{% macro %}` / `{% import %}`**: Keep top-level macros and imports of an imported macro library in scope when an exported macro renders sub-templates via `{% include %}` or `{% ssi ... parsed %}`.
 - **`{% ssi %}`**: Skip parent macros that share a name with an exported macro in a `parsed` `{% ssi %}` template, matching `{% include %}` and avoiding spurious macro clash errors.
 - **`Template.ExecuteBlocks`**: Check child templates' exported macros for context-key clashes even when rendering a block inherited from a parent template.
 - **`{% include %}`**: Allow `with` variable assignments named `only` (e.g. `{% include "part.html" with only=true %}`) instead of misinterpreting `only=` as the `only` isolation modifier.
