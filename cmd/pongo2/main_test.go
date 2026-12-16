@@ -176,6 +176,18 @@ func TestRender(t *testing.T) {
 			want:  "dash",
 		},
 		{
+			name:  "flag value -- does not disable trailing flags",
+			files: map[string]string{"t": "{{ q }}"},
+			args:  []string{"-D", "k=--", "t", "-autoescape", "-D", "q=<b>"},
+			want:  "&lt;b&gt;",
+		},
+		{
+			name:  "separate flag value -- does not disable trailing flags",
+			files: map[string]string{"t": "{{ q }}"},
+			args:  []string{"-format", "auto", "-o", "--", "t", "-autoescape", "-D", "q=<b>"},
+			want:  "",
+		},
+		{
 			name:  "no autoescape by default",
 			files: map[string]string{"t": "{{ q }}"},
 			args:  []string{"t", "-D", "q=<b>"},
@@ -662,6 +674,13 @@ func TestExitStatus(t *testing.T) {
 			name:     "-sandbox bans include",
 			files:    map[string]string{"t": `{% include "p" %}`, "p": ""},
 			args:     []string{"-sandbox", "t"},
+			wantCode: 1,
+			wantErr:  "Usage of tag 'include' is not allowed",
+		},
+		{
+			name:     "-o -- before trailing -sandbox still enforces sandbox",
+			files:    map[string]string{"t": `{% include "p" %}`, "p": ""},
+			args:     []string{"-o", "--", "t", "-sandbox"},
 			wantCode: 1,
 			wantErr:  "Usage of tag 'include' is not allowed",
 		},

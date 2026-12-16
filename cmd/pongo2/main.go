@@ -167,12 +167,46 @@ func parseArgs(fs *flag.FlagSet, args []string) ([]string, error) {
 		if len(rest) == 0 {
 			return positional, nil
 		}
-		if n := len(args) - len(rest); n > 0 && args[n-1] == "--" {
+		if n := len(args) - len(rest); n > 0 && stoppedAtTerminator(fs, args[:n]) {
 			return append(positional, rest...), nil
 		}
 		positional = append(positional, rest[0])
 		args = rest[1:]
 	}
+}
+
+// stoppedAtTerminator reports whether fs.Parse stopped at a standalone "--"
+// flag terminator rather than consuming "--" as the value of a preceding flag.
+func stoppedAtTerminator(fs *flag.FlagSet, consumed []string) bool {
+	type boolFlag interface {
+		IsBoolFlag() bool
+	}
+	for i := 0; i < len(consumed); i++ {
+		arg := consumed[i]
+		if arg == "--" {
+			return i == len(consumed)-1
+		}
+		if len(arg) < 2 || arg[0] != '-' {
+			return false
+		}
+		name := arg[1:]
+		if name[0] == '-' {
+			name = name[1:]
+		}
+		if strings.Contains(name, "=") {
+			continue
+		}
+		f := fs.Lookup(name)
+		if f == nil {
+			return false
+		}
+		if bf, ok := f.Value.(boolFlag); ok && bf.IsBoolFlag() {
+			continue
+		}
+		// Non-boolean flag without '=' consumes the next argument as its value.
+		i++
+	}
+	return false
 }
 
 // applySandbox turns on the -sandbox restrictions in cfg: its bans add to the
