@@ -38,7 +38,7 @@ func builtinRange(ctx *ExecutionContext, args ...*Value) ([]int, error) {
 	nums := make([]int, len(args))
 	for i, arg := range args {
 		if !arg.IsInteger() {
-			return nil, fmt.Errorf("range argument %d must be an integer, not '%s'", i+1, arg.String())
+			return nil, fmt.Errorf("range argument %d must be an integer", i+1)
 		}
 		nums[i] = arg.Integer()
 	}
