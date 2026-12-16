@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -70,6 +71,18 @@ func TestRender(t *testing.T) {
 			},
 			args: []string{"t", "d.toml"},
 			want: "t 5433 ab",
+		},
+		{
+			name: "toml ignores brackets inside strings and comments",
+			files: map[string]string{
+				"t": `{{ s|length }} {{ lit|length }} {{ ok }}`,
+				"d.toml": "# [" + strings.Repeat("a", 5000) + "]\n" +
+					"s = \"\"\"\n[" + strings.Repeat("b", 5000) + "]\n" + strings.Repeat("[[", 200) + "\n\"\"\"\n" +
+					"lit = '''[" + strings.Repeat("c", 5000) + "]'''\n" +
+					"ok = 1\n",
+			},
+			args: []string{"t", "d.toml"},
+			want: "5404 5002 1",
 		},
 		{
 			name: "xml maps like xmltodict",
@@ -389,6 +402,27 @@ func TestExitStatus(t *testing.T) {
 			args:     []string{"t", "d.toml"},
 			wantCode: 1,
 			wantErr:  "d.toml: toml: line 1: too many nested tables",
+		},
+		{
+			name:     "toml long table with many keys rejected",
+			files:    map[string]string{"t": "", "d.toml": buildLongTOMLTableKeys(4096, 512)},
+			args:     []string{"t", "d.toml"},
+			wantCode: 1,
+			wantErr:  "d.toml: toml:",
+		},
+		{
+			name:     "toml long table with many empty arrays rejected",
+			files:    map[string]string{"t": "", "d.toml": "[" + strings.Repeat("a", 4096) + "]\nx = [" + strings.Repeat("[],", 1365) + "]"},
+			args:     []string{"t", "d.toml"},
+			wantCode: 1,
+			wantErr:  "d.toml: toml:",
+		},
+		{
+			name:     "toml long table with many inline tables rejected",
+			files:    map[string]string{"t": "", "d.toml": "[" + strings.Repeat("a", 4096) + "]\nx = [" + strings.Repeat("{},", 1365) + "]"},
+			args:     []string{"t", "d.toml"},
+			wantCode: 1,
+			wantErr:  "d.toml: toml:",
 		},
 		{
 			name:     "broken xml",
@@ -722,4 +756,17 @@ func TestExitStatus(t *testing.T) {
 			}
 		})
 	}
+}
+
+func buildLongTOMLTableKeys(nameLen, keys int) string {
+	var b strings.Builder
+	b.WriteByte('[')
+	b.WriteString(strings.Repeat("a", nameLen))
+	b.WriteString("]\n")
+	for i := range keys {
+		b.WriteByte('k')
+		b.WriteString(strconv.Itoa(i))
+		b.WriteString(" = 1\n")
+	}
+	return b.String()
 }
