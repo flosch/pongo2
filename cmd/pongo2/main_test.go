@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // runIn writes files into a new working directory, runs the command there and
@@ -815,4 +816,65 @@ func buildYAMLBinaryAliasBomb(b64Len, refs int) string {
 	}
 	b.WriteString("]\n")
 	return b.String()
+}
+
+func TestDecodeYAMLLinearKeysAndDuplicates(t *testing.T) {
+	t.Run("large mapping decodes in linear time", func(t *testing.T) {
+		build := func(n int) []byte {
+			var b strings.Builder
+			for i := range n {
+				b.WriteByte('k')
+				b.WriteString(strconv.Itoa(i))
+				b.WriteString(": 1\n")
+			}
+			return []byte(b.String())
+		}
+		measure := func(n int) time.Duration {
+			src := build(n)
+			start := time.Now()
+			m, err := decodeYAML(src)
+			elapsed := time.Since(start)
+			if err != nil {
+				t.Fatalf("decodeYAML(%d): %v", n, err)
+			}
+			if len(m) != n {
+				t.Fatalf("len(m) = %d, want %d", len(m), n)
+			}
+			return elapsed
+		}
+		// Warm up once, then compare 4x key growth: O(K) scales ~4x while O(K^2) scales ~16x.
+		_ = measure(500)
+		dSmall := measure(2000)
+		dLarge := measure(8000)
+		base := max(dSmall, 2*time.Millisecond)
+		if dLarge > base*10 {
+			t.Errorf("decodeYAML scaling looks superlinear: 2000 keys=%v, 8000 keys=%v", dSmall, dLarge)
+		}
+	})
+
+	t.Run("duplicate keys are rejected", func(t *testing.T) {
+		for _, src := range []string{
+			"a: 1\na: 2\n",
+			"nested:\n  x: 1\n  x: 2\n",
+		} {
+			if _, err := decodeYAML([]byte(src)); err == nil || !strings.Contains(err.Error(), "already defined") {
+				t.Errorf("decodeYAML(%q) err = %v, want duplicate key error", src, err)
+			}
+		}
+	})
+
+	t.Run("merge keys preserve precedence", func(t *testing.T) {
+		src := "a: &a\n  x: 1\n  y: 2\nb: &b\n  y: 20\n  z: 30\nout:\n  <<: [*a, *b]\n  x: 100\n"
+		m, err := decodeYAML([]byte(src))
+		if err != nil {
+			t.Fatalf("decodeYAML: %v", err)
+		}
+		out, ok := m["out"].(map[string]any)
+		if !ok {
+			t.Fatalf("out = %T, want map[string]any", m["out"])
+		}
+		if out["x"] != 100 || out["y"] != 2 || out["z"] != 30 {
+			t.Errorf("out = %v, want x=100 y=2 z=30", out)
+		}
+	})
 }

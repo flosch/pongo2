@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -242,7 +243,9 @@ func normalizeJSON(v any) any {
 	return v
 }
 
-// decodeYAML parses the first document of a YAML stream.
+// decodeYAML parses the first document of a YAML stream via yaml.Node,
+// enforcing alias-expansion budgets and O(K) hash-map duplicate-key checks
+// instead of yaml/v3's O(K^2) mapping unique-key loop.
 func decodeYAML(src []byte) (map[string]any, error) {
 	var doc yaml.Node
 	if err := yaml.Unmarshal(src, &doc); err != nil {
@@ -251,12 +254,9 @@ func decodeYAML(src []byte) (map[string]any, error) {
 	if doc.Kind == 0 || len(doc.Content) == 0 {
 		return map[string]any{}, nil
 	}
-	if err := checkYAMLExpansion(doc.Content[0], newYAMLBudget(len(src)), 0); err != nil {
+	v, err := convertYAMLNode(doc.Content[0], newYAMLBudget(len(src)), 0)
+	if err != nil {
 		return nil, err
-	}
-	var v any
-	if err := doc.Decode(&v); err != nil {
-		return nil, err //nolint:wrapcheck // The message already starts with "yaml: ".
 	}
 	return toMap(v)
 }
@@ -267,6 +267,7 @@ type yamlBudget struct {
 	bytes    int
 	maxBytes int
 	active   map[*yaml.Node]bool
+	scalars  map[*yaml.Node]any
 }
 
 func newYAMLBudget(srcLen int) *yamlBudget {
@@ -282,6 +283,7 @@ func newYAMLBudget(srcLen int) *yamlBudget {
 		maxNodes: maxNodes,
 		maxBytes: maxBytes,
 		active:   make(map[*yaml.Node]bool),
+		scalars:  make(map[*yaml.Node]any),
 	}
 }
 
@@ -304,40 +306,219 @@ func (b *yamlBudget) chargeBytes(n int) error {
 	return nil
 }
 
-func checkYAMLExpansion(node *yaml.Node, b *yamlBudget, depth int) error {
+func convertYAMLNode(node *yaml.Node, b *yamlBudget, depth int) (any, error) {
 	if node == nil {
-		return nil
+		return nil, nil
 	}
 	if depth > maxYAMLDepth {
-		return fmt.Errorf("yaml: nested deeper than %d levels", maxYAMLDepth)
+		return nil, fmt.Errorf("yaml: nested deeper than %d levels", maxYAMLDepth)
 	}
 	if err := b.chargeNode(); err != nil {
-		return err
+		return nil, err
 	}
 	switch node.Kind {
+	case yaml.DocumentNode:
+		if len(node.Content) == 0 {
+			return nil, nil
+		}
+		return convertYAMLNode(node.Content[0], b, depth+1)
 	case yaml.AliasNode:
-		target := node.Alias
-		if target == nil {
-			return nil
-		}
-		if b.active[target] {
-			return errors.New("yaml: document contains cyclic alias")
-		}
-		b.active[target] = true
-		err := checkYAMLExpansion(target, b, depth+1)
-		delete(b.active, target)
-		return err
+		return convertYAMLAlias(node.Alias, b, depth+1)
 	case yaml.ScalarNode:
-		return b.chargeBytes(len(node.Value))
-	case yaml.DocumentNode, yaml.SequenceNode, yaml.MappingNode:
+		return convertYAMLScalar(node, b)
+	case yaml.SequenceNode:
+		out := make([]any, 0, len(node.Content))
 		for _, child := range node.Content {
-			if err := checkYAMLExpansion(child, b, depth+1); err != nil {
-				return err
+			v, err := convertYAMLNode(child, b, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, v)
+		}
+		return out, nil
+	case yaml.MappingNode:
+		return convertYAMLMapping(node, b, depth+1)
+	default:
+		return nil, nil
+	}
+}
+
+func convertYAMLAlias(target *yaml.Node, b *yamlBudget, depth int) (any, error) {
+	if target == nil {
+		return nil, nil
+	}
+	if b.active[target] {
+		return nil, errors.New("yaml: document contains cyclic alias")
+	}
+	b.active[target] = true
+	val, err := convertYAMLNode(target, b, depth)
+	delete(b.active, target)
+	return val, err
+}
+
+func convertYAMLScalar(node *yaml.Node, b *yamlBudget) (any, error) {
+	if err := b.chargeBytes(len(node.Value)); err != nil {
+		return nil, err
+	}
+	if cached, ok := b.scalars[node]; ok {
+		return cached, nil
+	}
+	tag := node.ShortTag()
+	switch tag {
+	case "!!str":
+		return node.Value, nil
+	case "!!null":
+		return nil, nil
+	case "!!bool":
+		if node.Value == "true" {
+			return true, nil
+		}
+		if node.Value == "false" {
+			return false, nil
+		}
+	case "!!int":
+		if len(node.Value) == 1 && node.Value[0] == '0' {
+			return 0, nil
+		}
+		if len(node.Value) > 0 && node.Value[0] >= '1' && node.Value[0] <= '9' {
+			if i, err := strconv.Atoi(node.Value); err == nil {
+				return i, nil
+			}
+		}
+	}
+	var v any
+	if err := node.Decode(&v); err != nil {
+		return nil, err //nolint:wrapcheck // The message already starts with "yaml: ".
+	}
+	b.scalars[node] = v
+	return v, nil
+}
+
+type yamlMapBuilder struct {
+	strMap map[string]any
+	anyMap map[any]any
+}
+
+func newYAMLMapBuilder(capHint int) yamlMapBuilder {
+	return yamlMapBuilder{strMap: make(map[string]any, capHint)}
+}
+
+func (m *yamlMapBuilder) promote() {
+	if m.anyMap != nil {
+		return
+	}
+	m.anyMap = make(map[any]any, len(m.strMap)+1)
+	for k, v := range m.strMap {
+		m.anyMap[k] = v
+	}
+	m.strMap = nil
+}
+
+func (m *yamlMapBuilder) has(k any) bool {
+	if m.anyMap != nil {
+		_, ok := m.anyMap[k]
+		return ok
+	}
+	if ks, ok := k.(string); ok {
+		_, exists := m.strMap[ks]
+		return exists
+	}
+	return false
+}
+
+func (m *yamlMapBuilder) set(k, v any) {
+	if m.anyMap == nil {
+		if ks, ok := k.(string); ok {
+			m.strMap[ks] = v
+			return
+		}
+		m.promote()
+	}
+	m.anyMap[k] = v
+}
+
+func (m *yamlMapBuilder) mergeFrom(src any) error {
+	switch sm := src.(type) {
+	case map[string]any:
+		for k, v := range sm {
+			if !m.has(k) {
+				m.set(k, v)
+			}
+		}
+	case map[any]any:
+		for k, v := range sm {
+			if !m.has(k) {
+				m.set(k, v)
 			}
 		}
 	default:
+		return errors.New("yaml: map merge requires map or sequence of maps as the value")
 	}
 	return nil
+}
+
+func (m *yamlMapBuilder) result() any {
+	if m.anyMap != nil {
+		return m.anyMap
+	}
+	return m.strMap
+}
+
+func convertYAMLMapping(node *yaml.Node, b *yamlBudget, depth int) (any, error) {
+	if len(node.Content)%2 != 0 {
+		return nil, fmt.Errorf("yaml: line %d: malformed mapping", node.Line)
+	}
+	out := newYAMLMapBuilder(len(node.Content) / 2)
+	var merges []*yaml.Node
+
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		kNode, vNode := node.Content[i], node.Content[i+1]
+		if kNode.Kind == yaml.ScalarNode && kNode.ShortTag() == "!!merge" {
+			merges = append(merges, vNode)
+			continue
+		}
+		k, err := convertYAMLNode(kNode, b, depth)
+		if err != nil {
+			return nil, err
+		}
+		if k != nil && !reflect.TypeOf(k).Comparable() {
+			return nil, fmt.Errorf("yaml: line %d: invalid map key", kNode.Line)
+		}
+		if out.has(k) {
+			return nil, fmt.Errorf("yaml: line %d: mapping key %q already defined", kNode.Line, fmt.Sprint(k))
+		}
+		v, err := convertYAMLNode(vNode, b, depth)
+		if err != nil {
+			return nil, err
+		}
+		out.set(k, v)
+	}
+	for _, mNode := range merges {
+		if err := applyYAMLMerge(mNode, b, depth, &out); err != nil {
+			return nil, err
+		}
+	}
+	return out.result(), nil
+}
+
+func applyYAMLMerge(mNode *yaml.Node, b *yamlBudget, depth int, out *yamlMapBuilder) error {
+	val, err := convertYAMLNode(mNode, b, depth)
+	if err != nil {
+		return err
+	}
+	switch v := val.(type) {
+	case map[string]any, map[any]any:
+		return out.mergeFrom(v)
+	case []any:
+		for _, item := range v {
+			if err := out.mergeFrom(item); err != nil {
+				return err
+			}
+		}
+		return nil
+	default:
+		return fmt.Errorf("yaml: line %d: map merge requires map or sequence of maps as the value", mNode.Line)
+	}
 }
 
 // decodeTOML parses a TOML document.
