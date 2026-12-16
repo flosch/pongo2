@@ -83,6 +83,15 @@ func TestRender(t *testing.T) {
 			want: "7 prod s1=x;s2=;s3=z;none text/bold ns",
 		},
 		{
+			name: "xml allows trailing comment and whitespace",
+			files: map[string]string{
+				"t":     `{{ a }}`,
+				"d.xml": "<a>1</a> <!-- trailing comment --> \n",
+			},
+			args: []string{"t", "d.xml"},
+			want: "1",
+		},
+		{
 			name: "env file",
 			files: map[string]string{
 				"t":     `{{ A }}|{{ B }}|{{ C }}|{{ D }}|{{ E }}`,
@@ -395,6 +404,27 @@ func TestExitStatus(t *testing.T) {
 			args:     []string{"t", "d.xml"},
 			wantCode: 1,
 			wantErr:  "d.xml: xml: elements nested deeper than 10000 levels",
+		},
+		{
+			name:     "xml with multiple root elements",
+			files:    map[string]string{"t": "", "d.xml": "<a>1</a><b>2</b>"},
+			args:     []string{"t", "d.xml"},
+			wantCode: 1,
+			wantErr:  "d.xml: xml: unexpected data after the root element",
+		},
+		{
+			name:     "xml with trailing malformed markup",
+			files:    map[string]string{"t": "", "d.xml": "<a>1</a><<<GARBAGE"},
+			args:     []string{"t", "d.xml"},
+			wantCode: 1,
+			wantErr:  "d.xml: xml:",
+		},
+		{
+			name:     "xml with trailing text",
+			files:    map[string]string{"t": "", "d.xml": "<a>1</a>trailing"},
+			args:     []string{"t", "d.xml"},
+			wantCode: 1,
+			wantErr:  "d.xml: xml: unexpected data after the root element",
 		},
 		{
 			name:     "data after the json value",

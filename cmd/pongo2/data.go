@@ -271,7 +271,33 @@ func decodeXML(src []byte) (map[string]any, error) {
 			if err != nil {
 				return nil, fmt.Errorf("xml: %w", err)
 			}
+			if err := checkXMLTrailing(dec); err != nil {
+				return nil, err
+			}
 			return map[string]any{start.Name.Local: v}, nil
+		}
+	}
+}
+
+// checkXMLTrailing verifies that only comments, processing instructions, or
+// whitespace appear after the root element.
+func checkXMLTrailing(dec *xml.Decoder) error {
+	for {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("xml: %w", err)
+		}
+		switch t := tok.(type) {
+		case xml.Comment, xml.ProcInst:
+		case xml.CharData:
+			if len(bytes.TrimSpace(t)) != 0 {
+				return errors.New("xml: unexpected data after the root element")
+			}
+		default:
+			return errors.New("xml: unexpected data after the root element")
 		}
 	}
 }
