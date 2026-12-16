@@ -33,6 +33,7 @@
 
 ### Bug Fixes
 
+- **`FSLoader` directory handling**: Stat opened handles in `FSLoader.Get` and reject directories with a virtual-path `&fs.PathError` so `os.Root.FS()` never leaks host absolute paths via `io.ReadAll`, and reject empty static `{% include "" %}` filenames consistently with dynamic includes.
 - **`Error.RawLine`**: Guard `updateFromTokenIfNeeded` so a target template's `Filename` is never combined with a calling template's `Line`/`Token`, and record the originating `TemplateLoader` on `Template` so `RawLine()` reads directly from that loader instead of re-resolving fallback templates via Loader 0 / working directory.
 - **`pongo2` command (`parseArgs`)**: Walk consumed flags using `IsBoolFlag()` to detect a real `--` flag terminator instead of checking `args[n-1] == "--"`, so passing `--` as a flag value (e.g. `-o -- t -sandbox`) no longer disables subsequent flags.
 - **`dictsort` / `dictsortreversed` filters**: Always compare sort keys with `compareValuesLess` so numeric keys stay numerically ordered even when some entries omit the key or hold non-numeric values.
