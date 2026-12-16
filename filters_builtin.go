@@ -97,6 +97,7 @@ package pongo2
 
 import (
 	"bytes"
+	"encoding"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -3410,9 +3411,74 @@ func filterEscapeseq(in *Value, param *Value) (*Value, error) {
 	return AsValue(result), nil
 }
 
+var (
+	typeOfValue = reflect.TypeFor[Value]()
+	typeOfAny   = reflect.TypeFor[any]()
+)
+
+// canContainValue reports whether a Go type could contain a Value or *Value
+// (directly or nested inside interfaces, pointers, maps, slices, or arrays).
+func canContainValue(t reflect.Type, depth int) bool {
+	if depth > maxDerefDepth {
+		return false
+	}
+	switch t.Kind() {
+	case reflect.Interface:
+		return true
+	case reflect.Pointer:
+		return t == typeOfValuePtr || canContainValue(t.Elem(), depth+1)
+	case reflect.Struct:
+		return t == typeOfValue
+	case reflect.Slice, reflect.Array, reflect.Map:
+		return canContainValue(t.Elem(), depth+1)
+	default:
+		return false
+	}
+}
+
+// unwrapContainerForJSON unwraps custom or typed maps, slices, and arrays that
+// may hold Value/*Value elements without disturbing custom JSON/text marshalers.
+func unwrapContainerForJSON(v any, depth int) any {
+	if _, ok := v.(json.Marshaler); ok {
+		return v
+	}
+	if _, ok := v.(encoding.TextMarshaler); ok {
+		return v
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Map:
+		if rv.IsNil() || !canContainValue(rv.Type().Elem(), 0) {
+			return v
+		}
+		out := reflect.MakeMapWithSize(reflect.MapOf(rv.Type().Key(), typeOfAny), rv.Len())
+		iter := rv.MapRange()
+		for iter.Next() {
+			u := unwrapForJSON(iter.Value().Interface(), depth+1)
+			if u == nil {
+				out.SetMapIndex(iter.Key(), reflect.Zero(typeOfAny))
+			} else {
+				out.SetMapIndex(iter.Key(), reflect.ValueOf(u))
+			}
+		}
+		return out.Interface()
+	case reflect.Slice, reflect.Array:
+		if (rv.Kind() == reflect.Slice && rv.IsNil()) || !canContainValue(rv.Type().Elem(), 0) {
+			return v
+		}
+		out := make([]any, rv.Len())
+		for i := range rv.Len() {
+			out[i] = unwrapForJSON(rv.Index(i).Interface(), depth+1)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
 // unwrapForJSON recursively converts *Value / []*Value containers into plain Go
-// values so json.Marshal serializes in-template list literals and safeseq slices
-// properly instead of emitting empty objects ({}).
+// values so json.Marshal serializes in-template list literals, safeseq slices,
+// Context maps, and typed Value containers properly instead of emitting {}.
 func unwrapForJSON(v any, depth int) any {
 	if v == nil || depth > maxRenderDepth {
 		return v
@@ -3432,19 +3498,43 @@ func unwrapForJSON(v any, depth int) any {
 		}
 		return out
 	case []any:
+		if x == nil {
+			return nil
+		}
 		out := make([]any, len(x))
 		for i, elem := range x {
 			out[i] = unwrapForJSON(elem, depth+1)
 		}
 		return out
 	case map[string]any:
+		if x == nil {
+			return nil
+		}
+		out := make(map[string]any, len(x))
+		for k, elem := range x {
+			out[k] = unwrapForJSON(elem, depth+1)
+		}
+		return out
+	case Context:
+		if x == nil {
+			return nil
+		}
+		out := make(map[string]any, len(x))
+		for k, elem := range x {
+			out[k] = unwrapForJSON(elem, depth+1)
+		}
+		return out
+	case map[string]*Value:
+		if x == nil {
+			return nil
+		}
 		out := make(map[string]any, len(x))
 		for k, elem := range x {
 			out[k] = unwrapForJSON(elem, depth+1)
 		}
 		return out
 	default:
-		return v
+		return unwrapContainerForJSON(v, depth)
 	}
 }
 
