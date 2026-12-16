@@ -14,6 +14,7 @@
 
 ### Bug Fixes
 
+- **`{% import %}`**: Reject trailing commas after the last imported macro name (e.g. `{% import "lib.html" m, %}`) with a parse error instead of silently accepting them.
 - **`dictsort` / `dictsortreversed` filters**: Always compare sort keys with `compareValuesLess` so numeric keys stay numerically ordered even when some entries omit the key or hold non-numeric values.
 - **`truncatechars_html` / `truncatewords_html` filters**: Recognize HTML5 abrupt-closing comments (`<!-->` and `<!--->`) instead of treating them as unclosed comments that swallow the rest of the input.
 - **`Error.RawLine`**: Read lines with `bufio.Reader` instead of `bufio.Scanner` so template lines longer than 64 KiB (such as minified HTML) are returned instead of failing with `token too long`.

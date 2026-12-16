@@ -1586,3 +1586,23 @@ func TestSpacelessHTMLComments(t *testing.T) {
 		})
 	}
 }
+
+// TestImportTagRejectsTrailingComma ensures {% import "lib" m, %} fails at
+// parse time instead of silently accepting a dangling comma.
+func TestImportTagRejectsTrailingComma(t *testing.T) {
+	t.Parallel()
+	memFS := fstest.MapFS{
+		"lib.html": {Data: []byte(`{% macro m() export %}M{% endmacro %}{% macro n() export %}N{% endmacro %}`)},
+	}
+	set := NewSet("import-trailing-comma", NewFSLoader(memFS))
+
+	for _, bad := range []string{
+		`{% import "lib.html" m, %}`,
+		`{% import "lib.html" m as x, %}`,
+		`{% import "lib.html" m, n, %}`,
+	} {
+		if _, err := set.FromString(bad); err == nil {
+			t.Errorf("FromString(%q): expected parse error for trailing comma, got nil", bad)
+		}
+	}
+}
