@@ -100,6 +100,7 @@ func (node *tagBlockNode) Execute(ctx *ExecutionContext, writer TemplateWriter) 
 	prevBlock, hadBlock := ctx.Private["block"]
 	ctx.Private["block"] = tagBlockInformation{
 		ctx:      ctx,
+		rootTpl:  tpl,
 		wrappers: blockWrappers[0 : lenBlockWrappers-1],
 	}
 	err := blockWrapper.Execute(ctx, writer)
@@ -115,6 +116,7 @@ func (node *tagBlockNode) Execute(ctx *ExecutionContext, writer TemplateWriter) 
 // access to parent block content via the Super() method.
 type tagBlockInformation struct {
 	ctx      *ExecutionContext
+	rootTpl  *Template
 	wrappers []*NodeWrapper
 }
 
@@ -145,8 +147,12 @@ func (t tagBlockInformation) Super(callCtx *ExecutionContext) (*Value, error) {
 		return valueSafeEmpty, err
 	}
 	defer releaseChildExecutionContext(superCtx)
+	if t.rootTpl != nil {
+		superCtx.template = t.rootTpl
+	}
 	superCtx.Private["block"] = tagBlockInformation{
 		ctx:      superCtx,
+		rootTpl:  superCtx.template,
 		wrappers: t.wrappers[0 : lenWrappers-1],
 	}
 

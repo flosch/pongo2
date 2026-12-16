@@ -65,6 +65,9 @@ func (node *tagIncludeNode) buildIncludeContext(ctx *ExecutionContext, includedT
 	if !node.only {
 		includeCtx.Update(ctx.Public)
 		for k, v := range ctx.Private {
+			if k == "block" || k == "pongo2" {
+				continue
+			}
 			if _, isMacro := v.(macroFunc); isMacro && hasExportedMacro(includedTpl, k) {
 				continue
 			}

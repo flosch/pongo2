@@ -729,6 +729,7 @@ func (tpl *Template) ExecuteBlocks(context Context, blocks []string) (map[string
 				}
 				blockCtx.Private["block"] = tagBlockInformation{
 					ctx:      blockCtx,
+					rootTpl:  blockCtx.template,
 					wrappers: tpl.collectSuperWrappers(t, blockName),
 				}
 				sb.Reset()

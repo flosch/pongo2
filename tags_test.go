@@ -1606,3 +1606,45 @@ func TestImportTagRejectsTrailingComma(t *testing.T) {
 		}
 	}
 }
+
+func TestIncludeAndSSIDoNotLeakBlockSuper(t *testing.T) {
+	t.Parallel()
+	memFS := fstest.MapFS{
+		"base.html":         {Data: []byte(`{% block outer %}BASE[{% block inner %}BASE_INNER{% endblock %}]{% endblock %}`)},
+		"child_inc.html":    {Data: []byte(`{% extends "base.html" %}{% block outer %}{% include "inc.html" %}{% endblock %}{% block inner %}CHILD_INNER{% endblock %}`)},
+		"child_ssi.html":    {Data: []byte(`{% extends "base.html" %}{% block outer %}{% ssi "inc.html" parsed %}{% endblock %}{% block inner %}CHILD_INNER{% endblock %}`)},
+		"child_with.html":   {Data: []byte(`{% extends "base.html" %}{% block outer %}{% include "inc_explicit.html" with b=block only %}{% endblock %}{% block inner %}CHILD_INNER{% endblock %}`)},
+		"inc.html":          {Data: []byte(`{% if false %}{% block inner %}HIJACKED{% endblock %}{% endif %}{{ block.Super }}`)},
+		"inc_explicit.html": {Data: []byte(`{% if false %}{% block inner %}HIJACKED_ONLY{% endblock %}{% endif %}{{ b.Super }}`)},
+	}
+
+	set := NewSet("block-super-iso", NewFSLoader(memFS))
+	if err := set.BanMethodCalls(); err != nil {
+		t.Fatalf("BanMethodCalls: %v", err)
+	}
+
+	cases := []struct {
+		file string
+		want string
+	}{
+		{"child_inc.html", ""},
+		{"child_ssi.html", ""},
+		{"child_with.html", "BASE[CHILD_INNER]"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.file, func(t *testing.T) {
+			t.Parallel()
+			tpl, err := set.FromFile(tc.file)
+			if err != nil {
+				t.Fatalf("FromFile(%s): %v", tc.file, err)
+			}
+			got, err := tpl.Execute(nil)
+			if err != nil {
+				t.Fatalf("Execute(%s): %v", tc.file, err)
+			}
+			if got != tc.want {
+				t.Errorf("Execute(%s) = %q, want %q", tc.file, got, tc.want)
+			}
+		})
+	}
+}

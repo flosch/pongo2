@@ -52,6 +52,9 @@ func (node *tagSSINode) Execute(ctx *ExecutionContext, writer TemplateWriter) er
 		includeCtx := make(Context, len(ctx.Public)+len(ctx.Private))
 		includeCtx.Update(ctx.Public)
 		for k, v := range ctx.Private {
+			if k == "block" || k == "pongo2" {
+				continue
+			}
 			if _, isMacro := v.(macroFunc); isMacro && hasExportedMacro(node.template, k) {
 				continue
 			}
