@@ -1537,3 +1537,52 @@ func TestImportedMacroDefinitionsAvailableInInclude(t *testing.T) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
+
+// TestSpacelessHTMLComments ensures quotes and '>' inside HTML comments do not
+// throw off tag scanning in {% spaceless %}.
+func TestSpacelessHTMLComments(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{
+			name: "apostrophe in comment",
+			body: `<!-- don't --> <p>a</p> <p>b</p>`,
+			want: `<!-- don't --><p>a</p><p>b</p>`,
+		},
+		{
+			name: "double quote and angle bracket in comment",
+			body: `<!-- a "quote" > b --> <span>x</span> <span>y</span>`,
+			want: `<!-- a "quote" > b --><span>x</span><span>y</span>`,
+		},
+		{
+			name: "abrupt closing comments",
+			body: `<!--> <p>a</p> <!---> <p>b</p>`,
+			want: `<!--><p>a</p><!---><p>b</p>`,
+		},
+		{
+			name: "unclosed comment",
+			body: `<p>a</p> <!-- unclosed ' <p>b</p>`,
+			want: `<p>a</p><!-- unclosed ' <p>b</p>`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tpl, err := FromString(`{% spaceless %}` + tc.body + `{% endspaceless %}`)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			got, err := tpl.Execute(nil)
+			if err != nil {
+				t.Fatalf("execute: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
