@@ -149,8 +149,11 @@ func (t tagBlockInformation) Super(callCtx *ExecutionContext) (*Value, error) {
 
 	blockWrapper := t.wrappers[lenWrappers-1]
 	var buf strings.Builder
-	err := blockWrapper.Execute(superCtx, &buf)
+	err := blockWrapper.Execute(superCtx, superCtx.valueLimitWriter(&buf, nil))
 	if err != nil {
+		return valueSafeEmpty, err
+	}
+	if err := superCtx.checkValueBytes(buf.Len(), nil); err != nil {
 		return valueSafeEmpty, err
 	}
 	if superCtx.Autoescape {
