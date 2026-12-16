@@ -217,6 +217,29 @@ var filterOutputEstimates = map[string]func(in, param *Value, limit int, autoesc
 	"dictsortreversed": dictsortOutputBytes,
 	"linenumbers":      linenumbersOutputBytes,
 	"unordered_list":   unorderedListOutputBytes,
+	"stringformat":     stringformatOutputBytes,
+}
+
+// stringformatOutputBytes estimates the formatted string size from the format
+// specification before fmt.Sprintf allocates output.
+func stringformatOutputBytes(_, param *Value, limit int, _ bool) int {
+	literalBytes, totalPad, verbs, err := analyzeStringformat(param.String())
+	if err != nil {
+		// Let filterStringformat report its format validation error.
+		return 0
+	}
+	est := saturatingAdd(literalBytes, totalPad)
+	if verbs > 1 {
+		extra := verbs - 1
+		if extra > math.MaxInt/12 {
+			return overLimit(limit)
+		}
+		est = saturatingAdd(est, extra*12)
+	}
+	if est > limit {
+		return overLimit(limit)
+	}
+	return est
 }
 
 // joinOutputBytes returns a lower-bound byte estimate for a join output, summing

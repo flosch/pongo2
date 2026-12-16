@@ -5047,6 +5047,15 @@ func TestFilterStringformatBoundsOutput(t *testing.T) {
 		"%*s",
 		"%.*f",
 		"%-+# 010001d",
+		"%1+%12000[1]s",
+		"%1-%12000[1]s",
+		"%1#%12000[1]s",
+		"%1 %12000[1]s",
+		"%1.1.%12000[1]s",
+		"%.+%12000[1]s",
+		"%..%12000[1]s",
+		"%1+%[1]*[1]s",
+		"%1+%[1]s%1+%[1]s",
 	}
 	for _, format := range rejected {
 		if _, err := filterStringformat(AsValue(1.5), AsValue(format)); err == nil {
@@ -5090,6 +5099,48 @@ func TestFilterStringformatBoundsOutput(t *testing.T) {
 			t.Errorf("%%s = %q, want %q", gotVal.String(), "abc")
 		}
 	})
+
+	t.Run("MaxValueBytes rejects oversized width before formatting", func(t *testing.T) {
+		called := false
+		val := countingStringer{called: &called}
+		set := NewSet("stringformat-limit", &DummyLoader{})
+		if err := set.SetLimits(Limits{MaxValueBytes: 64}); err != nil {
+			t.Fatalf("SetLimits: %v", err)
+		}
+		tpl, err := set.FromString(`{{ v|stringformat:"%5000s" }}`)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if _, err := tpl.Execute(Context{"v": val}); err == nil {
+			t.Fatalf("expected MaxValueBytes error")
+		}
+		if called {
+			t.Errorf("stringformat invoked String() / fmt.Sprintf before MaxValueBytes pre-check")
+		}
+
+		// Truncating precision on a long string must still be allowed when the
+		// formatted output fits within MaxValueBytes.
+		truncTpl, err := set.FromString(`{{ s|stringformat:"%.10s" }}`)
+		if err != nil {
+			t.Fatalf("parse trunc: %v", err)
+		}
+		out, err := truncTpl.Execute(Context{"s": strings.Repeat("a", 200)})
+		if err != nil {
+			t.Fatalf("truncating stringformat should succeed under MaxValueBytes: %v", err)
+		}
+		if out != "aaaaaaaaaa" {
+			t.Errorf("got %q, want %q", out, "aaaaaaaaaa")
+		}
+	})
+}
+
+type countingStringer struct {
+	called *bool
+}
+
+func (c countingStringer) String() string {
+	*c.called = true
+	return "x"
 }
 
 func TestFilterSecurityAndSafetyFixes(t *testing.T) {

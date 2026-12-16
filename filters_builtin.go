@@ -2154,41 +2154,86 @@ func filterStringformat(in *Value, param *Value) (*Value, error) {
 // checkStringformatFormat rejects formats that could print the value more than
 // once or pad it beyond maxCharPadding, keeping the output linear in size.
 func checkStringformatFormat(format string) error {
-	for i := 0; i < len(format); i++ {
-		if format[i] != '%' {
-			continue
-		}
-		verb, err := checkStringformatVerb(format, i+1)
-		if err != nil {
-			return err
-		}
-		i = verb
-	}
-	return nil
+	_, _, _, err := analyzeStringformat(format)
+	return err
 }
 
-// checkStringformatVerb checks the flags, width and precision of the verb
-// specification starting at format[i] and returns the index of its verb.
-func checkStringformatVerb(format string, i int) (int, error) {
-	num := 0
-	for ; i < len(format); i++ {
-		switch c := format[i]; {
-		case c >= '0' && c <= '9':
-			num = num*10 + int(c-'0')
-			if num > maxCharPadding {
-				return i, fmt.Errorf("stringformat doesn't support a width or precision above %d", maxCharPadding)
+// analyzeStringformat validates format against Go's fmt verb grammar in order
+// (flags -> width -> optional '.' and precision -> verb rune) and returns
+// conservative size components (literal bytes, summed width/precision padding,
+// and verb count) for pre-allocation limit checks.
+func analyzeStringformat(format string) (literalBytes, totalPad, verbs int, err error) {
+	for i := 0; i < len(format); i++ {
+		if format[i] != '%' {
+			literalBytes++
+			continue
+		}
+		i++
+		if i >= len(format) {
+			literalBytes += len("%!(NOVERB)")
+			break
+		}
+		if format[i] == '%' {
+			literalBytes++
+			continue
+		}
+		// Flags are only valid immediately after '%', before width or '.'.
+		hasSharp := false
+		for i < len(format) && (format[i] == '+' || format[i] == '-' || format[i] == '#' || format[i] == ' ' || format[i] == '0') {
+			if format[i] == '#' {
+				hasSharp = true
 			}
-		case c == '.':
-			num = 0
-		case c == '+' || c == '-' || c == '#' || c == ' ':
-			// A flag.
-		case c == '[' || c == '*':
-			return i, errors.New("stringformat doesn't support argument indexes or '*'")
-		default:
-			return i, nil
+			i++
+		}
+		var width int
+		i, width, err = parseStringformatNumber(format, i)
+		if err != nil {
+			return 0, 0, 0, err
+		}
+		var prec int
+		if i < len(format) && format[i] == '.' {
+			i++
+			i, prec, err = parseStringformatNumber(format, i)
+			if err != nil {
+				return 0, 0, 0, err
+			}
+		}
+		if i >= len(format) {
+			literalBytes += len("%!(NOVERB)")
+			break
+		}
+		if format[i] == '[' || format[i] == '*' {
+			return 0, 0, 0, errors.New("stringformat doesn't support argument indexes or '*'")
+		}
+		if format[i] == '%' {
+			return 0, 0, 0, errors.New("invalid verb in stringformat")
+		}
+		verbs++
+		pad := width
+		switch format[i] {
+		case 'b', 'd', 'e', 'E', 'f', 'F', 'o', 'O', 'x', 'X':
+			pad = max(width, prec)
+		case 'g', 'G':
+			if hasSharp {
+				pad = max(width, prec)
+			}
+		}
+		totalPad = saturatingAdd(totalPad, pad)
+		_, size := utf8.DecodeRuneInString(format[i:])
+		i += size - 1
+	}
+	return literalBytes, totalPad, verbs, nil
+}
+
+func parseStringformatNumber(format string, i int) (int, int, error) {
+	num := 0
+	for ; i < len(format) && format[i] >= '0' && format[i] <= '9'; i++ {
+		num = num*10 + int(format[i]-'0')
+		if num > maxCharPadding {
+			return i, 0, fmt.Errorf("stringformat doesn't support a width or precision above %d", maxCharPadding)
 		}
 	}
-	return i, nil
+	return i, num, nil
 }
 
 // stringformatArg returns scalars normalized to Go primitive types and anything
