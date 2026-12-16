@@ -1062,3 +1062,26 @@ func TestValueStringNilEmbeddedStringer(t *testing.T) {
 		})
 	}
 }
+
+// TestEqualValueToDefinedStringAndBool ensures == and != compare defined string
+// and bool types (such as Go enum types) by their underlying values.
+func TestEqualValueToDefinedStringAndBool(t *testing.T) {
+	t.Parallel()
+	type role string
+	type flag bool
+
+	tpl, err := NewSet("defined-eq", &DummyLoader{}).FromString(
+		`{{ r == "admin" }}|{{ r != "guest" }}|{{ b == true }}|{{ b != false }}`,
+	)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	got, err := tpl.Execute(Context{"r": role("admin"), "b": flag(true)})
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	want := "True|True|True|True"
+	if got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}

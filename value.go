@@ -1065,6 +1065,12 @@ func (v *Value) EqualValueTo(other *Value) bool {
 	}
 	rv1 := v.getResolvedValue()
 	rv2 := other.getResolvedValue()
+	if rv1.Kind() == reflect.String && rv2.Kind() == reflect.String {
+		return rv1.String() == rv2.String()
+	}
+	if rv1.Kind() == reflect.Bool && rv2.Kind() == reflect.Bool {
+		return rv1.Bool() == rv2.Bool()
+	}
 	return rv1.CanInterface() && rv2.CanInterface() &&
 		rv1.Comparable() && rv2.Comparable() &&
 		rv1.Interface() == rv2.Interface()
