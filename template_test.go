@@ -354,3 +354,23 @@ func TestWhitespaceOptionsAndEstimatedSize(t *testing.T) {
 		}
 	})
 }
+
+// TestExecuteBlocksChildMacroClash ensures ExecuteBlocks rejects context keys
+// that clash with a child template's exported macro even when rendering a block
+// inherited from a parent template.
+func TestExecuteBlocksChildMacroClash(t *testing.T) {
+	t.Parallel()
+	memFS := fstest.MapFS{
+		"base.html":  {Data: []byte(`{% block a %}{{ m() }}{% endblock %}`)},
+		"child.html": {Data: []byte(`{% extends "base.html" %}{% macro m() export %}M{% endmacro %}`)},
+	}
+	tpl, err := NewSet("blocks-macro-clash", NewFSLoader(memFS)).FromFile("child.html")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if _, err := tpl.ExecuteBlocks(Context{"m": "clash"}, []string{"a"}); err == nil {
+		t.Fatal("ExecuteBlocks() succeeded; want context key clash error with exported macro 'm'")
+	} else if !strings.Contains(err.Error(), "clashes with macro 'm'") {
+		t.Fatalf("ExecuteBlocks() err = %q, want clash with macro 'm'", err)
+	}
+}

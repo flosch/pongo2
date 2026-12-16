@@ -14,6 +14,7 @@
 
 ### Bug Fixes
 
+- **`Template.ExecuteBlocks`**: Check child templates' exported macros for context-key clashes even when rendering a block inherited from a parent template.
 - **`{% include %}`**: Allow `with` variable assignments named `only` (e.g. `{% include "part.html" with only=true %}`) instead of misinterpreting `only=` as the `only` isolation modifier.
 - **`{% cycle %}`**: Unwrap `*tagCycleValue` when advancing a self-referencing named cycle with single-argument `{% cycle name %}` instead of creating a self-cycle that renders empty.
 - **`{% ifchanged %}`**: Share `{% ifchanged %}` state across `{% include %}` boundaries within the same loop instead of resetting on each include.
