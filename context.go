@@ -109,6 +109,11 @@ type ExecutionContext struct {
 	// overwrite child overrides during Execute.
 	overriddenDefs map[string]bool
 
+	// retained marks an ExecutionContext captured by a macro closure so
+	// releaseRootExecutionContext/releaseChildExecutionContext do not clear or
+	// return it to a sync.Pool while a retained macro may still reference it.
+	retained bool
+
 	// Preallocated scratch storage for number formatting.
 	numBuf [32]byte
 }
@@ -173,6 +178,9 @@ func acquireRootExecutionContext(tpl *Template, public Context, render *renderSt
 }
 
 func releaseRootExecutionContext(ctx *ExecutionContext) {
+	if ctx.retained {
+		return
+	}
 	if len(ctx.Private) > 64 {
 		ctx.Private = make(Context, 8)
 	} else {
@@ -221,7 +229,34 @@ func acquireChildExecutionContext(parent *ExecutionContext) (*ExecutionContext, 
 	return ctx, nil
 }
 
+// acquireMacroExecutionContext acquires a pooled child context bound to
+// callCtx's active render state (render, root, Shared, Autoescape) while
+// inheriting template, Public, and Private from the macro's defining context.
+func acquireMacroExecutionContext(callCtx, defCtx *ExecutionContext) (*ExecutionContext, error) {
+	if extra := len(defCtx.Private) - 1; extra > 0 {
+		if err := callCtx.countSteps(extra); err != nil {
+			return nil, err
+		}
+	}
+	ctx := childExecCtxPool.Get().(*ExecutionContext)
+	ctx.template = defCtx.template
+	if callCtx.root != nil {
+		ctx.root = callCtx.root
+	} else {
+		ctx.root = callCtx
+	}
+	ctx.render = callCtx.render
+	ctx.Autoescape = callCtx.Autoescape
+	ctx.Public = defCtx.Public
+	ctx.Shared = callCtx.Shared
+	maps.Copy(ctx.Private, defCtx.Private)
+	return ctx, nil
+}
+
 func releaseChildExecutionContext(ctx *ExecutionContext) {
+	if ctx.retained {
+		return
+	}
 	if len(ctx.Private) > 64 {
 		ctx.Private = make(Context, 8)
 	} else {
