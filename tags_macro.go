@@ -103,7 +103,7 @@ func newMacroScope(ctx *ExecutionContext, tpl *Template, seen map[*Template]macr
 	if s, ok := seen[tpl]; ok {
 		return s, nil
 	}
-	if err := ctx.countSteps(1); err != nil {
+	if err := ctx.countSteps(max(1, len(tpl.definitions))); err != nil {
 		return nil, err
 	}
 	scope := make(macroScope, len(tpl.referenced))
@@ -115,6 +115,11 @@ func newMacroScope(ctx *ExecutionContext, tpl *Template, seen map[*Template]macr
 				scope[def.name] = def.boundFunc(ctx, scope)
 			}
 		case *tagImportNode:
+			if len(def.macros) > 0 {
+				if err := ctx.countSteps(len(def.macros)); err != nil {
+					return nil, err
+				}
+			}
 			var nested macroScope
 			var resolved bool
 			for name, macro := range def.macros {
