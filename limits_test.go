@@ -632,7 +632,7 @@ func diamondImportFS(depth int, callLeaf bool) fstest.MapFS {
 func TestImportDiamondDAGMemoizedAndBounded(t *testing.T) {
 	t.Run("diamond import enforces MaxSteps", func(t *testing.T) {
 		fsys := diamondImportFS(12, false)
-		tpl, err := limitedSet(t, fsys, pongo2.Limits{MaxSteps: 10, MaxOutputBytes: 64, MaxValueBytes: 64}).FromFile("main.html")
+		tpl, err := limitedSet(t, fsys, pongo2.Limits{MaxSteps: 10, MaxOutputBytes: 4096, MaxValueBytes: 64}).FromFile("main.html")
 		if err != nil {
 			t.Fatalf("parse: %v", err)
 		}
@@ -643,7 +643,7 @@ func TestImportDiamondDAGMemoizedAndBounded(t *testing.T) {
 
 	t.Run("diamond import memoizes scope construction in linear memory", func(t *testing.T) {
 		fsys := diamondImportFS(14, false)
-		tpl, err := limitedSet(t, fsys, pongo2.Limits{MaxSteps: 1000, MaxOutputBytes: 64, MaxValueBytes: 64}).FromFile("main.html")
+		tpl, err := limitedSet(t, fsys, pongo2.Limits{MaxSteps: 1000, MaxOutputBytes: 4096, MaxValueBytes: 64}).FromFile("main.html")
 		if err != nil {
 			t.Fatalf("parse: %v", err)
 		}
@@ -886,5 +886,81 @@ func TestLimitsPrivateContextCopyChargesMaxSteps(t *testing.T) {
 		if _, err := tpl.Execute(nil); err == nil || !strings.Contains(err.Error(), "render limit exceeded") {
 			t.Errorf("got err=%v, want render limit exceeded", err)
 		}
+	})
+}
+
+func TestLimitsSSIAndParseFileBounds(t *testing.T) {
+	t.Run("repeated plaintext ssi deduplicates reads and caps cumulative bytes", func(t *testing.T) {
+		okData := strings.Repeat("a", 512)
+		loads := 0
+		loader := &countingLoader{
+			files: map[string]string{
+				"dup.tpl": `{% if false %}` + strings.Repeat(`{% ssi "ok.txt" %}`, 20) + `{% endif %}`,
+				"sum.tpl": `{% if false %}{% ssi "a.txt" %}{% ssi "b.txt" %}{% endif %}`,
+				"ok.txt":  okData,
+				"a.txt":   strings.Repeat("a", 300),
+				"b.txt":   strings.Repeat("b", 300),
+			},
+			onGet: func(path string) {
+				if path == "ok.txt" {
+					loads++
+				}
+			},
+		}
+		set := pongo2.NewSet("ssi-dedup", loader)
+		if err := set.SetLimits(pongo2.Limits{MaxSteps: 1000, MaxOutputBytes: 512, MaxValueBytes: 512}); err != nil {
+			t.Fatalf("SetLimits: %v", err)
+		}
+		if _, err := set.FromFile("dup.tpl"); err != nil {
+			t.Fatalf("dup.tpl should succeed via deduplication: %v", err)
+		}
+		if loads != 1 {
+			t.Errorf("ok.txt loaded %d times across 20 plaintext ssi tags, want 1", loads)
+		}
+		if _, err := set.FromFile("sum.tpl"); err == nil || !strings.Contains(err.Error(), "render limit exceeded") {
+			t.Errorf("sum.tpl (600B > 512B cumulative): got err=%v, want render limit exceeded", err)
+		}
+	})
+
+	t.Run("self-referencing plaintext ssi is rejected as a cycle", func(t *testing.T) {
+		fsys := fstest.MapFS{
+			"self.tpl": {Data: []byte(`{% ssi "self.tpl" %}`)},
+		}
+		set := limitedSet(t, fsys, pongo2.Limits{MaxOutputBytes: 2048})
+		if _, err := set.FromFile("self.tpl"); err == nil || !strings.Contains(err.Error(), "cycle") {
+			t.Errorf("got err=%v, want cycle error", err)
+		}
+	})
+
+	t.Run("parsed ssi and static include bound source bytes under MaxOutputBytes", func(t *testing.T) {
+		fsys := fstest.MapFS{
+			"ssi_parsed.tpl": {Data: []byte(`{% if false %}{% ssi "big.tpl" parsed %}{% endif %}`)},
+			"inc.tpl":        {Data: []byte(`{% if false %}{% include "big.tpl" %}{% endif %}`)},
+			"big.tpl":        {Data: []byte(strings.Repeat("x", 4096))},
+		}
+		for _, name := range []string{"ssi_parsed.tpl", "inc.tpl"} {
+			set := limitedSet(t, fsys, pongo2.Limits{MaxOutputBytes: 128})
+			if _, err := set.FromFile(name); err == nil || !strings.Contains(err.Error(), "render limit exceeded") {
+				t.Errorf("%s: got err=%v, want render limit exceeded", name, err)
+			}
+		}
+	})
+
+	t.Run("LocalFilesystemLoader.Get streams via io.Closer", func(t *testing.T) {
+		dir := t.TempDir()
+		p := dir + "/big.txt"
+		if err := os.WriteFile(p, []byte(strings.Repeat("z", 8192)), 0o600); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		loader := pongo2.MustNewLocalFileSystemLoader(dir)
+		r, err := loader.Get(p)
+		if err != nil {
+			t.Fatalf("Get: %v", err)
+		}
+		closer, ok := r.(io.Closer)
+		if !ok {
+			t.Fatalf("LocalFilesystemLoader.Get returned %T without io.Closer (expected streaming *os.File)", r)
+		}
+		_ = closer.Close()
 	})
 }

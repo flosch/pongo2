@@ -1,7 +1,6 @@
 package pongo2
 
 import (
-	"bytes"
 	"fmt"
 	"io"
 	"io/fs"
@@ -108,13 +107,13 @@ func (fs *LocalFilesystemLoader) SetBaseDir(path string) error {
 	return nil
 }
 
-// Get reads the path's content from your local filesystem.
+// Get opens the path from your local filesystem as a streaming reader.
 func (fs *LocalFilesystemLoader) Get(path string) (io.Reader, error) {
-	buf, err := os.ReadFile(path) //nolint:gosec // G304: this loader reads arbitrary local paths by design (see type doc)
+	f, err := os.Open(path) //nolint:gosec // G304: this loader reads arbitrary local paths by design (see type doc)
 	if err != nil {
 		return nil, fmt.Errorf("load template: %w", err)
 	}
-	return bytes.NewReader(buf), nil
+	return f, nil
 }
 
 // Abs resolves a filename relative to the base directory. Absolute paths are allowed.

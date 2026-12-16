@@ -232,7 +232,7 @@ pongo2 -sandbox user.tpl data.json
 
 | `-sandbox` sets | Effect |
 | --- | --- |
-| `-ban-tag include,import,ssi,extends`, unless `-root` is given | The template cannot read other files |
+| `-ban-tag include,import,ssi,extends` (`ssi` stays banned even with `-root`) | The template cannot read other files (or use deprecated `ssi`) |
 | `-ban-method-calls` | The template cannot call methods of values, such as those of TOML dates |
 | `-max-steps 1000000` | Stops endless or nested loops |
 | `-max-output-bytes 16777216` | Stops after 16 MiB of output |

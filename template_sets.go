@@ -671,11 +671,47 @@ func (set *TemplateSet) errorFilename(base *Template, filename string) string {
 	return set.resolveFilename(base, filename)
 }
 
+// parseSourceMultiplier caps cumulative parsed template source bytes relative
+// to Limits.MaxOutputBytes so templates with normal tag markup fit while huge
+// unrendered files cannot bypass parse-time memory bounds.
+const parseSourceMultiplier = 8
+
+func (set *TemplateSet) parseSourceByteBudget() int {
+	maxOut := set.getLimits().MaxOutputBytes
+	if maxOut <= 0 {
+		return 0
+	}
+	if maxOut > math.MaxInt/parseSourceMultiplier {
+		return math.MaxInt
+	}
+	return maxOut * parseSourceMultiplier
+}
+
 // parseTemplateFile reads and closes fd and parses it as the template
 // resolvedName loaded by the template loadedBy (nil for none), reporting
 // errors for filename.
 func (set *TemplateSet) parseTemplateFile(filename, resolvedName string, fd io.Reader, loadedBy *Template) (*Template, error) {
-	return set.parseTemplateFileWithLimit(filename, resolvedName, fd, loadedBy, 0)
+	budget := set.parseSourceByteBudget()
+	maxBytes := budget
+	if budget > 0 && loadedBy != nil && loadedBy.compile != nil {
+		rem := budget - loadedBy.compile.srcBytes
+		if rem <= 0 {
+			_ = closeTemplateFile(fd)
+			return nil, &Error{
+				Filename:  filename,
+				Sender:    "fromfile",
+				OrigError: fmt.Errorf("render limit exceeded: template source larger than %d bytes", budget),
+			}
+		}
+		maxBytes = rem
+	}
+	tpl, err := set.parseTemplateFileWithLimit(filename, resolvedName, fd, loadedBy, maxBytes)
+	if err != nil && budget > 0 && maxBytes < budget {
+		if e, ok := err.(*Error); ok && strings.Contains(e.OrigError.Error(), "template source larger than") {
+			e.OrigError = fmt.Errorf("render limit exceeded: template source larger than %d bytes", budget)
+		}
+	}
+	return tpl, err
 }
 
 // parseTemplateFileWithLimit behaves like parseTemplateFile but rejects sources
@@ -706,6 +742,9 @@ func (set *TemplateSet) parseTemplateFileWithLimit(filename, resolvedName string
 			Sender:    "fromfile",
 			OrigError: fmt.Errorf("render limit exceeded: template source larger than %d bytes", maxBytes),
 		}
+	}
+	if loadedBy != nil && loadedBy.compile != nil {
+		loadedBy.compile.srcBytes += len(buf)
 	}
 
 	return newTemplate(set, templateSource{name: resolvedName, src: buf, loadedBy: loadedBy})

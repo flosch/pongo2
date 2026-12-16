@@ -97,28 +97,50 @@ func tagSSIParser(doc *Parser, start *Token, arguments *Parser) (INodeTag, error
 		return SSINode, nil
 	}
 
-	// plaintext - use the template loader to support virtual filesystems
-	_, _, fd, err := doc.template.set.resolveTemplate(doc.template, fileToken.Val)
+	// plaintext - check deduplication cache before calling loader.Get so
+	// repeated plaintext {% ssi %} tags do not re-open the same file.
+	cs := doc.template.compile
+	cacheKey := doc.template.set.cacheKeyForBase(doc.template, fileToken.Val)
+	if cs != nil {
+		if cached, ok := cs.ssiContent[cacheKey]; ok {
+			SSINode.content = cached
+			return SSINode, nil
+		}
+	}
+
+	resolvedName, _, fd, err := doc.template.set.resolveTemplate(doc.template, fileToken.Val)
 	if err != nil {
 		return nil, updateErrorToken(&Error{
 			Sender:    "tag:ssi",
 			OrigError: err,
 		}, doc.template, fileToken)
 	}
+	if doc.template.isLoading(resolvedName) {
+		_ = closeTemplateFile(fd)
+		return nil, updateErrorToken(&Error{
+			Sender:    "tag:ssi",
+			OrigError: fmt.Errorf("template cycle detected: '%s' is already being parsed", resolvedName),
+		}, doc.template, fileToken)
+	}
 	reader := fd
 	maxBytes := doc.template.set.getLimits().MaxOutputBytes
+	rem := maxBytes
+	if maxBytes > 0 && cs != nil {
+		rem = maxBytes - cs.ssiBytes
+		if rem < 0 {
+			rem = 0
+		}
+	}
 	if maxBytes > 0 {
-		limit := int64(maxBytes)
+		limit := int64(rem)
 		if limit < math.MaxInt64 {
 			limit++
 		}
 		reader = io.LimitReader(fd, limit)
 	}
 	buf, err := io.ReadAll(reader)
-	if closer, ok := fd.(io.Closer); ok {
-		if closeErr := closer.Close(); closeErr != nil && err == nil {
-			err = closeErr
-		}
+	if closeErr := closeTemplateFile(fd); closeErr != nil && err == nil {
+		err = closeErr
 	}
 	if err != nil {
 		return nil, updateErrorToken(&Error{
@@ -126,13 +148,21 @@ func tagSSIParser(doc *Parser, start *Token, arguments *Parser) (INodeTag, error
 			OrigError: err,
 		}, doc.template, fileToken)
 	}
-	if maxBytes > 0 && len(buf) > maxBytes {
+	if maxBytes > 0 && len(buf) > rem {
 		return nil, updateErrorToken(&Error{
 			Sender:    "tag:ssi",
 			OrigError: fmt.Errorf("render limit exceeded: more than %d bytes of output", maxBytes),
 		}, doc.template, fileToken)
 	}
-	SSINode.content = string(buf)
+	content := string(buf)
+	if cs != nil {
+		if cs.ssiContent == nil {
+			cs.ssiContent = make(map[string]string)
+		}
+		cs.ssiContent[cacheKey] = content
+		cs.ssiBytes += len(buf)
+	}
+	SSINode.content = content
 	return SSINode, nil
 }
 

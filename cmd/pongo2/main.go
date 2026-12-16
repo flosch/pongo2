@@ -182,6 +182,8 @@ func applySandbox(fs *flag.FlagSet, cfg *config) {
 	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
 	if cfg.root == "" {
 		cfg.banTags = append(cfg.banTags, sandboxTags...)
+	} else {
+		cfg.banTags = append(cfg.banTags, "ssi")
 	}
 	if cfg.autoescape {
 		cfg.banTags = append(cfg.banTags, "autoescape")

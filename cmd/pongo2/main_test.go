@@ -582,6 +582,13 @@ func TestExitStatus(t *testing.T) {
 			wantErr:  "Usage of tag 'ssi' is not allowed",
 		},
 		{
+			name:     "-sandbox -root still bans deprecated ssi",
+			files:    map[string]string{"tpl/t": `{% ssi "p" %}`, "tpl/p": "secret"},
+			args:     []string{"-sandbox", "-root", "tpl", "t"},
+			wantCode: 1,
+			wantErr:  "Usage of tag 'ssi' is not allowed",
+		},
+		{
 			name:     "-sandbox bans extends",
 			files:    map[string]string{"t": `{% extends "p" %}`, "p": ""},
 			args:     []string{"-sandbox", "t"},

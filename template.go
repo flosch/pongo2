@@ -41,9 +41,13 @@ func (tw *templateWriter) Write(b []byte) (int, error) {
 const maxLoadDepth = maxParseDepth
 
 // compileState is shared across all templates parsed as part of one root
-// compilation so diamond-shaped include/import/ssi graphs are parsed linearly.
+// compilation so diamond-shaped include/import/ssi graphs are parsed linearly
+// and parse-time file reads share one cumulative byte budget.
 type compileState struct {
-	parsed map[string]*Template // immutable sub-templates by resolved filename
+	parsed     map[string]*Template // immutable sub-templates by resolved filename
+	ssiContent map[string]string    // deduplicated plaintext {% ssi %} contents
+	ssiBytes   int                  // cumulative plaintext {% ssi %} bytes read
+	srcBytes   int                  // cumulative template source bytes read
 }
 
 // Template represents a parsed pongo2 template ready for execution.
@@ -218,7 +222,10 @@ func newTemplate(set *TemplateSet, ts templateSource) (*Template, error) {
 	set.initOnce.Do(set.initBuiltins)
 	set.configMu.Unlock()
 
-	cs := &compileState{parsed: make(map[string]*Template)}
+	cs := &compileState{
+		parsed:   make(map[string]*Template),
+		srcBytes: len(strTpl),
+	}
 	if ts.loadedBy != nil && ts.loadedBy.compile != nil {
 		cs = ts.loadedBy.compile
 	}
