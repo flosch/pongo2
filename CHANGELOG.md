@@ -4,6 +4,7 @@
 
 ### Security
 
+- **Multi-expression tag step accounting**: Charge `Limits.MaxSteps` for each additional expression evaluated in `{% elif %}`, `{% firstof %}`, `{% with %}`, and `{% ifchanged %}` tags so wide expression lists cannot multiply execution work per step.
 - **Child scope copy accounting**: Charge template-defined `Private` map entries against `Limits.MaxSteps` in `acquireChildExecutionContext`, preventing quadratic `O(K*M)` CPU and heap amplification across `{% with %}`, `{% for %}`, `{% macro %}`, and `block.Super` scopes.
 - **Unified parse and render stack depth**: Propagate parser nesting depth across static `{% include %}`, `{% import %}`, and `{% ssi %}` sub-templates under `maxParseDepth`, and account for `NodeWrapper`, expression, subscript, array, and call-argument nesting inside the shared `maxRenderDepth` budget to prevent multiplicative Go stack-frame exhaustion.
 - **Macro and `block.Super` `MaxValueBytes` enforcement**: Wrap macro and `block.Super` buffers with an incremental `MaxValueBytes` writer so neither can produce string values exceeding `Limits.MaxValueBytes` (including exponential macro doubling when `MaxOutputBytes` is unset).

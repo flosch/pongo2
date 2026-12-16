@@ -120,6 +120,11 @@ func (node *tagIfchangedNode) Execute(ctx *ExecutionContext, writer TemplateWrit
 			}
 		}
 	} else {
+		if n := len(node.watchedExpr); n > 1 {
+			if err := ctx.countSteps(n - 1); err != nil {
+				return err
+			}
+		}
 		nowValues := make([]*Value, 0, len(node.watchedExpr))
 		for _, expr := range node.watchedExpr {
 			val, err := expr.Evaluate(ctx)
