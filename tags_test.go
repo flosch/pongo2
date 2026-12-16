@@ -1481,3 +1481,25 @@ func TestIncludeWithVariableNamedOnly(t *testing.T) {
 		t.Error("expected parse error for 'with only' without key=value pairs")
 	}
 }
+
+// TestSSIParsedNoSpuriousMacroClash verifies that {% ssi "..." parsed %} does
+// not fail with a macro clash when the caller has already imported or defined a
+// macro with the same name as an exported macro in the included template.
+func TestSSIParsedNoSpuriousMacroClash(t *testing.T) {
+	t.Parallel()
+	memFS := fstest.MapFS{
+		"lib.html":  {Data: []byte(`{% macro m() export %}M{% endmacro %}lib:{{ m() }}`)},
+		"main.html": {Data: []byte(`{% import "lib.html" m %}{{ m() }}|{% ssi "lib.html" parsed %}`)},
+	}
+	tpl, err := NewSet("ssi-macro-clash", NewFSLoader(memFS)).FromFile("main.html")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	got, err := tpl.Execute(nil)
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if got != "M|lib:M" {
+		t.Errorf("got %q, want %q", got, "M|lib:M")
+	}
+}

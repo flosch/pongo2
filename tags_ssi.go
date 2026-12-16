@@ -47,10 +47,16 @@ func (node *tagSSINode) Execute(ctx *ExecutionContext, writer TemplateWriter) er
 			return ctx.Error(fmt.Sprintf("maximum ssi nesting depth reached (max is %v)", maxRenderDepth), node.position)
 		}
 
-		// Execute the template within the current context
+		// Execute the template within the current context, skipping parent
+		// macros whose names match exported macros of the included template.
 		includeCtx := make(Context, len(ctx.Public)+len(ctx.Private))
 		includeCtx.Update(ctx.Public)
-		includeCtx.Update(ctx.Private)
+		for k, v := range ctx.Private {
+			if _, isMacro := v.(macroFunc); isMacro && hasExportedMacro(node.template, k) {
+				continue
+			}
+			includeCtx[k] = v
+		}
 
 		err := node.template.executeInRenderWithAutoescape(includeCtx, writer, ctx.render, ctx.Autoescape)
 		if err != nil {

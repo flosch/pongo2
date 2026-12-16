@@ -8,6 +8,7 @@
 
 ### Bug Fixes
 
+- **`{% ssi %}`**: Skip parent macros that share a name with an exported macro in a `parsed` `{% ssi %}` template, matching `{% include %}` and avoiding spurious macro clash errors.
 - **`Template.ExecuteBlocks`**: Check child templates' exported macros for context-key clashes even when rendering a block inherited from a parent template.
 - **`{% include %}`**: Allow `with` variable assignments named `only` (e.g. `{% include "part.html" with only=true %}`) instead of misinterpreting `only=` as the `only` isolation modifier.
 - **`{% cycle %}`**: Unwrap `*tagCycleValue` when advancing a self-referencing named cycle with single-argument `{% cycle name %}` instead of creating a self-cycle that renders empty.
