@@ -278,4 +278,21 @@ func TestWhitespaceOptionsAndEstimatedSize(t *testing.T) {
 			t.Errorf("estimatedSize() = %d, want <= 64", est)
 		}
 	})
+
+	t.Run("nil Template.Options does not panic", func(t *testing.T) {
+		set := NewSet("nil-opts", &DummyLoader{})
+		tpl, err := set.FromString("{% block body %}hello{% endblock %}")
+		if err != nil {
+			t.Fatal(err)
+		}
+		tpl.Options = nil
+		got, err := tpl.Execute(nil)
+		if err != nil || got != "hello" {
+			t.Fatalf("Execute() = %q, %v; want %q, nil", got, err, "hello")
+		}
+		blocks, err := tpl.ExecuteBlocks(nil, []string{"body"})
+		if err != nil || blocks["body"] != "hello" {
+			t.Fatalf("ExecuteBlocks() = %v, %v; want body=%q", blocks, err, "hello")
+		}
+	})
 }
