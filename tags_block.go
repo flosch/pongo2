@@ -132,6 +132,14 @@ func (t tagBlockInformation) Super(callCtx *ExecutionContext) (*Value, error) {
 	if parentCtx == nil {
 		parentCtx = t.ctx
 	}
+	if err := parentCtx.countSteps(1); err != nil {
+		return valueSafeEmpty, err
+	}
+	ok := parentCtx.enterNested()
+	defer parentCtx.leaveNested()
+	if !ok {
+		return valueSafeEmpty, parentCtx.Error(fmt.Sprintf("maximum block.Super recursion depth reached (max is %v)", maxRenderDepth), nil)
+	}
 	superCtx := acquireChildExecutionContext(parentCtx)
 	defer releaseChildExecutionContext(superCtx)
 	superCtx.Private["block"] = tagBlockInformation{
