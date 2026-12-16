@@ -100,3 +100,54 @@ type errLoader struct{ err error }
 
 func (l *errLoader) Abs(_, name string) string       { return name }
 func (l *errLoader) Get(_ string) (io.Reader, error) { return nil, l.err }
+
+func TestUnifiedParseAndRenderStackDepth(t *testing.T) {
+	t.Run("parse-time nested include chain respects maxParseDepth", func(t *testing.T) {
+		fsys := fstest.MapFS{}
+		for i := range 5 {
+			inner := "ok"
+			if i < 4 {
+				inner = fmt.Sprintf(`{%% include "f%d.html" %%}`, i+1)
+			}
+			src := strings.Repeat("{% if 1 %}", 250) + inner + strings.Repeat("{% endif %}", 250)
+			fsys[fmt.Sprintf("f%d.html", i)] = &fstest.MapFile{Data: []byte(src)}
+		}
+		set := NewSet("nested-parse-include", NewFSLoader(fsys))
+		if _, err := set.FromFile("f0.html"); err == nil || !strings.Contains(err.Error(), "nest") {
+			t.Errorf("got err=%v, want nesting error across included files", err)
+		}
+	})
+
+	t.Run("render-time nested blocks inside recursive macro respect maxRenderDepth", func(t *testing.T) {
+		src := `{% macro m(n) %}{% if n > 0 %}` +
+			strings.Repeat("{% if 1 %}", 200) +
+			`{{ m(n - 1) }}` +
+			strings.Repeat("{% endif %}", 200) +
+			`{% else %}done{% endif %}{% endmacro %}{{ m(6) }}`
+		set := NewSet("nested-render-blocks", &DummyLoader{})
+		tpl, err := set.FromString(src)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if out, err := tpl.Execute(nil); err == nil || !strings.Contains(err.Error(), "recursion depth") {
+			t.Errorf("got out=%q err=%v, want recursion depth error", out, err)
+		}
+	})
+
+	t.Run("render-time nested expressions inside recursive macro respect maxRenderDepth", func(t *testing.T) {
+		src := `{% macro m(n) %}{% if n > 0 %}{% set _ = ` +
+			strings.Repeat("not ", 200) +
+			`m(n - 1) %}{% else %}done{% endif %}{% endmacro %}{{ m(6) }}`
+		set := NewSet("nested-render-exprs", &DummyLoader{})
+		if err := set.SetLimits(Limits{MaxSteps: 50, MaxOutputBytes: 10, MaxValueBytes: 10}); err != nil {
+			t.Fatalf("SetLimits: %v", err)
+		}
+		tpl, err := set.FromString(src)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if out, err := tpl.Execute(nil); err == nil || !strings.Contains(err.Error(), "recursion depth") {
+			t.Errorf("got out=%q err=%v, want recursion depth error", out, err)
+		}
+	})
+}

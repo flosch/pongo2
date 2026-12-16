@@ -91,6 +91,12 @@ type valueEvaluator interface {
 }
 
 func evalValue(e IEvaluator, ctx *ExecutionContext) (Value, error) {
+	if !ctx.enterNested() {
+		ctx.leaveNested()
+		return Value{}, ctx.Error(fmt.Sprintf("maximum render recursion depth reached (max is %v)", maxRenderDepth), e.GetPositionToken())
+	}
+	defer ctx.leaveNested()
+
 	if ve, ok := e.(valueEvaluator); ok {
 		return ve.evaluateVal(ctx)
 	}
@@ -397,11 +403,11 @@ func (vr *variableResolver) resolveVal(ctx *ExecutionContext) (Value, error) {
 func (vr *variableResolver) resolveArrayDefinition(ctx *ExecutionContext) (*Value, error) {
 	items := make([]*Value, 0, len(vr.parts))
 	for _, part := range vr.parts {
-		item, err := part.subscript.Evaluate(ctx)
+		item, err := evalValue(part.subscript, ctx)
 		if err != nil {
 			return nil, err
 		}
-		items = append(items, item)
+		items = append(items, &item)
 	}
 	list := reflect.ValueOf(items)
 	if err := ctx.checkListBytes(list, vr.locationToken); err != nil {
@@ -796,10 +802,11 @@ func (vr *variableResolver) resolveSubscript(
 	current reflect.Value,
 	part *variablePart,
 ) (reflect.Value, bool, error) {
-	sv, err := part.subscript.Evaluate(ctx)
+	svVal, err := evalValue(part.subscript, ctx)
 	if err != nil {
 		return reflect.Value{}, false, err
 	}
+	sv := &svVal
 
 	switch current.Kind() {
 	case reflect.String:
@@ -927,7 +934,7 @@ func (vr *variableResolver) callMacro(ctx *ExecutionContext, fn macroFunc, part 
 	if len(part.namedArgs) > 0 {
 		named = make([]namedValue, len(part.namedArgs))
 		for i, arg := range part.namedArgs {
-			val, err := arg.value.Evaluate(ctx)
+			val, err := evalCallArgPtr(arg.value, ctx)
 			if err != nil {
 				return reflect.Value{}, false, err
 			}
@@ -941,7 +948,7 @@ func (vr *variableResolver) callMacro(ctx *ExecutionContext, fn macroFunc, part 
 // them to buf.
 func evaluateCallArgs(ctx *ExecutionContext, callingArgs []functionCallArgument, buf []*Value) ([]*Value, error) {
 	for _, arg := range callingArgs {
-		val, err := arg.Evaluate(ctx)
+		val, err := evalCallArgPtr(arg, ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -984,7 +991,7 @@ func (vr *variableResolver) prepareCallParameters(
 		var param reflect.Value
 		var err error
 		if fnArg == typeOfValuePtr {
-			pv, evalErr := arg.Evaluate(ctx)
+			pv, evalErr := evalCallArgPtr(arg, ctx)
 			if evalErr != nil {
 				return nil, evalErr
 			}
@@ -1012,7 +1019,21 @@ func (vr *variableResolver) prepareCallParameters(
 	return parameters, nil
 }
 
+func evalCallArgPtr(arg functionCallArgument, ctx *ExecutionContext) (*Value, error) {
+	if !ctx.enterNested() {
+		ctx.leaveNested()
+		return nil, ctx.Error(fmt.Sprintf("maximum render recursion depth reached (max is %v)", maxRenderDepth), nil)
+	}
+	defer ctx.leaveNested()
+	return arg.Evaluate(ctx)
+}
+
 func evalValueArg(arg functionCallArgument, ctx *ExecutionContext) (Value, error) {
+	if !ctx.enterNested() {
+		ctx.leaveNested()
+		return Value{}, ctx.Error(fmt.Sprintf("maximum render recursion depth reached (max is %v)", maxRenderDepth), nil)
+	}
+	defer ctx.leaveNested()
 	if ve, ok := arg.(valueEvaluator); ok {
 		return ve.evaluateVal(ctx)
 	}
