@@ -280,3 +280,55 @@ func (l *countingLoader) Get(path string) (io.Reader, error) {
 	}
 	return strings.NewReader(s), nil
 }
+
+func TestBlockSuperRecursionDepthAndSteps(t *testing.T) {
+	t.Run("aliased block.Super stops at maxRenderDepth without MaxSteps", func(t *testing.T) {
+		fsys := fstest.MapFS{
+			"base.html":  {Data: []byte(`{% block content %}{% block inner %}hi{% endblock %}{% endblock %}`)},
+			"child.html": {Data: []byte(`{% extends "base.html" %}{% block content %}{% set b = block %}{{ b.Super }}{% endblock %}{% block inner %}{{ tick() }}{{ b.Super }}{% endblock %}`)},
+		}
+		set := pongo2.NewSet("super-depth", pongo2.NewFSLoader(fsys))
+		if err := set.BanMethodCalls(); err != nil {
+			t.Fatalf("BanMethodCalls: %v", err)
+		}
+		tpl, err := set.FromFile("child.html")
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		calls := 0
+		_, err = tpl.Execute(pongo2.Context{
+			"tick": func() (string, error) {
+				calls++
+				if calls > 1050 {
+					return "", io.ErrUnexpectedEOF
+				}
+				return "", nil
+			},
+		})
+		if err == nil {
+			t.Fatalf("expected recursion depth error, got nil (calls=%d)", calls)
+		}
+		if !strings.Contains(err.Error(), "recursion depth") {
+			t.Errorf("got error %v (calls=%d), want recursion depth error", err, calls)
+		}
+		if calls > 1000 {
+			t.Errorf("block.Super exceeded maxRenderDepth: calls=%d", calls)
+		}
+	})
+
+	t.Run("block.Super charges MaxSteps", func(t *testing.T) {
+		fsys := fstest.MapFS{
+			"base.html":  {Data: []byte(`{% block content %}base{% endblock %}`)},
+			"child.html": {Data: []byte(`{% extends "base.html" %}{% block content %}{{ block.Super }}{{ block.Super }}{{ block.Super }}{% endblock %}`)},
+		}
+		// Without block.Super charging steps, 1 block + 3 variable nodes + 3 base text nodes = 7 steps.
+		// With block.Super charging 1 step per call, 3 calls require 10 steps, so MaxSteps=8 must fail.
+		tpl, err := limitedSet(t, fsys, pongo2.Limits{MaxSteps: 8}).FromFile("child.html")
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if _, err := tpl.Execute(nil); err == nil || !strings.Contains(err.Error(), "render limit exceeded") {
+			t.Errorf("MaxSteps=8: got %v, want render limit exceeded", err)
+		}
+	})
+}
