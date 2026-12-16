@@ -8,6 +8,7 @@
 
 ### Bug Fixes
 
+- **`pongo2` command (JSON)**: Reject trailing closing delimiters (such as `{"a": 1}}}` or `{"a": 1}]`) after the top-level JSON object instead of silently ignoring them.
 - **Map key lookup (`GetItem`, `[]`, `in`)**: Guard unsigned integer map key conversion in `Value.GetItem` against negative values and overflow wraparound, and safely convert integer keys across integer widths and signedness in map subscript (`m[1]`) and `in` lookups.
 - **`rjust` filter**: Cap the number of added padding spaces (`width - runeCount`) rather than the total target width, matching `ljust` and `center`.
 - **`json_script` filter**: Unwrap `Value` and `*Value` entries nested inside `pongo2.Context`, typed maps (e.g. `map[string]*Value`), and custom map/slice containers instead of serializing them as `{}`.

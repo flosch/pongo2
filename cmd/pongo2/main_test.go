@@ -404,6 +404,20 @@ func TestExitStatus(t *testing.T) {
 			wantErr:  "unexpected data after",
 		},
 		{
+			name:     "trailing closing braces after json value",
+			files:    map[string]string{"t": "", "d.json": `{"a": 1}}}`},
+			args:     []string{"t", "d.json"},
+			wantCode: 1,
+			wantErr:  "unexpected data after",
+		},
+		{
+			name:     "trailing closing bracket after json value",
+			files:    map[string]string{"t": "", "d.json": `{"a": 1}]`},
+			args:     []string{"t", "d.json"},
+			wantCode: 1,
+			wantErr:  "unexpected data after",
+		},
+		{
 			name:     "env line without =",
 			files:    map[string]string{"t": "", "d.env": "A=1\nB\n"},
 			args:     []string{"t", "d.env"},
