@@ -5611,3 +5611,55 @@ func TestFilterAddPreservesSliceElementSafety(t *testing.T) {
 		})
 	}
 }
+
+// TestFilterJSONScriptUnwrapsContextAndTypedMaps ensures json_script unwraps
+// *Value / Value entries nested inside pongo2.Context, typed maps, and slices
+// instead of marshaling them as empty objects {}.
+func TestFilterJSONScriptUnwrapsContextAndTypedMaps(t *testing.T) {
+	t.Parallel()
+	type customMap map[string]any
+
+	cases := []struct {
+		name string
+		in   any
+		want string
+	}{
+		{
+			name: "pongo2.Context with Value and []*Value",
+			in: Context{
+				"msg":  AsValue("hello"),
+				"safe": AsSafeValue("<b>hi</b>"),
+				"nums": []*Value{AsValue(1), AsValue(2)},
+			},
+			want: `<script id="d" type="application/json">{"msg":"hello","nums":[1,2],"safe":"\u003cb\u003ehi\u003c/b\u003e"}</script>`,
+		},
+		{
+			name: "map[string]*Value",
+			in:   map[string]*Value{"k": AsValue("v"), "n": AsValue(42)},
+			want: `<script id="d" type="application/json">{"k":"v","n":42}</script>`,
+		},
+		{
+			name: "custom map type and nested Context slice",
+			in:   customMap{"items": []Context{{"a": AsValue(true)}}},
+			want: `<script id="d" type="application/json">{"items":[{"a":true}]}</script>`,
+		},
+		{
+			name: "map[string][]*Value",
+			in:   map[string][]*Value{"tags": {AsValue("go"), AsValue("pongo2")}},
+			want: `<script id="d" type="application/json">{"tags":["go","pongo2"]}</script>`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := filterJSONScript(AsValue(tc.in), AsValue("d"))
+			if err != nil {
+				t.Fatalf("filterJSONScript: %v", err)
+			}
+			if got.String() != tc.want {
+				t.Errorf("got %q, want %q", got.String(), tc.want)
+			}
+		})
+	}
+}
