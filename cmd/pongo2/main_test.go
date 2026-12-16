@@ -242,6 +242,12 @@ func TestRender(t *testing.T) {
 			args: []string{"sub/main.tpl", "-D", "name=web"},
 			want: "part web",
 		},
+		{
+			name:  "-ban-filter accepts e and escape aliases together",
+			files: map[string]string{"t": "{{ q }}"},
+			args:  []string{"-ban-filter", "e,escape", "-ban-filter", "e", "t", "-D", "q=ok"},
+			want:  "ok",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -511,6 +517,13 @@ func TestExitStatus(t *testing.T) {
 			args:     []string{"-ban-filter", "safe", "t"},
 			wantCode: 1,
 			wantErr:  "Usage of filter 'safe' is not allowed",
+		},
+		{
+			name:     "-ban-filter e,escape bans both aliases",
+			files:    map[string]string{"t": "{{ q|e }}"},
+			args:     []string{"-ban-filter", "e,escape", "t"},
+			wantCode: 1,
+			wantErr:  "Usage of filter 'e' is not allowed",
 		},
 		{
 			name:     "-ban-method-calls refuses methods of values",

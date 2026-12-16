@@ -265,10 +265,10 @@ func loadTemplate(set *pongo2.TemplateSet, name string, stdin io.Reader) (*pongo
 
 // restrict applies the bans and render limits of cfg to set.
 func restrict(set *pongo2.TemplateSet, cfg config) error {
-	if err := ban("-ban-tag", cfg.banTags, set.BanTag); err != nil {
+	if err := ban("-ban-tag", cfg.banTags, nil, set.BanTag); err != nil {
 		return err
 	}
-	if err := ban("-ban-filter", cfg.banFilters, set.BanFilter); err != nil {
+	if err := ban("-ban-filter", cfg.banFilters, canonicalFilterName, set.BanFilter); err != nil {
 		return err
 	}
 	if cfg.banMethodCalls {
@@ -282,12 +282,25 @@ func restrict(set *pongo2.TemplateSet, cfg config) error {
 	return nil
 }
 
+// canonicalFilterName maps built-in filter aliases that BanFilter bans together
+// to one canonical name so listing both in -ban-filter does not fail as a duplicate.
+func canonicalFilterName(name string) string {
+	if name == "e" {
+		return "escape"
+	}
+	return name
+}
+
 // ban calls banFn once for every distinct name in the comma-separated values of flagName.
-func ban(flagName string, values []string, banFn func(string) error) error {
+func ban(flagName string, values []string, normalize func(string) string, banFn func(string) error) error {
 	var names []string
 	for _, v := range values {
 		for name := range strings.SplitSeq(v, ",") {
-			names = append(names, strings.TrimSpace(name))
+			name = strings.TrimSpace(name)
+			if normalize != nil {
+				name = normalize(name)
+			}
+			names = append(names, name)
 		}
 	}
 	slices.Sort(names)
