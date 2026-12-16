@@ -1648,3 +1648,98 @@ func TestIncludeAndSSIDoNotLeakBlockSuper(t *testing.T) {
 		})
 	}
 }
+
+type stashPrivateNode struct {
+	name string
+	save func(any)
+}
+
+func (n *stashPrivateNode) Execute(ctx *ExecutionContext, _ TemplateWriter) error {
+	if n.save != nil {
+		n.save(ctx.Private[n.name])
+	} else {
+		ctx.Shared["stashed_"+n.name] = ctx.Private[n.name]
+	}
+	return nil
+}
+
+type restorePrivateNode struct {
+	name string
+	load func() any
+}
+
+func (n *restorePrivateNode) Execute(ctx *ExecutionContext, _ TemplateWriter) error {
+	if n.load != nil {
+		ctx.Private[n.name] = n.load()
+	} else {
+		ctx.Private[n.name] = ctx.Shared["stashed_"+n.name]
+	}
+	return nil
+}
+
+func TestMacroRetainedPastScopeExitDoesNotPanicOrAliasPool(t *testing.T) {
+	t.Run("retained macro called after with exits does not panic", func(t *testing.T) {
+		set := NewSet("macro-retain-same", DefaultLoader)
+		if err := set.RegisterTag("stash_private", func(_ *Parser, _ *Token, args *Parser) (INodeTag, error) {
+			tok := args.MatchType(TokenString)
+			return &stashPrivateNode{name: tok.Val}, nil
+		}); err != nil {
+			t.Fatalf("RegisterTag stash_private: %v", err)
+		}
+		if err := set.RegisterTag("restore_private", func(_ *Parser, _ *Token, args *Parser) (INodeTag, error) {
+			tok := args.MatchType(TokenString)
+			return &restorePrivateNode{name: tok.Val}, nil
+		}); err != nil {
+			t.Fatalf("RegisterTag restore_private: %v", err)
+		}
+
+		tpl, err := set.FromString(`{% with secret="scoped" %}{% macro leak() %}{{ secret }}{% endmacro %}{% stash_private "leak" %}{% endwith %}{% restore_private "leak" %}{{ leak() }}`)
+		if err != nil {
+			t.Fatalf("FromString: %v", err)
+		}
+		got, err := tpl.Execute(nil)
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if got != "scoped" {
+			t.Errorf("got %q, want %q", got, "scoped")
+		}
+	})
+
+	t.Run("retained macro called in another render does not alias pooled context", func(t *testing.T) {
+		var saved any
+		set := NewSet("macro-retain-cross", DefaultLoader)
+		if err := set.RegisterTag("stash_ext", func(_ *Parser, _ *Token, args *Parser) (INodeTag, error) {
+			tok := args.MatchType(TokenString)
+			return &stashPrivateNode{name: tok.Val, save: func(v any) { saved = v }}, nil
+		}); err != nil {
+			t.Fatalf("RegisterTag stash_ext: %v", err)
+		}
+		if err := set.RegisterTag("restore_ext", func(_ *Parser, _ *Token, args *Parser) (INodeTag, error) {
+			tok := args.MatchType(TokenString)
+			return &restorePrivateNode{name: tok.Val, load: func() any { return saved }}, nil
+		}); err != nil {
+			t.Fatalf("RegisterTag restore_ext: %v", err)
+		}
+
+		tplA, err := set.FromString(`{% with secret="SECRET_A" %}{% macro m() %}{{ secret }}{% endmacro %}{% stash_ext "m" %}{% endwith %}`)
+		if err != nil {
+			t.Fatalf("FromString A: %v", err)
+		}
+		if _, err := tplA.Execute(nil); err != nil {
+			t.Fatalf("Execute A: %v", err)
+		}
+
+		tplB, err := set.FromString(`{% with secret="SECRET_B" %}{% restore_ext "m" %}{{ m() }}{% endwith %}`)
+		if err != nil {
+			t.Fatalf("FromString B: %v", err)
+		}
+		got, err := tplB.Execute(nil)
+		if err != nil {
+			t.Fatalf("Execute B: %v", err)
+		}
+		if got != "SECRET_A" {
+			t.Errorf("got %q, want %q (pooled ExecutionContext aliasing)", got, "SECRET_A")
+		}
+	})
+}

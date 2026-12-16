@@ -144,6 +144,7 @@ func newMacroScope(ctx *ExecutionContext, tpl *Template, seen map[*Template]macr
 // boundFunc returns a callable that runs the macro in a child of defCtx in
 // which the names of scope are defined, honoring the call site's autoescape.
 func (node *tagMacroNode) boundFunc(defCtx *ExecutionContext, scope macroScope) macroFunc {
+	defCtx.retained = true
 	return func(callCtx *ExecutionContext, args []*Value, named []namedValue) (*Value, error) {
 		return node.callNested(callCtx, defCtx, scope, args, named)
 	}
@@ -169,13 +170,13 @@ func (node *tagMacroNode) callNested(callCtx, defCtx *ExecutionContext, scope ma
 // scope and returns the rendered output (marked safe only when autoescaping
 // was active during rendering). It creates an isolated context for execution.
 func (node *tagMacroNode) call(callCtx, defCtx *ExecutionContext, scope macroScope, args []*Value, named []namedValue) (*Value, error) {
-	// Make a context for the macro execution
-	macroCtx, err := acquireChildExecutionContext(defCtx)
+	// Make a context for the macro execution bound to callCtx's active render
+	// state and inheriting template, Public, and Private from defCtx.
+	macroCtx, err := acquireMacroExecutionContext(callCtx, defCtx)
 	if err != nil {
 		return valueSafeEmpty, updateErrorToken(err, callCtx.template, node.position)
 	}
 	defer releaseChildExecutionContext(macroCtx)
-	macroCtx.Autoescape = callCtx.Autoescape
 
 	// An imported macro can call the other macros of its template, like in
 	// Jinja2; arguments still win over them.
