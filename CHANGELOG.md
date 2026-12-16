@@ -4,6 +4,7 @@
 
 ### Security
 
+- **`pongo2` command (YAML duplicate-key DoS)**: Convert `yaml.Node` trees directly in `decodeYAML` with `O(K)` hash-map duplicate-key detection and scalar caching instead of delegating mappings to `yaml/v3`'s `O(K^2)` `uniqueKeys` loop, eliminating quadratic CPU exhaustion on large YAML and stdin JSON objects.
 - **`pongo2` command (YAML alias expansion DoS)**: Decode YAML via `yaml.Node` first and enforce cumulative expanded node and scalar byte budgets across alias dereferences before materializing Go values, preventing quadratic `O(N^2)` live-heap exhaustion via repeated `!!binary` scalar aliases.
 - **`pongo2` command (TOML array nesting)**: Enforce a 128-level array nesting depth limit in `decodeTOML` before `toml.Unmarshal` runs (matching `BurntSushi/toml`'s table nesting cap), preventing unbounded Go call-stack recursion on deeply nested TOML arrays.
 - **`pongo2` command (TOML key-path DoS)**: Pre-scan TOML documents in `decodeTOML` to cap cumulative formatted key-path byte expansion across table headers, keys, arrays, and inline tables before `toml.Unmarshal`, preventing quadratic `O(N^2)` memory and CPU amplification on long single-level table names.
