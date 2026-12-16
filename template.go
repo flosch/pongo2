@@ -401,15 +401,22 @@ func (tpl *Template) executeInRenderWithAutoescape(context Context, writer Templ
 		if err := tpl.registerDefinitions(ctx, parent); err != nil {
 			return err
 		}
-		tpl.markOverriddenDefs(ctx, parent)
+		if err := tpl.markOverriddenDefs(ctx, parent); err != nil {
+			return err
+		}
 	}
 
 	// Run the selected document
 	return parent.root.Execute(ctx, writer)
 }
 
-func (tpl *Template) markOverriddenDefs(ctx *ExecutionContext, stop *Template) {
+func (tpl *Template) markOverriddenDefs(ctx *ExecutionContext, stop *Template) error {
 	for cur := tpl; cur != nil && cur != stop; cur = cur.parent {
+		if len(cur.definitions) > 0 {
+			if err := ctx.countSteps(len(cur.definitions)); err != nil {
+				return err
+			}
+		}
 		for _, def := range cur.definitions {
 			if ctx.overriddenDefs == nil {
 				ctx.overriddenDefs = make(map[string]bool)
@@ -418,12 +425,18 @@ func (tpl *Template) markOverriddenDefs(ctx *ExecutionContext, stop *Template) {
 			case *tagMacroNode:
 				ctx.overriddenDefs[d.name] = true
 			case *tagImportNode:
+				if len(d.macros) > 1 {
+					if err := ctx.countSteps(len(d.macros) - 1); err != nil {
+						return err
+					}
+				}
 				for name := range d.macros {
 					ctx.overriddenDefs[name] = true
 				}
 			}
 		}
 	}
+	return nil
 }
 
 // collectDefinitions records the top-level macros and imports of tpl and which
@@ -480,6 +493,11 @@ func (tpl *Template) registerDefinitions(ctx *ExecutionContext, stop *Template) 
 	}
 	if err := tpl.parent.registerDefinitions(ctx, stop); err != nil {
 		return err
+	}
+	if len(tpl.definitions) > 0 {
+		if err := ctx.countSteps(len(tpl.definitions)); err != nil {
+			return err
+		}
 	}
 	for _, def := range tpl.definitions {
 		if err := def.Execute(ctx, nil); err != nil {
@@ -658,30 +676,33 @@ func (tpl *Template) ExecuteBlocks(context Context, blocks []string) (map[string
 	if lim := tpl.set.getLimits(); lim != (Limits{}) {
 		render = &renderState{limits: lim}
 	}
+	var ctx *ExecutionContext
+	defer func() {
+		if ctx != nil {
+			releaseRootExecutionContext(ctx)
+		}
+	}()
 	for _, t := range parents {
-		var ctx *ExecutionContext
-		var err error
 		for _, blockName := range blocks {
 			if _, ok := result[blockName]; ok {
 				continue
 			}
 			if blockWrapper, ok := t.blocks[blockName]; ok {
-				// assign the context if we haven't done so
+				// assign the context once across all parents
 				if ctx == nil {
+					var err error
 					_, ctx, err = tpl.newContextForExecution(context, render)
 					if err != nil {
 						return nil, err
 					}
 					// No template runs as a whole, so register the macros
-					// and imports of the entire chain for the blocks.
+					// and imports of the entire chain once for all blocks.
 					if err = tpl.registerDefinitions(ctx, nil); err != nil {
-						releaseRootExecutionContext(ctx)
 						return nil, err
 					}
 				}
 				blockCtx, bErr := acquireChildExecutionContext(ctx)
 				if bErr != nil {
-					releaseRootExecutionContext(ctx)
 					return nil, bErr
 				}
 				blockCtx.Private["block"] = tagBlockInformation{
@@ -692,14 +713,10 @@ func (tpl *Template) ExecuteBlocks(context Context, blocks []string) (map[string
 				bErr = blockWrapper.Execute(blockCtx, &sb)
 				releaseChildExecutionContext(blockCtx)
 				if bErr != nil {
-					releaseRootExecutionContext(ctx)
 					return nil, bErr
 				}
 				result[blockName] = sb.String()
 			}
-		}
-		if ctx != nil {
-			releaseRootExecutionContext(ctx)
 		}
 		// We have found all blocks
 		if len(blocks) == len(result) {

@@ -4,6 +4,7 @@
 
 ### Security
 
+- **Definition registration step accounting**: Charge `Limits.MaxSteps` in `registerDefinitions`, `markOverriddenDefs`, `tagImportNode.Execute`, and `newMacroScope`, and register definitions once per `ExecuteBlocks` render instead of repeating per parent template.
 - **Multi-expression tag step accounting**: Charge `Limits.MaxSteps` for each additional expression evaluated in `{% elif %}`, `{% firstof %}`, `{% with %}`, and `{% ifchanged %}` tags so wide expression lists cannot multiply execution work per step.
 - **Child scope copy accounting**: Charge template-defined `Private` map entries against `Limits.MaxSteps` in `acquireChildExecutionContext`, preventing quadratic `O(K*M)` CPU and heap amplification across `{% with %}`, `{% for %}`, `{% macro %}`, and `block.Super` scopes.
 - **Unified parse and render stack depth**: Propagate parser nesting depth across static `{% include %}`, `{% import %}`, and `{% ssi %}` sub-templates under `maxParseDepth`, and account for `NodeWrapper`, expression, subscript, array, and call-argument nesting inside the shared `maxRenderDepth` budget to prevent multiplicative Go stack-frame exhaustion.

@@ -746,7 +746,7 @@ func (c countingFS) Open(name string) (fs.File, error) {
 	if c.onOpen != nil {
 		c.onOpen(name)
 	}
-	return c.FS.Open(name)
+	return c.FS.Open(name) //nolint:wrapcheck // transparent test fs.FS wrapper preserves underlying fs.PathError
 }
 
 func TestLimitsLazyIncludeCanonicalCacheAndParseBudget(t *testing.T) {
@@ -926,4 +926,85 @@ func TestLimitsMultiExprTagsChargeMaxSteps(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLimitsRegisterDefinitionsChargesMaxSteps(t *testing.T) {
+	var macros strings.Builder
+	for i := range 200 {
+		macros.WriteString("{% macro m")
+		macros.WriteString(strconv.Itoa(i))
+		macros.WriteString("() %}x{% endmacro %}")
+	}
+
+	t.Run("standalone ExecuteBlocks charges top-level macros", func(t *testing.T) {
+		set := limitedSet(t, fstest.MapFS{}, pongo2.Limits{MaxSteps: 5})
+		tpl, err := set.FromString(macros.String() + `{% block b %}ok{% endblock %}`)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if _, err := tpl.ExecuteBlocks(nil, []string{"b"}); err == nil || !strings.Contains(err.Error(), "render limit exceeded") {
+			t.Errorf("got err=%v, want render limit exceeded", err)
+		}
+	})
+
+	t.Run("extending Execute charges child top-level macros", func(t *testing.T) {
+		fsys := fstest.MapFS{
+			"base.html":  {Data: []byte(`{% block c %}base{% endblock %}`)},
+			"child.html": {Data: []byte(`{% extends "base.html" %}` + macros.String() + `{% block c %}ok{% endblock %}`)},
+		}
+		tpl, err := limitedSet(t, fsys, pongo2.Limits{MaxSteps: 5}).FromFile("child.html")
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if _, err := tpl.Execute(nil); err == nil || !strings.Contains(err.Error(), "render limit exceeded") {
+			t.Errorf("got err=%v, want render limit exceeded", err)
+		}
+	})
+
+	t.Run("multi-parent ExecuteBlocks charges imported macro bindings", func(t *testing.T) {
+		var lib, impNames strings.Builder
+		for i := range 50 {
+			name := "imp" + strconv.Itoa(i)
+			lib.WriteString("{% macro " + name + "() export %}x{% endmacro %}")
+			if i > 0 {
+				impNames.WriteString(", ")
+			}
+			impNames.WriteString(name)
+		}
+		fsys := fstest.MapFS{
+			"lib.html":   {Data: []byte(lib.String())},
+			"base.html":  {Data: []byte(`{% import "lib.html" ` + impNames.String() + ` %}{% block a %}a{% endblock %}`)},
+			"child.html": {Data: []byte(`{% extends "base.html" %}{% block b %}b{% endblock %}`)},
+		}
+		tpl, err := limitedSet(t, fsys, pongo2.Limits{MaxSteps: 10}).FromFile("child.html")
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if _, err := tpl.ExecuteBlocks(nil, []string{"a", "b"}); err == nil || !strings.Contains(err.Error(), "render limit exceeded") {
+			t.Errorf("got err=%v, want render limit exceeded", err)
+		}
+	})
+
+	t.Run("plain import with many macros charges MaxSteps", func(t *testing.T) {
+		var lib, impNames strings.Builder
+		for i := range 50 {
+			name := "imp" + strconv.Itoa(i)
+			lib.WriteString("{% macro " + name + "() export %}x{% endmacro %}")
+			if i > 0 {
+				impNames.WriteString(", ")
+			}
+			impNames.WriteString(name)
+		}
+		fsys := fstest.MapFS{
+			"lib.html":  {Data: []byte(lib.String())},
+			"main.html": {Data: []byte(`{% import "lib.html" ` + impNames.String() + ` %}ok`)},
+		}
+		tpl, err := limitedSet(t, fsys, pongo2.Limits{MaxSteps: 10}).FromFile("main.html")
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if _, err := tpl.Execute(nil); err == nil || !strings.Contains(err.Error(), "render limit exceeded") {
+			t.Errorf("got err=%v, want render limit exceeded", err)
+		}
+	})
 }
