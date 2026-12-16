@@ -236,3 +236,89 @@ func TestErrorEdgeCases(t *testing.T) {
 		}
 	})
 }
+
+// TestErrorUnwrapPreservedInVariableAndFilterTag ensures variable evaluation
+// and {% filter %} preserve underlying errors for errors.Is/errors.As and do
+// not double-wrap an existing *Error.
+func TestErrorUnwrapPreservedInVariableAndFilterTag(t *testing.T) {
+	t.Parallel()
+	sentinel := errors.New("boom sentinel")
+
+	t.Run("Go function error in variable expression", func(t *testing.T) {
+		t.Parallel()
+		tpl, err := FromString(`{{ fail() }}`)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		_, err = tpl.Execute(Context{
+			"fail": func() (string, error) { return "", sentinel },
+		})
+		if !errors.Is(err, sentinel) {
+			t.Fatalf("errors.Is(%v, sentinel) = false, want true", err)
+		}
+		if strings.Count(err.Error(), "[Error") != 1 {
+			t.Errorf("Error() double-wrapped: %q", err.Error())
+		}
+	})
+
+	t.Run("nested macro error is not double-wrapped", func(t *testing.T) {
+		t.Parallel()
+		tpl, err := FromString(`{% macro m() %}{{ fail() }}{% endmacro %}{{ m() }}`)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		_, err = tpl.Execute(Context{
+			"fail": func() (string, error) { return "", sentinel },
+		})
+		if !errors.Is(err, sentinel) {
+			t.Fatalf("errors.Is(%v, sentinel) = false, want true", err)
+		}
+		if strings.Count(err.Error(), "[Error") != 1 {
+			t.Errorf("Error() double-wrapped: %q", err.Error())
+		}
+	})
+
+	t.Run("filter tag preserves sentinel and avoids double-wrapping", func(t *testing.T) {
+		t.Parallel()
+		set := NewSet("filter-tag-err", &DummyLoader{})
+		if err := set.RegisterFilter("failraw", func(in, param *Value) (*Value, error) {
+			return nil, sentinel
+		}); err != nil {
+			t.Fatalf("RegisterFilter: %v", err)
+		}
+		if err := set.RegisterFilter("failpongo", func(in, param *Value) (*Value, error) {
+			return nil, &Error{Sender: "filter:failpongo", OrigError: sentinel}
+		}); err != nil {
+			t.Fatalf("RegisterFilter: %v", err)
+		}
+
+		for _, src := range []string{
+			`{% filter failraw %}hi{% endfilter %}`,
+			`{% filter failpongo %}hi{% endfilter %}`,
+		} {
+			tpl, err := set.FromString(src)
+			if err != nil {
+				t.Fatalf("parse %q: %v", src, err)
+			}
+			_, err = tpl.Execute(nil)
+			if !errors.Is(err, sentinel) {
+				t.Errorf("%q: errors.Is(%v, sentinel) = false, want true", src, err)
+			}
+			if strings.Count(err.Error(), "[Error") != 1 {
+				t.Errorf("%q: Error() double-wrapped: %q", src, err.Error())
+			}
+		}
+
+		tplBuiltin, err := set.FromString(`{% filter date:"2006" %}not-a-date{% endfilter %}`)
+		if err != nil {
+			t.Fatalf("parse builtin: %v", err)
+		}
+		_, err = tplBuiltin.Execute(nil)
+		if err == nil {
+			t.Fatal("expected error from invalid date filter")
+		}
+		if strings.Count(err.Error(), "[Error") != 1 {
+			t.Errorf("builtin filter tag Error() double-wrapped: %q", err.Error())
+		}
+	})
+}
