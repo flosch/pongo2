@@ -1427,3 +1427,57 @@ func TestCycleSelfReferencingAdvance(t *testing.T) {
 		})
 	}
 }
+
+// TestIncludeWithVariableNamedOnly verifies that {% include ... with only=... %}
+// treats `only=` as a variable assignment rather than the `only` context-isolation
+// modifier, while still honoring a trailing bare `only`.
+func TestIncludeWithVariableNamedOnly(t *testing.T) {
+	t.Parallel()
+	memFS := fstest.MapFS{
+		"part.html": {Data: []byte(`[only={{ only }}|a={{ a }}|outer={{ outer }}]`)},
+	}
+	set := NewSet("include-only-var", NewFSLoader(memFS))
+
+	cases := []struct {
+		name string
+		tpl  string
+		want string
+	}{
+		{
+			name: "only as sole with pair",
+			tpl:  `{% include "part.html" with only=true %}`,
+			want: `[only=True|a=|outer=yes]`,
+		},
+		{
+			name: "only after another with pair",
+			tpl:  `{% include "part.html" with a=1 only="v" %}`,
+			want: `[only=v|a=1|outer=yes]`,
+		},
+		{
+			name: "only variable combined with only modifier",
+			tpl:  `{% include "part.html" with only="v" a=2 only %}`,
+			want: `[only=v|a=2|outer=]`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tpl, err := set.FromString(tc.tpl)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			got, err := tpl.Execute(Context{"outer": "yes"})
+			if err != nil {
+				t.Fatalf("execute: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	if _, err := set.FromString(`{% include "part.html" with only %}`); err == nil {
+		t.Error("expected parse error for 'with only' without key=value pairs")
+	}
+}

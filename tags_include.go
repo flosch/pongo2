@@ -274,7 +274,8 @@ func tagIncludeParser(doc *Parser, start *Token, arguments *Parser) (INodeTag, e
 			return nil, arguments.Error("Expected at least one key=value pair after 'with'.", nil)
 		}
 		for arguments.Remaining() > 0 {
-			if arguments.Match(TokenIdentifier, "only") != nil {
+			if arguments.Peek(TokenIdentifier, "only") != nil && arguments.PeekN(1, TokenSymbol, "=") == nil {
+				arguments.Consume()
 				if len(includeNode.withPairs) == 0 {
 					return nil, arguments.Error("Expected at least one key=value pair after 'with'.", nil)
 				}
