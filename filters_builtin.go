@@ -2171,12 +2171,13 @@ func normalizeNewlines(s string) string {
 
 var (
 	// URL regex matches:
-	// 1. URLs starting with http:// or https://
+	// 1. URLs starting with http:// or https:// at start of text or after whitespace
 	// 2. URLs starting with www. at start of text or after whitespace
 	// 3. Bare domains with common TLDs at start of text or after whitespace
-	filterUrlizeURLRegexp = regexp.MustCompile(`((?:https?://)\S+|(?:^|\s)(?:www\.|[0-9A-Za-z_\-]+\.(?:com|net|org|info|biz|edu|gov|mil|int|co|io|ai|app|dev|me|tv|cc|us|uk|de|fr|es|it|nl|be|at|ch|ru|cn|jp|kr|au|nz|in|br|mx|ca|eu))\S*)`)
-	// Email regex matches dotted/plus/hyphenated local parts and multi-label domains.
-	filterUrlizeEmailRegexp = regexp.MustCompile(`[0-9A-Za-z._%+\-]+@[0-9A-Za-z\-]+(?:\.[0-9A-Za-z\-]+)+`)
+	filterUrlizeURLRegexp = regexp.MustCompile(`(?:^|\s)(?:https?://\S+|(?:www\.|[0-9A-Za-z_\-]+\.(?:com|net|org|info|biz|edu|gov|mil|int|co|io|ai|app|dev|me|tv|cc|us|uk|de|fr|es|it|nl|be|at|ch|ru|cn|jp|kr|au|nz|in|br|mx|ca|eu))\S*)`)
+	// Email regex matches dotted/plus/hyphenated local parts and multi-label domains
+	// at start of text or after whitespace.
+	filterUrlizeEmailRegexp = regexp.MustCompile(`(?:^|\s)[0-9A-Za-z._%+\-]+@[0-9A-Za-z\-]+(?:\.[0-9A-Za-z\-]+)+`)
 )
 
 // filterUrlizeHelper turns URLs and email addresses in input into links. Link
@@ -2185,31 +2186,180 @@ func filterUrlizeHelper(input string, escapeTitle, escapeText bool, trunc, limit
 	if limit > 0 && len(input) > limit {
 		return "", errValueLimitExceeded
 	}
-	maxURLMatches := -1
-	if limit > 0 {
-		// Every URL link emits at least 37 bytes of anchor markup.
-		maxURLMatches = limit/30 + 2
-	}
-	locs := filterUrlizeURLRegexp.FindAllStringIndex(input, maxURLMatches)
-	if limit > 0 && len(locs) == maxURLMatches && len(locs)*30 > limit {
-		return "", errValueLimitExceeded
-	}
-
 	b := valueLimitBuilder{limit: limit}
-	last := 0
-	for _, loc := range locs {
-		if err := urlizeEmailsWrite(&b, input[last:loc[0]], escapeText, trunc, limit); err != nil {
+	if escapeText {
+		if err := urlizeTextWrite(&b, input, escapeTitle, true, trunc, limit); err != nil {
 			return "", err
 		}
-		if err := urlizeURLWrite(&b, input[loc[0]:loc[1]], escapeTitle, trunc); err != nil {
-			return "", err
-		}
-		last = loc[1]
+		return b.String(), nil
 	}
-	if err := urlizeEmailsWrite(&b, input[last:], escapeText, trunc, limit); err != nil {
+	if err := urlizeSafeHTMLWrite(&b, input, escapeTitle, trunc, limit); err != nil {
 		return "", err
 	}
 	return b.String(), nil
+}
+
+func isHTMLTagStart(s string, lt int) bool {
+	if lt+1 >= len(s) {
+		return false
+	}
+	next := s[lt+1]
+	if (next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z') || next == '!' || next == '?' {
+		return true
+	}
+	if next == '/' && lt+2 < len(s) {
+		c := s[lt+2]
+		return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '>'
+	}
+	return false
+}
+
+// scanHTMLTagEnd returns the index immediately after the HTML tag or comment
+// starting at s[start] == '<', respecting comments and quoted attribute values.
+func scanHTMLTagEnd(s string, start int) int {
+	if strings.HasPrefix(s[start:], "<!--") {
+		if end := findHTMLCommentEnd(s, start); end >= 0 {
+			return end + 1
+		}
+		return len(s)
+	}
+	var quote byte
+	for i := start + 1; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '"' || c == '\'' {
+			quote = c
+			continue
+		}
+		if c == '>' {
+			return i + 1
+		}
+	}
+	return len(s)
+}
+
+// findRawElementEnd returns the exclusive end index of the matching closing tag
+// for a raw-text HTML element ("script" or "style") starting at s[start:].
+func findRawElementEnd(s string, start int, tagName string) int {
+	n := len(tagName)
+	for i := start; i < len(s); {
+		rel := strings.IndexByte(s[i:], '<')
+		if rel < 0 {
+			return len(s)
+		}
+		pos := i + rel
+		if pos+2+n <= len(s) && s[pos+1] == '/' && strings.EqualFold(s[pos+2:pos+2+n], tagName) {
+			after := pos + 2 + n
+			if after == len(s) || isHTMLWhitespace(s[after]) || s[after] == '/' || s[after] == '>' {
+				return scanHTMLTagEnd(s, pos)
+			}
+		}
+		i = pos + 1
+	}
+	return len(s)
+}
+
+// urlizeSafeHTMLWrite linkifies plain text nodes outside HTML tags, comments,
+// anchors, scripts, and styles so URLs/emails in attributes are never rewritten.
+func urlizeSafeHTMLWrite(b *valueLimitBuilder, input string, escapeTitle bool, trunc, limit int) error {
+	aDepth := 0
+	textStart := 0
+	for i := 0; i < len(input); {
+		rel := strings.IndexByte(input[i:], '<')
+		if rel < 0 {
+			break
+		}
+		lt := i + rel
+		if !isHTMLTagStart(input, lt) {
+			i = lt + 1
+			continue
+		}
+		if lt > textStart {
+			if err := writeUrlizeSafeSegment(b, input[textStart:lt], aDepth > 0, escapeTitle, trunc, limit); err != nil {
+				return err
+			}
+		}
+		tagEnd := scanHTMLTagEnd(input, lt)
+		if _, err := b.WriteString(input[lt:tagEnd]); err != nil {
+			return err
+		}
+		i = tagEnd
+		textStart = tagEnd
+		if input[lt+1] == '!' || input[lt+1] == '?' {
+			continue
+		}
+		name, isEnd, selfClosing := parseHTMLTag(input[lt+1 : tagEnd])
+		switch name {
+		case "a":
+			if isEnd {
+				if aDepth > 0 {
+					aDepth--
+				}
+			} else if !selfClosing {
+				aDepth++
+			}
+		case "script", "style":
+			if !isEnd && !selfClosing {
+				rawEnd := findRawElementEnd(input, tagEnd, name)
+				if _, err := b.WriteString(input[tagEnd:rawEnd]); err != nil {
+					return err
+				}
+				i = rawEnd
+				textStart = rawEnd
+			}
+		}
+	}
+	if textStart < len(input) {
+		return writeUrlizeSafeSegment(b, input[textStart:], aDepth > 0, escapeTitle, trunc, limit)
+	}
+	return nil
+}
+
+func writeUrlizeSafeSegment(b *valueLimitBuilder, seg string, skipLinkify, escapeTitle bool, trunc, limit int) error {
+	if skipLinkify {
+		_, err := b.WriteString(seg)
+		return err
+	}
+	return urlizeTextWrite(b, seg, escapeTitle, false, trunc, limit)
+}
+
+func urlizeTextWrite(b *valueLimitBuilder, input string, escapeTitle, escapeText bool, trunc, limit int) error {
+	if len(input) == 0 {
+		return nil
+	}
+	remLimit := limit
+	if limit > 0 {
+		remLimit = limit - b.Len()
+		if remLimit <= 0 {
+			return errValueLimitExceeded
+		}
+	}
+	maxURLMatches := -1
+	if remLimit > 0 {
+		// Every URL link emits at least 37 bytes of anchor markup.
+		maxURLMatches = remLimit/30 + 2
+	}
+	locs := filterUrlizeURLRegexp.FindAllStringIndex(input, maxURLMatches)
+	if remLimit > 0 && len(locs) == maxURLMatches && len(locs)*30 > remLimit {
+		return errValueLimitExceeded
+	}
+
+	last := 0
+	for _, loc := range locs {
+		if err := urlizeEmailsWrite(b, input[last:loc[0]], escapeText, trunc, remLimit); err != nil {
+			return err
+		}
+		if err := urlizeURLWrite(b, input[loc[0]:loc[1]], escapeTitle, trunc); err != nil {
+			return err
+		}
+		last = loc[1]
+	}
+	return urlizeEmailsWrite(b, input[last:], escapeText, trunc, remLimit)
 }
 
 // urlizeURLWrite renders a matched URL (preserving any leading whitespace) as a link into b.
@@ -2261,10 +2411,20 @@ func urlizeEmailsWrite(b *valueLimitBuilder, text string, escapeText bool, trunc
 	}
 	last := 0
 	for _, loc := range locs {
-		mail := text[loc[0]:loc[1]]
 		if err := writeHTMLSegment(b, text[last:loc[0]], escapeText); err != nil {
 			return err
 		}
+		raw := text[loc[0]:loc[1]]
+		trimStart := 0
+		for trimStart < len(raw) && isHTMLWhitespace(raw[trimStart]) {
+			trimStart++
+		}
+		if trimStart > 0 {
+			if _, err := b.WriteString(raw[:trimStart]); err != nil {
+				return err
+			}
+		}
+		mail := raw[trimStart:]
 		if _, err := b.WriteString(`<a href="mailto:`); err != nil {
 			return err
 		}

@@ -5026,6 +5026,95 @@ func TestFilterUrlizeEscapesUnsafeInput(t *testing.T) {
 	})
 }
 
+func TestFilterUrlizeSafeHTMLSkipsTagsAndAttributes(t *testing.T) {
+	t.Parallel()
+	const (
+		httpURL  = "http://example.test/title=injected//"
+		httpsURL = "https://example.test/title=injected//"
+		email    = "user@example.test"
+	)
+
+	cases := []struct {
+		name   string
+		tpl    string
+		ctx    Context
+		limits Limits
+		want   string
+	}{
+		{
+			name: "filter urlize skips double-quoted http attribute",
+			tpl:  `{% filter urlize %}<input value="{{ u }}">{% endfilter %}`,
+			ctx:  Context{"u": httpURL},
+			want: `<input value="http://example.test/title=injected//">`,
+		},
+		{
+			name: "filter urlize skips double-quoted https attribute",
+			tpl:  `{% filter urlize %}<input value="{{ u }}">{% endfilter %}`,
+			ctx:  Context{"u": httpsURL},
+			want: `<input value="https://example.test/title=injected//">`,
+		},
+		{
+			name: "filter urlize skips double-quoted email attribute",
+			tpl:  `{% filter urlize %}<input value="{{ u }}">{% endfilter %}`,
+			ctx:  Context{"u": email},
+			want: `<input value="user@example.test">`,
+		},
+		{
+			name: "filter urlizetrunc skips double-quoted attribute",
+			tpl:  `{% filter urlizetrunc:20 %}<input value="{{ u }}">{% endfilter %}`,
+			ctx:  Context{"u": httpURL},
+			want: `<input value="http://example.test/title=injected//">`,
+		},
+		{
+			name: "filter urlize skips existing anchor href and body",
+			tpl:  `{% filter urlize %}<a href="{{ u }}">http://example.test</a>{% endfilter %}`,
+			ctx:  Context{"u": httpURL},
+			want: `<a href="http://example.test/title=injected//">http://example.test</a>`,
+		},
+		{
+			name: "safe HTML piped to urlize skips tag attributes",
+			tpl:  `{{ html|urlize }}`,
+			ctx:  Context{"html": AsSafeValue(`<input value="` + httpURL + `">`)},
+			want: `<input value="http://example.test/title=injected//">`,
+		},
+		{
+			name:   "safe HTML with MaxValueBytes skips tag attributes",
+			tpl:    `{% filter urlize %}<input value="{{ u }}">{% endfilter %}`,
+			ctx:    Context{"u": httpURL},
+			limits: Limits{MaxValueBytes: 1024},
+			want:   `<input value="http://example.test/title=injected//">`,
+		},
+		{
+			name: "filter urlize skips script, style, and comments while linkifying outer text",
+			tpl:  `{% filter urlize %}<script>var u = "http://skip.test";</script><style>/* http://skip.test */</style><!-- http://skip.test --><p><b>http://ok.test</b> user@example.test</p>{% endfilter %}`,
+			want: `<script>var u = "http://skip.test";</script><style>/* http://skip.test */</style><!-- http://skip.test --><p><b><a href="http://ok.test" rel="nofollow">http://ok.test</a></b> <a href="mailto:user@example.test">user@example.test</a></p>`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			set := NewSet("urlize-safe-html", DefaultLoader)
+			if tc.limits != (Limits{}) {
+				if err := set.SetLimits(tc.limits); err != nil {
+					t.Fatalf("SetLimits: %v", err)
+				}
+			}
+			tpl, err := set.FromString(tc.tpl)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			got, err := tpl.Execute(tc.ctx)
+			if err != nil {
+				t.Fatalf("Execute: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("got  %q\nwant %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // TestFilterSafeOnlyMarksStrings ensures |safe on a map or struct does not make
 // the fields read through it bypass autoescape.
 func TestFilterSafeOnlyMarksStrings(t *testing.T) {

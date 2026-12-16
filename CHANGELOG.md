@@ -9,6 +9,7 @@
 
 ### Security
 
+- **`urlize` / `urlizetrunc` HTML-tag safety**: Skip existing HTML tags, comments, anchors, `<script>`, and `<style>` elements when linkifying safe HTML or `{% filter urlize %}` / `{% filter urlizetrunc %}` blocks, and require start-of-text or whitespace before `https?://` and email matches, preventing double-quoted HTML attribute breakout XSS.
 - **`unordered_list` container safety**: Stop propagating a safe marking on an outer slice or array to its elements in `unordered_list` (route `{% autoescape off %}` through `unescapedFilters` instead), so `AsSafeValue([]string{...})|unordered_list` still HTML-escapes individual untrusted items while preserving explicitly safe elements.
 - **Static `{% include %}` / `{% extends %}` isolation**: Prevent static `{% include %}` from binding to an in-flight `{% extends %}` parent template whose `.child` link is mutated, avoid memoizing sub-templates bound to outer in-flight ancestors in `compile.parsed`, and apply `whitespaceOnce` along `.child` chains in `newContextForExecution`, preventing cross-branch block leakage and concurrent `TrimBlocks`/`LStripBlocks` data races.
 - **Definition registration step accounting**: Charge `Limits.MaxSteps` in `registerDefinitions`, `markOverriddenDefs`, `tagImportNode.Execute`, and `newMacroScope`, and register definitions once per `ExecuteBlocks` render instead of repeating per parent template.
