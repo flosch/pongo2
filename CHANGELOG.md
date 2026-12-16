@@ -14,6 +14,7 @@
 
 ### Bug Fixes
 
+- **Parser**: Fold unary `+` on numeric literals symmetrically with unary `-` in expressions (e.g. `+1.5|floatformat:1`, `+0|default:"x"`) and accept `+` numeric literals as filter arguments (e.g. `5|add:+3`).
 - **`add` filter**: Preserve per-element safe markings (e.g. from `safeseq`) when concatenating slices or arrays instead of unwrapping elements to plain `any`.
 - **`striptags` filter**: Match HTML comments (`<!--...-->`, `<!-->`, `<!--->`) before general tag quote scanning so quotes or `>` inside comments do not swallow surrounding text or stop comment stripping early.
 - **`{% spaceless %}`**: Scan HTML comments to `-->` (including abrupt HTML5 comments `<!-->` and `<!--->`) without entering attribute quote mode so apostrophes or `>` inside comments do not break whitespace stripping.
