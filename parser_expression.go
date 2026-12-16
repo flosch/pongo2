@@ -538,9 +538,10 @@ func (p *Parser) peekNumberFollowedByPower() bool {
 	return p.PeekN(offset, TokenSymbol, "^") != nil
 }
 
-// parseUnary parses unary '+' / '-' expressions. A negative number literal not
+// parseUnary parses unary '+' / '-' expressions. A signed number literal not
 // directly serving as the base of '^' is folded into the literal so filters
-// such as -5|add:10 receive -5, while -2 ^ 2 parses as -(2 ^ 2).
+// such as -5|add:10 and +1.5|floatformat:1 receive the signed number, while
+// -2 ^ 2 parses as -(2 ^ 2).
 func (p *Parser) parseUnary() (IEvaluator, error) {
 	defer p.restoreNesting(p.depth)
 
@@ -548,10 +549,14 @@ func (p *Parser) parseUnary() (IEvaluator, error) {
 		if err := p.enterNesting(); err != nil {
 			return nil, err
 		}
-		if sign.Val == "-" && p.PeekTypeN(0, TokenNumber) != nil && !p.peekNumberFollowedByPower() {
+		if p.PeekTypeN(0, TokenNumber) != nil && !p.peekNumberFollowedByPower() {
 			numTok := p.Current()
 			p.Consume()
-			lit, err := p.parseNumberLiteral(-1, numTok, sign)
+			signFactor := 1
+			if sign.Val == "-" {
+				signFactor = -1
+			}
+			lit, err := p.parseNumberLiteral(signFactor, numTok, sign)
 			if err != nil {
 				return nil, err
 			}

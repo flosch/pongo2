@@ -1325,15 +1325,19 @@ func (p *Parser) parseVariableOrLiteral() (IEvaluator, error) {
 			// Parsing an array literal [expr {, expr}]
 			return p.parseArray()
 		}
-		if t.Val == "-" {
-			// Negative number literal
-			p.Consume() // consume '-'
+		if t.Val == "-" || t.Val == "+" {
+			// Signed number literal (e.g. filter arguments like |add:+3 or |add:-1.5)
+			sign := 1
+			if t.Val == "-" {
+				sign = -1
+			}
+			p.Consume() // consume sign
 			t2 := p.Current()
 			if t2 == nil || t2.Typ != TokenNumber {
-				return nil, p.Error("Expected a number after '-'.", t)
+				return nil, p.Error(fmt.Sprintf("Expected a number after '%s'.", t.Val), t)
 			}
 			p.Consume() // consume the number
-			return p.parseNumberLiteral(-1, t2, t)
+			return p.parseNumberLiteral(sign, t2, t)
 		}
 	default:
 		// Identifiers are resolved below; other tokens are rejected there.

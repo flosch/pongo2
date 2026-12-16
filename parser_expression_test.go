@@ -86,3 +86,38 @@ func TestParserExpressionFixes(t *testing.T) {
 		}
 	})
 }
+
+// TestUnaryPlusNumericLiterals ensures unary '+' on integer and float literals
+// folds symmetrically with unary '-' for filters and filter arguments.
+func TestUnaryPlusNumericLiterals(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		tpl  string
+		want string
+	}{
+		{name: "positive float with floatformat", tpl: `{{ +1.5|floatformat:1 }}`, want: "1.5"},
+		{name: "positive int with stringformat", tpl: `{{ +5|stringformat:"%d" }}`, want: "5"},
+		{name: "positive zero with default", tpl: `{{ +0|default:"x" }}`, want: "x"},
+		{name: "positive literal as filter arg", tpl: `{{ 5|add:+3 }}`, want: "8"},
+		{name: "positive float literal as filter arg", tpl: `{{ 1.5|add:+2.5 }}`, want: "4.000000"},
+		{name: "positive literal with power", tpl: `{{ +2 ^ 2 }}`, want: "4.000000"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tpl, err := FromString(tc.tpl)
+			if err != nil {
+				t.Fatalf("parse(%q): %v", tc.tpl, err)
+			}
+			got, err := tpl.Execute(nil)
+			if err != nil {
+				t.Fatalf("execute(%q): %v", tc.tpl, err)
+			}
+			if got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
