@@ -137,7 +137,7 @@ func (node *tagIncludeNode) Execute(ctx *ExecutionContext, writer TemplateWriter
 				maxBytes = rem
 			}
 			var parseErr error
-			includedTpl, parseErr = set.parseTemplateFileWithLimit(set.errorFilename(node.base, name), resolvedName, fd, nil, maxBytes)
+			includedTpl, parseErr = set.parseTemplateFileWithLimit(set.errorFilename(node.base, name), resolvedName, fd, nil, maxBytes, false)
 			if parseErr != nil {
 				return parseErr
 			}
@@ -187,10 +187,16 @@ func (node *tagIncludeNode) parseStatic(doc *Parser, filenameToken *Token) (bool
 	node.filename = includedFilename
 
 	// Check if this template is currently being parsed (recursive include).
-	// Bind directly to the ancestor Template so execution does not re-read and
-	// re-parse the file on every recursive call.
-	if ancestor := doc.template.findLoading(includedFilename); ancestor != nil {
+	// Bind directly to a shareable ancestor Template so execution does not
+	// re-read and re-parse the file on every recursive call, but never bind to
+	// an {% extends %} parent whose .child link will be mutated by its child.
+	if ancestor := doc.template.findLoading(includedFilename); ancestor != nil && !ancestor.extendsParent {
 		node.tpl = ancestor
+		if ancestor != doc.template {
+			for cur := doc.template; cur != nil && cur != ancestor; cur = cur.loadedBy {
+				cur.boundToLoading = true
+			}
+		}
 		if err := closeTemplateFile(fd); err != nil {
 			return false, updateErrorToken(&Error{
 				Filename:  includedFilename,
@@ -234,7 +240,7 @@ func (node *tagIncludeNode) parseStatic(doc *Parser, filenameToken *Token) (bool
 	if err != nil {
 		return false, updateErrorToken(err, doc.template, filenameToken)
 	}
-	if doc.template.compile != nil {
+	if doc.template.compile != nil && !includedTpl.boundToLoading {
 		doc.template.compile.parsed[includedFilename] = includedTpl
 	}
 	node.tpl = includedTpl

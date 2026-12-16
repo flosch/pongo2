@@ -638,11 +638,11 @@ func (set *TemplateSet) fromFileLoadedBy(tpl *Template, filename string, shareab
 			return cached, nil
 		}
 	}
-	sub, err := set.parseTemplateFile(errorFilename, resolvedName, fd, tpl)
+	sub, err := set.parseTemplateFileFor(errorFilename, resolvedName, fd, tpl, !shareable)
 	if err != nil {
 		return nil, err
 	}
-	if shareable && tpl.compile != nil {
+	if shareable && tpl.compile != nil && !sub.boundToLoading {
 		tpl.compile.parsed[resolvedName] = sub
 	}
 	return sub, nil
@@ -675,12 +675,16 @@ func (set *TemplateSet) errorFilename(base *Template, filename string) string {
 // resolvedName loaded by the template loadedBy (nil for none), reporting
 // errors for filename.
 func (set *TemplateSet) parseTemplateFile(filename, resolvedName string, fd io.Reader, loadedBy *Template) (*Template, error) {
-	return set.parseTemplateFileWithLimit(filename, resolvedName, fd, loadedBy, 0)
+	return set.parseTemplateFileFor(filename, resolvedName, fd, loadedBy, false)
+}
+
+func (set *TemplateSet) parseTemplateFileFor(filename, resolvedName string, fd io.Reader, loadedBy *Template, extendsParent bool) (*Template, error) {
+	return set.parseTemplateFileWithLimit(filename, resolvedName, fd, loadedBy, 0, extendsParent)
 }
 
 // parseTemplateFileWithLimit behaves like parseTemplateFile but rejects sources
 // exceeding maxBytes (when maxBytes > 0) before buffering the entire reader.
-func (set *TemplateSet) parseTemplateFileWithLimit(filename, resolvedName string, fd io.Reader, loadedBy *Template, maxBytes int) (*Template, error) {
+func (set *TemplateSet) parseTemplateFileWithLimit(filename, resolvedName string, fd io.Reader, loadedBy *Template, maxBytes int, extendsParent bool) (*Template, error) {
 	reader := fd
 	if maxBytes > 0 {
 		limit := int64(maxBytes)
@@ -708,7 +712,7 @@ func (set *TemplateSet) parseTemplateFileWithLimit(filename, resolvedName string
 		}
 	}
 
-	return newTemplate(set, templateSource{name: resolvedName, src: buf, loadedBy: loadedBy})
+	return newTemplate(set, templateSource{name: resolvedName, src: buf, loadedBy: loadedBy, extendsParent: extendsParent})
 }
 
 // closeTemplateFile closes fd if the loader returned an io.Closer.
