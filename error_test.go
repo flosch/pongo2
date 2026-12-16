@@ -2,12 +2,24 @@ package pongo2
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
+	"testing/iotest"
 )
+
+type erringReaderLoader struct {
+	err error
+}
+
+func (l erringReaderLoader) Abs(_, name string) string { return name }
+
+func (l erringReaderLoader) Get(_ string) (io.Reader, error) {
+	return iotest.ErrReader(l.err), nil
+}
 
 func TestErrorUnwrap(t *testing.T) {
 	origErr := errors.New("original error")
@@ -203,18 +215,33 @@ func TestErrorEdgeCases(t *testing.T) {
 		_ = e.updateFromTokenIfNeeded(nil, nil)
 	})
 
-	t.Run("RawLine reports scanner error on lines exceeding scanner limit", func(t *testing.T) {
+	t.Run("RawLine supports lines exceeding 64 KiB", func(t *testing.T) {
 		longLine := strings.Repeat("a", 70*1024)
-		fs := fstest.MapFS{"long.tpl": {Data: []byte(longLine)}}
+		fs := fstest.MapFS{"long.tpl": {Data: []byte("first\r\n" + longLine + "\r\nthird")}}
 		set := NewSet("err-long", NewFSLoader(fs))
 		tpl, err := set.FromFile("long.tpl")
 		if err != nil {
 			t.Fatalf("FromFile: %v", err)
 		}
-		e := &Error{Template: tpl, Filename: "long.tpl", Line: 1}
-		_, _, rawErr := e.RawLine()
-		if rawErr == nil {
-			t.Error("expected scanner error for 70 KiB line, got nil")
+		e := &Error{Template: tpl, Filename: "long.tpl", Line: 2}
+		line, ok, rawErr := e.RawLine()
+		if rawErr != nil || !ok || line != longLine {
+			t.Errorf("RawLine() = (len=%d, %v, %v), want (len=%d, true, nil)", len(line), ok, rawErr, len(longLine))
+		}
+	})
+
+	t.Run("RawLine reports reader error", func(t *testing.T) {
+		readBoom := errors.New("disk read failed")
+		loader := erringReaderLoader{err: readBoom}
+		set := NewSet("err-read", loader)
+		tpl, err := set.FromString("ok")
+		if err != nil {
+			t.Fatalf("FromString: %v", err)
+		}
+		e := &Error{Template: tpl, Filename: "broken.tpl", Line: 1}
+		_, ok, rawErr := e.RawLine()
+		if ok || !errors.Is(rawErr, readBoom) {
+			t.Errorf("RawLine() = (_, %v, %v), want (false, wrapping %v)", ok, rawErr, readBoom)
 		}
 	})
 
