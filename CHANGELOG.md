@@ -9,6 +9,7 @@
 
 ### Bug Fixes
 
+- **`Value.String`**: Guard against panics when formatting pointers to structs with nil embedded `fmt.Stringer` pointers and structs or pointers with nil embedded `fmt.Stringer` interfaces.
 - **`LStripBlocks`** now preserves mid-line spaces and tabs before a block tag, including the space in `{{ name }} {% if show %}Smith{% endif %}`.
 
 ## v8.0.1

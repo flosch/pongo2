@@ -298,10 +298,14 @@ func (v *Value) String() string {
 }
 
 // safeStringer calls ut.Interface().(fmt.Stringer).String(), guarding against
-// the Go runtime wrapper panic when a struct embeds a nil pointer whose element
-// type promotes a value-receiver String() method.
+// the Go runtime wrapper panic when a struct (or pointer to struct) embeds a
+// nil pointer or nil interface whose type promotes a String() method.
 func safeStringer(ut reflect.Value) (out string) {
-	if ut.Kind() == reflect.Struct && hasNilEmbeddedValueStringer(ut, 0) {
+	sv := ut
+	if sv.Kind() == reflect.Pointer && !sv.IsNil() {
+		sv = sv.Elem()
+	}
+	if sv.Kind() == reflect.Struct && hasNilEmbeddedValueStringer(sv, 0) {
 		defer func() {
 			if recover() != nil {
 				out = ""
@@ -312,8 +316,8 @@ func safeStringer(ut reflect.Value) (out string) {
 }
 
 // hasNilEmbeddedValueStringer reports whether struct value v has a nil
-// anonymous pointer field (directly or through nested embedded structs) whose
-// element type implements fmt.Stringer.
+// anonymous pointer or interface field (directly or through nested embedded
+// structs) whose type implements fmt.Stringer.
 func hasNilEmbeddedValueStringer(v reflect.Value, depth int) bool {
 	if depth >= maxDerefDepth || v.Kind() != reflect.Struct {
 		return false
@@ -336,12 +340,26 @@ func hasNilEmbeddedValueStringer(v reflect.Value, depth int) bool {
 			if fv.Elem().Kind() == reflect.Struct && hasNilEmbeddedValueStringer(fv.Elem(), depth+1) {
 				return true
 			}
+		case reflect.Interface:
+			if fv.IsNil() {
+				if sf.Type.Implements(typeOfStringer) {
+					return true
+				}
+				continue
+			}
+			ev := fv.Elem()
+			if ev.Kind() == reflect.Pointer && !ev.IsNil() {
+				ev = ev.Elem()
+			}
+			if ev.Kind() == reflect.Struct && hasNilEmbeddedValueStringer(ev, depth+1) {
+				return true
+			}
 		case reflect.Struct:
 			if hasNilEmbeddedValueStringer(fv, depth+1) {
 				return true
 			}
 		default:
-			// Non-struct, non-pointer anonymous fields cannot be nil pointers.
+			// Non-struct, non-pointer, non-interface anonymous fields cannot be nil.
 		}
 	}
 	return false
