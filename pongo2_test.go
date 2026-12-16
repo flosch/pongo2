@@ -59,7 +59,7 @@ func TestMisc(t *testing.T) {
 	mustPanicMatch(
 		t,
 		func() { pongo2.Must(testSuite2.FromFile("template_tests/inheritance/base2.tpl")) },
-		`\[Error \(where: fromfile\) in .*template_tests[/\\]inheritance[/\\]doesnotexist.tpl | Line 1 Col 12 near 'doesnotexist.tpl'\] open .*template_tests[/\\]inheritance[/\\]doesnotexist.tpl: no such file or directory`,
+		`\[Error \(where: fromfile\) in .*template_tests[/\\]inheritance[/\\]doesnotexist.tpl\] .*open .*template_tests[/\\]inheritance[/\\]doesnotexist.tpl: no such file or directory`,
 	)
 
 	// Context

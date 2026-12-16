@@ -75,6 +75,11 @@ type Template struct {
 	// is used in error messages and for template caching in the TemplateSet.
 	name string
 
+	// loader is the TemplateLoader that originally loaded this file template,
+	// or nil for string templates. Error.RawLine reads through it directly so
+	// multi-loader sets do not re-resolve fallback templates via an earlier loader.
+	loader TemplateLoader
+
 	// size is the length of the template source in bytes. Used to estimate
 	// output buffer sizes (templates typically expand ~30% during rendering).
 	size int
@@ -176,11 +181,12 @@ func newTemplateString(set *TemplateSet, tpl []byte) (*Template, error) {
 
 // templateSource describes the source of a template to compile.
 type templateSource struct {
-	name          string    // file path, or "<string>" for string templates
-	isTplString   bool      // true if created from a string instead of a file
-	src           []byte    // raw template source
-	loadedBy      *Template // template whose parsing loads this one, if any
-	extendsParent bool      // true when loaded as an {% extends %} parent
+	name          string         // file path, or "<string>" for string templates
+	isTplString   bool           // true if created from a string instead of a file
+	src           []byte         // raw template source
+	loadedBy      *Template      // template whose parsing loads this one, if any
+	extendsParent bool           // true when loaded as an {% extends %} parent
+	loader        TemplateLoader // loader that opened this template, if any
 }
 
 // loadDepth returns the number of templates in the active loadedBy chain.
@@ -244,6 +250,7 @@ func newTemplate(set *TemplateSet, ts templateSource) (*Template, error) {
 		set:            set,
 		isTplString:    ts.isTplString,
 		name:           ts.name,
+		loader:         ts.loader,
 		loadedBy:       ts.loadedBy,
 		extendsParent:  ts.extendsParent,
 		parseDepth:     initialDepth,

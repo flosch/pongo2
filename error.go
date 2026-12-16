@@ -29,8 +29,10 @@ type Error struct {
 // updateFromTokenIfNeeded updates the error with template and token information
 // if they haven't been set yet. This helps provide better error location context.
 func (e *Error) updateFromTokenIfNeeded(template *Template, t *Token) *Error {
-	if e.Template == nil {
-		e.Template = template
+	if e.Template == nil && template != nil {
+		if e.Filename == "" || template.name == "" || e.Filename == template.name {
+			e.Template = template
+		}
 	}
 
 	if e.Filename == "" {
@@ -42,10 +44,12 @@ func (e *Error) updateFromTokenIfNeeded(template *Template, t *Token) *Error {
 	}
 
 	if e.Token == nil && t != nil {
-		e.Token = t
-		if e.Line <= 0 {
-			e.Line = t.Line
-			e.Column = t.Col
+		if e.Filename == "" || t.Filename == "" || e.Filename == t.Filename {
+			e.Token = t
+			if e.Line <= 0 {
+				e.Line = t.Line
+				e.Column = t.Col
+			}
 		}
 	}
 
@@ -107,6 +111,25 @@ func truncateErrorToken(val string) string {
 	return val
 }
 
+// rawLineLoader returns the TemplateLoader that originally loaded e.Filename
+// along e.Template's inheritance chain, if recorded.
+func (e *Error) rawLineLoader() TemplateLoader {
+	if e.Template == nil {
+		return nil
+	}
+	for t := e.Template; t != nil; t = t.parent {
+		if t.loader != nil && t.name == e.Filename {
+			return t.loader
+		}
+	}
+	for t := e.Template.child; t != nil; t = t.child {
+		if t.loader != nil && t.name == e.Filename {
+			return t.loader
+		}
+	}
+	return nil
+}
+
 // RawLine returns the affected line from the original template, read through the template's loader.
 func (e *Error) RawLine() (line string, available bool, outErr error) {
 	// Without a template there is no loader to read through, and the file
@@ -115,11 +138,22 @@ func (e *Error) RawLine() (line string, available bool, outErr error) {
 		return "", false, nil
 	}
 
-	// Filename is already the name the loader resolved (it may belong to another
-	// template, e.g. a base template), so it is not resolved relative to Template again.
-	_, _, reader, err := e.Template.set.resolveTemplate(nil, e.Filename)
-	if err != nil {
-		return "", false, err
+	var (
+		reader io.Reader
+		err    error
+	)
+	if loader := e.rawLineLoader(); loader != nil {
+		reader, err = loader.Get(e.Filename)
+		if err != nil {
+			return "", false, fmt.Errorf("unable to resolve template: %w", err)
+		}
+	} else {
+		// Filename is already the name the loader resolved (it may belong to another
+		// template, e.g. a base template), so it is not resolved relative to Template again.
+		_, _, reader, err = e.Template.set.resolveTemplate(nil, e.Filename)
+		if err != nil {
+			return "", false, err
+		}
 	}
 	if closer, ok := reader.(io.Closer); ok {
 		defer func() {
