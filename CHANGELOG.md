@@ -14,6 +14,7 @@
 
 ### Bug Fixes
 
+- **`Value.EqualValueTo`**: Compare defined `string` and `bool` types (such as Go enum types) by their underlying values so `==` and `!=` match string literals, boolean literals, and ordered comparisons.
 - **`TemplateSet.FromCache`**: Track a cache invalidation generation so an in-flight compilation cannot repopulate stale or miskeyed entries after a concurrent `CleanCache` or `AddLoader`.
 - **`Template.Options`**: Avoid panicking during template execution when `Template.Options` is set to `nil`.
 - **Method calls**: Guard against panics when calling promoted value-receiver or interface methods through nil embedded pointers or interfaces on structs and pointers to structs.
