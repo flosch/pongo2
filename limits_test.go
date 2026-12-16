@@ -677,3 +677,61 @@ func TestImportDiamondDAGMemoizedAndBounded(t *testing.T) {
 		}
 	})
 }
+
+func TestLimitsDictsortChargesMaxSteps(t *testing.T) {
+	items := make([]map[string]int, 1000)
+	for i := range items {
+		items[i] = map[string]int{"k": 1000 - i}
+	}
+
+	for _, tc := range []struct {
+		name   string
+		src    string
+		limits pongo2.Limits
+		ctx    pongo2.Context
+	}{
+		{
+			name:   "dictsort with MaxValueBytes unset",
+			src:    `{{ items|dictsort:"k"|length }}`,
+			limits: pongo2.Limits{MaxSteps: 500},
+			ctx:    pongo2.Context{"items": items},
+		},
+		{
+			name:   "dictsortreversed with MaxValueBytes unset",
+			src:    `{{ items|dictsortreversed:"k"|length }}`,
+			limits: pongo2.Limits{MaxSteps: 500},
+			ctx:    pongo2.Context{"items": items},
+		},
+		{
+			name:   "zero-context doubled list dictsort",
+			src:    `{% set l = [1] %}{% for i in "0123456789ab" %}{% set l = l|add:l %}{% if forloop.Last %}{{ l|dictsort:"k"|length }}{% endif %}{% endfor %}`,
+			limits: pongo2.Limits{MaxSteps: 80, MaxOutputBytes: 100, MaxValueBytes: 5000},
+			ctx:    nil,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tpl, err := limitedSet(t, fstest.MapFS{}, tc.limits).FromString(tc.src)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			if _, err := tpl.Execute(tc.ctx); err == nil || !strings.Contains(err.Error(), "render limit exceeded") {
+				t.Errorf("got err=%v, want render limit exceeded", err)
+			}
+		})
+	}
+
+	t.Run("small slice succeeds within MaxSteps", func(t *testing.T) {
+		small := []map[string]int{{"k": 3}, {"k": 1}, {"k": 2}}
+		tpl, err := limitedSet(t, fstest.MapFS{}, pongo2.Limits{MaxSteps: 20}).FromString(`{% for x in items|dictsort:"k" %}{{ x.k }}{% endfor %}`)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		out, err := tpl.Execute(pongo2.Context{"items": small})
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if out != "123" {
+			t.Errorf("got %q, want %q", out, "123")
+		}
+	})
+}

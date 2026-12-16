@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/bits"
 	"reflect"
 	"strconv"
 	"strings"
@@ -526,6 +527,18 @@ func (ctx *ExecutionContext) applyFilter(name string, fn FilterFunction, in, par
 		!ctx.template.set.isFilterReplaced("urlize") &&
 		(ctx.template.set.isFilterBanned("safe") || ctx.template.set.isTagBanned("autoescape")) {
 		return nil, ctx.Error("disabling escaping in filter 'urlize' is not allowed (sandbox restriction active)", token)
+	}
+	if (name == "dictsort" || name == "dictsortreversed") && !ctx.template.set.isFilterReplaced(name) &&
+		ctx.render.limits.MaxSteps > 0 && in.IsSliceOrArray() {
+		if n := in.Len(); n > 1 {
+			logN := max(1, bits.Len(uint(n))-1)
+			if n > math.MaxInt/logN {
+				return nil, ctx.stepLimitError()
+			}
+			if err := ctx.countSteps(n * logN); err != nil {
+				return nil, err
+			}
+		}
 	}
 	limit := ctx.render.limits.MaxValueBytes
 	if limit <= 0 {
