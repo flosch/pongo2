@@ -618,12 +618,19 @@ func (v *Value) Contains(other *Value) bool {
 		if !otherResolved.IsValid() || !otherResolved.Comparable() {
 			return false
 		}
-		// Ensure that map key type is equal to the resolved other type.
-		if baseValue.Type().Key() != otherResolved.Type() {
+		// Match assignable keys (including interface map keys) and defined string keys.
+		keyType := baseValue.Type().Key()
+		var mapKey reflect.Value
+		switch {
+		case otherResolved.Type().AssignableTo(keyType):
+			mapKey = otherResolved
+		case keyType.Kind() == reflect.String && otherResolved.Kind() == reflect.String:
+			mapKey = otherResolved.Convert(keyType)
+		default:
 			return false
 		}
 
-		mapValue := baseValue.MapIndex(otherResolved)
+		mapValue := baseValue.MapIndex(mapKey)
 		return mapValue.IsValid()
 	case reflect.String:
 		return strings.Contains(baseValue.String(), other.String())
