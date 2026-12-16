@@ -73,6 +73,7 @@ type TemplateSet struct {
 
 	// Template cache (for FromCache()), keyed by cacheKey()
 	templateCache      map[string]*Template
+	templateCacheGen   uint64
 	templateCacheMutex sync.RWMutex
 }
 
@@ -471,6 +472,7 @@ func (set *TemplateSet) CleanCache(filenames ...string) {
 	set.templateCacheMutex.Lock()
 	defer set.templateCacheMutex.Unlock()
 
+	set.templateCacheGen++
 	if len(filenames) == 0 {
 		set.templateCache = make(map[string]*Template, len(set.templateCache))
 	}
@@ -490,11 +492,20 @@ func (set *TemplateSet) FromCache(filename string) (*Template, error) {
 		// Recompile on any request
 		return set.FromFile(filename)
 	}
-	// Cache the template
+	// Capture the cache generation before resolving keys or reading templates so
+	// concurrent CleanCache/AddLoader invalidations prevent stale inserts.
+	set.templateCacheMutex.RLock()
+	gen := set.templateCacheGen
+	set.templateCacheMutex.RUnlock()
+
 	key := set.cacheKey(filename)
 
 	set.templateCacheMutex.RLock()
-	tpl, has := set.templateCache[key]
+	var tpl *Template
+	var has bool
+	if set.templateCacheGen == gen {
+		tpl, has = set.templateCache[key]
+	}
 	set.templateCacheMutex.RUnlock()
 	if has {
 		return tpl, nil
@@ -509,6 +520,9 @@ func (set *TemplateSet) FromCache(filename string) (*Template, error) {
 
 	set.templateCacheMutex.Lock()
 	defer set.templateCacheMutex.Unlock()
+	if set.templateCacheGen != gen {
+		return tpl, nil
+	}
 	if existing, ok := set.templateCache[key]; ok {
 		return existing, nil
 	}

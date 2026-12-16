@@ -630,3 +630,94 @@ func TestTemplateSetConcurrentSafety(t *testing.T) {
 		wg.Wait()
 	})
 }
+
+type blockingTestLoader struct {
+	mu      sync.Mutex
+	content string
+	started chan struct{}
+	proceed chan struct{}
+	block   bool
+}
+
+func (l *blockingTestLoader) Abs(_, name string) string { return name }
+
+func (l *blockingTestLoader) Get(_ string) (io.Reader, error) {
+	l.mu.Lock()
+	c := l.content
+	blk := l.block
+	l.block = false
+	l.mu.Unlock()
+	if blk {
+		close(l.started)
+		<-l.proceed
+	}
+	return strings.NewReader(c), nil
+}
+
+// TestFromCacheDoesNotRepopulateAfterInvalidation ensures an in-flight FromCache
+// compilation does not store a stale or miskeyed entry after CleanCache or AddLoader.
+func TestFromCacheDoesNotRepopulateAfterInvalidation(t *testing.T) {
+	t.Parallel()
+
+	t.Run("CleanCache while compiling", func(t *testing.T) {
+		t.Parallel()
+		loader := &blockingTestLoader{
+			content: "v1",
+			started: make(chan struct{}),
+			proceed: make(chan struct{}),
+			block:   true,
+		}
+		set := NewSet("cache-clean-race", loader)
+
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			_, _ = set.FromCache("a.html")
+		})
+		<-loader.started
+		loader.mu.Lock()
+		loader.content = "v2"
+		loader.mu.Unlock()
+		set.CleanCache("a.html")
+		close(loader.proceed)
+		wg.Wait()
+
+		tpl, err := set.FromCache("a.html")
+		if err != nil {
+			t.Fatalf("FromCache: %v", err)
+		}
+		out, err := tpl.Execute(nil)
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if out != "v2" {
+			t.Errorf("got %q, want %q after CleanCache", out, "v2")
+		}
+	})
+
+	t.Run("AddLoader while compiling", func(t *testing.T) {
+		t.Parallel()
+		loader := &blockingTestLoader{
+			content: "v1",
+			started: make(chan struct{}),
+			proceed: make(chan struct{}),
+			block:   true,
+		}
+		set := NewSet("cache-addloader-race", loader)
+
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			_, _ = set.FromCache("a.html")
+		})
+		<-loader.started
+		set.AddLoader(NewFSLoader(fstest.MapFS{"b.html": {Data: []byte("v2")}}))
+		close(loader.proceed)
+		wg.Wait()
+
+		set.templateCacheMutex.RLock()
+		n := len(set.templateCache)
+		set.templateCacheMutex.RUnlock()
+		if n != 0 {
+			t.Errorf("cache holds %d stale/miskeyed entries after concurrent AddLoader", n)
+		}
+	})
+}
