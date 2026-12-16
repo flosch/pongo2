@@ -454,15 +454,44 @@ func isNonMissingOpenError(err error) bool {
 // cacheKey returns the template cache key of filename: the paths all loaders
 // resolve it to, so names share a key exactly if they load the same template.
 func (set *TemplateSet) cacheKey(filename string) string {
-	loaders := set.getLoaders()
-	if len(loaders) == 1 {
-		return set.resolveFilenameForLoader(loaders[0], nil, filename)
-	}
+	key, _ := set.cacheKeyAndPaths(set.getLoaders(), filename)
+	return key
+}
+
+// cacheKeyAndPaths resolves filename once across loaders and returns both the
+// composite cache key and the exact per-loader paths so FromCache compiles the
+// same paths it keys the cache by.
+func (set *TemplateSet) cacheKeyAndPaths(loaders []TemplateLoader, filename string) (string, []string) {
 	paths := make([]string, len(loaders))
 	for i, loader := range loaders {
 		paths[i] = set.resolveFilenameForLoader(loader, nil, filename)
 	}
-	return strings.Join(paths, "\x00")
+	if len(paths) == 1 {
+		return paths[0], paths
+	}
+	return strings.Join(paths, "\x00"), paths
+}
+
+// fromResolvedPaths opens and compiles filename using the pre-resolved loader
+// slice and paths computed by cacheKeyAndPaths.
+func (set *TemplateSet) fromResolvedPaths(loaders []TemplateLoader, paths []string, filename string) (*Template, error) {
+	var lastErr error
+	for i, loader := range loaders {
+		fd, err := loader.Get(paths[i])
+		if err == nil {
+			return set.parseTemplateFile(set.errorFilename(nil, filename), paths[i], fd, nil)
+		}
+		lastErr = err
+	}
+	resolveErr := fmt.Errorf("unable to resolve template")
+	if lastErr != nil {
+		resolveErr = fmt.Errorf("unable to resolve template: %w", lastErr)
+	}
+	return nil, &Error{
+		Filename:  set.errorFilename(nil, filename),
+		Sender:    "fromfile",
+		OrigError: resolveErr,
+	}
 }
 
 // CleanCache cleans the template cache. If filenames is not empty,
@@ -498,7 +527,8 @@ func (set *TemplateSet) FromCache(filename string) (*Template, error) {
 	gen := set.templateCacheGen
 	set.templateCacheMutex.RUnlock()
 
-	key := set.cacheKey(filename)
+	loaders := set.getLoaders()
+	key, paths := set.cacheKeyAndPaths(loaders, filename)
 
 	set.templateCacheMutex.RLock()
 	var tpl *Template
@@ -511,9 +541,10 @@ func (set *TemplateSet) FromCache(filename string) (*Template, error) {
 		return tpl, nil
 	}
 
-	// Compile outside templateCacheMutex so re-entrant FromCache/CleanCache
-	// calls from loaders or custom tags cannot deadlock.
-	tpl, err := set.FromFile(filename)
+	// Compile outside templateCacheMutex using the exact pre-resolved paths so
+	// re-entrant FromCache/CleanCache cannot deadlock and concurrent SetBaseDir
+	// calls cannot cache another directory's template under key.
+	tpl, err := set.fromResolvedPaths(loaders, paths, filename)
 	if err != nil {
 		return nil, err
 	}
