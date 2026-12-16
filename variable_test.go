@@ -821,6 +821,63 @@ func (s *testPtrReceiverStruct) PtrMethod() string {
 	return "non-nil"
 }
 
+type testEmbedNilPtrOverride struct{ *testValReceiverStruct }
+
+func (testEmbedNilPtrOverride) ValMethod() int { return 99 }
+
+// TestPromotedMethodNilEmbeddedReceiver ensures calling promoted methods on
+// structs or pointers with nil embedded pointers or interfaces returns empty
+// instead of panicking, while pointer-receiver and overridden methods keep working.
+func TestPromotedMethodNilEmbeddedReceiver(t *testing.T) {
+	t.Parallel()
+	type embedValPtr struct{ *testValReceiverStruct }
+	type embedPtrRecv struct{ *testPtrReceiverStruct }
+	type embedIface struct{ fmt.Stringer }
+
+	ctx := Context{
+		"valPtr":      embedValPtr{},
+		"ptrValPtr":   &embedValPtr{},
+		"iface":       embedIface{},
+		"ptrIface":    &embedIface{},
+		"ptrRecv":     embedPtrRecv{},
+		"ptrPtrRecv":  &embedPtrRecv{},
+		"override":    testEmbedNilPtrOverride{},
+		"ptrOverride": &testEmbedNilPtrOverride{},
+	}
+
+	for _, tc := range []struct {
+		name string
+		tpl  string
+		want string
+	}{
+		{"struct nil embedded ptr value method", "{{ valPtr.ValMethod }}", ""},
+		{"ptr to struct nil embedded ptr value method", "{{ ptrValPtr.ValMethod() }}", ""},
+		{"struct nil embedded interface method", "{{ iface.String }}", ""},
+		{"ptr to struct nil embedded interface method", "{{ ptrIface.String() }}", ""},
+		{"struct nil embedded ptr pointer method", "{{ ptrRecv.PtrMethod }}", "nil-ok"},
+		{"ptr to struct nil embedded ptr pointer method", "{{ ptrPtrRecv.PtrMethod() }}", "nil-ok"},
+		{"outer override shadows nil embedded ptr method", "{{ override.ValMethod }}|{{ ptrOverride.ValMethod() }}", "99|99"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tpl, err := NewSet("promoted-nil", &DummyLoader{}).FromString(tc.tpl)
+			if err != nil {
+				t.Fatalf("parse error: %v", err)
+			}
+			// Execute twice to cover both uncached and cached ident lookup paths.
+			for range 2 {
+				got, err := tpl.Execute(ctx)
+				if err != nil {
+					t.Fatalf("execute error: %v", err)
+				}
+				if got != tc.want {
+					t.Errorf("got %q, want %q", got, tc.want)
+				}
+			}
+		})
+	}
+}
+
 func TestVariableSafetyAndEdgeCases(t *testing.T) {
 	type MyKey string
 
