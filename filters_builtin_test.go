@@ -5680,3 +5680,38 @@ func TestFilterJSONScriptUnwrapsContextAndTypedMaps(t *testing.T) {
 		})
 	}
 }
+
+// TestFilterRjustCapsAddedPadding ensures rjust limits added padding (width -
+// rune length) rather than total width, matching ljust and center.
+func TestFilterRjustCapsAddedPadding(t *testing.T) {
+	t.Parallel()
+	longStr := strings.Repeat("a", maxCharPadding+5)
+
+	gotSame, err := filterRjust(AsValue(longStr), AsValue(maxCharPadding+5))
+	if err != nil {
+		t.Fatalf("rjust with 0 added padding: unexpected error: %v", err)
+	}
+	if gotSame.String() != longStr {
+		t.Errorf("rjust with 0 added padding changed string (len=%d, want %d)", len(gotSame.String()), len(longStr))
+	}
+
+	gotMaxPad, err := filterRjust(AsValue(longStr), AsValue(2*maxCharPadding+5))
+	if err != nil {
+		t.Fatalf("rjust with maxCharPadding added spaces: unexpected error: %v", err)
+	}
+	if gotMaxPad.String() != strings.Repeat(" ", maxCharPadding)+longStr {
+		t.Errorf("rjust with maxCharPadding added spaces: len=%d, want %d", len(gotMaxPad.String()), 2*maxCharPadding+5)
+	}
+
+	if _, err := filterRjust(AsValue(longStr), AsValue(2*maxCharPadding+6)); err == nil {
+		t.Error("expected error when added padding exceeds maxCharPadding")
+	}
+
+	gotUTF8, err := filterRjust(AsValue("äöü"), AsValue(5))
+	if err != nil {
+		t.Fatalf("rjust utf8: %v", err)
+	}
+	if gotUTF8.String() != "  äöü" {
+		t.Errorf("rjust(\"äöü\", 5) = %q, want %q", gotUTF8.String(), "  äöü")
+	}
+}

@@ -14,6 +14,7 @@
 
 ### Bug Fixes
 
+- **`rjust` filter**: Cap the number of added padding spaces (`width - runeCount`) rather than the total target width, matching `ljust` and `center`.
 - **`json_script` filter**: Unwrap `Value` and `*Value` entries nested inside `pongo2.Context`, typed maps (e.g. `map[string]*Value`), and custom map/slice containers instead of serializing them as `{}`.
 - **Parser**: Fold unary `+` on numeric literals symmetrically with unary `-` in expressions (e.g. `+1.5|floatformat:1`, `+0|default:"x"`) and accept `+` numeric literals as filter arguments (e.g. `5|add:+3`).
 - **`add` filter**: Preserve per-element safe markings (e.g. from `safeseq`) when concatenating slices or arrays instead of unwrapping elements to plain `any`.
