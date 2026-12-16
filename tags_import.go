@@ -45,7 +45,10 @@ type tagImportNode struct {
 // Execute registers imported macros as callable functions in the private context.
 // Each macro becomes available under its name (or alias) as a function.
 func (node *tagImportNode) Execute(ctx *ExecutionContext, writer TemplateWriter) error {
-	scope := newMacroScope(ctx, node.source)
+	scope, err := newMacroScope(ctx, node.source, make(map[*Template]macroScope))
+	if err != nil {
+		return err
+	}
 	for name, macro := range node.macros {
 		if ctx == ctx.root && ctx.overriddenDefs[name] {
 			continue

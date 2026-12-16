@@ -94,11 +94,20 @@ type macroScope map[string]macroFunc
 
 // newMacroScope returns the top-level macros and imports that tpl refers to as
 // callables that run in children of ctx, like the macros imported from tpl.
-func newMacroScope(ctx *ExecutionContext, tpl *Template) macroScope {
+// seen memoizes constructed scopes per template within one import resolution
+// so diamond import DAGs run in O(V+E) time and memory instead of O(K^D).
+func newMacroScope(ctx *ExecutionContext, tpl *Template, seen map[*Template]macroScope) (macroScope, error) {
 	if len(tpl.referenced) == 0 {
-		return nil
+		return nil, nil
+	}
+	if s, ok := seen[tpl]; ok {
+		return s, nil
+	}
+	if err := ctx.countSteps(1); err != nil {
+		return nil, err
 	}
 	scope := make(macroScope, len(tpl.referenced))
+	seen[tpl] = scope
 	for _, def := range tpl.definitions {
 		switch def := def.(type) {
 		case *tagMacroNode:
@@ -107,18 +116,24 @@ func newMacroScope(ctx *ExecutionContext, tpl *Template) macroScope {
 			}
 		case *tagImportNode:
 			var nested macroScope
+			var resolved bool
 			for name, macro := range def.macros {
 				if !tpl.referenced[name] {
 					continue
 				}
-				if nested == nil {
-					nested = newMacroScope(ctx, def.source)
+				if !resolved {
+					var err error
+					nested, err = newMacroScope(ctx, def.source, seen)
+					if err != nil {
+						return nil, err
+					}
+					resolved = true
 				}
 				scope[name] = macro.boundFunc(ctx, nested)
 			}
 		}
 	}
-	return scope
+	return scope, nil
 }
 
 // boundFunc returns a callable that runs the macro in a child of defCtx in
