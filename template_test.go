@@ -269,6 +269,11 @@ func TestWhitespaceControls(t *testing.T) {
 		{"literal markers", "{% verbatim %} {#- x -#} {%+ if true +%} {% endverbatim %}", " {#- x -#} {%+ if true +%} ", both},
 		{"verbatim outside", "  {% verbatim %}\n X\n  {% endverbatim %}\nY", "\n X\n  Y", both},
 		{"verbatim plus", "  {%+ verbatim %}\n X\n  {% endverbatim +%}\nY", "  \n X\n  \nY", both},
+		{"endverbatim minus across comment", "{% verbatim %}X{% endverbatim -%}{# note #}  B", "XB", Options{}},
+		{"endverbatim minus across spaced comment", "{% verbatim %}X{% endverbatim -%}  {# note #}  B", "XB", Options{}},
+		{"endverbatim minus stops at next tag", "{% verbatim %}X{% endverbatim -%}  {% if true %}  Y{% endif %}", "X  Y", Options{}},
+		{"verbatim left minus across comment", "A  {# note #}  {%- verbatim %}X{% endverbatim %}", "AX", Options{}},
+		{"verbatim left minus preserves prior verbatim", "{% verbatim %}A  {% endverbatim %}  {# note #}  {%- verbatim %}B{% endverbatim %}", "A  B", Options{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

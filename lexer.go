@@ -214,8 +214,9 @@ type lexer struct {
 	inVerbatim bool
 
 	// A closing delimiter can request explicit trimming or defer to TrimBlocks.
-	trimNextHTML    bool
-	trimNextNewline bool
+	trimNextHTML           bool
+	trimNextAcrossComments bool
+	trimNextNewline        bool
 }
 
 // String returns a human-readable representation of the token for debugging.
@@ -407,17 +408,21 @@ func (l *lexer) errorf(format string, args ...any) lexerStateFn {
 
 // emitRemainingHTML keeps text on opposite sides of a comment separate for whitespace control.
 func (l *lexer) emitRemainingHTML() {
-	trim, newline := l.trimNextHTML, l.trimNextNewline
+	trim, newline := l.trimNextHTML || l.trimNextAcrossComments, l.trimNextNewline
 	l.trimNextHTML, l.trimNextNewline = false, false
 	if l.pos == l.start {
 		return
 	}
 	text := l.emit(TokenHTML)
 	if text.verbatim {
+		l.trimNextAcrossComments = false
 		return
 	}
 	if trim {
 		text.Val = strings.TrimLeft(text.Val, tokenSpaceChars)
+	}
+	if text.Val != "" {
+		l.trimNextAcrossComments = false
 	}
 	text.trimNewline = newline
 	next := l.input[l.pos:]
@@ -510,11 +515,21 @@ func (l *lexer) processVerbatimTag() bool {
 
 	l.emitRemainingHTML()
 	if l.inVerbatim {
-		l.trimNextHTML = right == '-'
+		l.trimNextAcrossComments = right == '-'
 		l.trimNextNewline = right == 0
-	} else if left == '-' && len(l.tokens) > 0 {
-		if prev := l.tokens[len(l.tokens)-1]; prev.Typ == TokenHTML && !prev.verbatim {
-			prev.Val = strings.TrimRight(prev.Val, tokenSpaceChars)
+	} else {
+		l.trimNextAcrossComments = false
+		if left == '-' {
+			for i := len(l.tokens) - 1; i >= 0; i-- {
+				prev := l.tokens[i]
+				if prev.Typ != TokenHTML || prev.verbatim {
+					break
+				}
+				prev.Val = strings.TrimRight(prev.Val, tokenSpaceChars)
+				if prev.Val != "" {
+					break
+				}
+			}
 		}
 	}
 	l.inVerbatim = !l.inVerbatim
@@ -548,6 +563,7 @@ func (l *lexer) run() {
 			if strings.HasPrefix(l.input[l.pos:], "{{") || // variable
 				strings.HasPrefix(l.input[l.pos:], "{%") { // tag
 				l.emitRemainingHTML()
+				l.trimNextAcrossComments = false
 				l.tokenizeTemplateCode()
 				if l.errored {
 					return
