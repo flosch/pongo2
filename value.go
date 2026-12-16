@@ -302,10 +302,17 @@ func (v *Value) String() string {
 // nil pointer or nil interface whose type promotes a String() method.
 func safeStringer(ut reflect.Value) (out string) {
 	sv := ut
-	if sv.Kind() == reflect.Pointer && !sv.IsNil() {
-		sv = sv.Elem()
+	for depth := 0; depth < maxDerefDepth && sv.IsValid(); depth++ {
+		if sv.Kind() == reflect.Pointer || sv.Kind() == reflect.Interface {
+			if sv.IsNil() {
+				break
+			}
+			sv = sv.Elem()
+			continue
+		}
+		break
 	}
-	if sv.Kind() == reflect.Struct && hasNilEmbeddedValueStringer(sv, 0) {
+	if sv.IsValid() && sv.Kind() == reflect.Struct && hasNilEmbeddedValueStringer(sv, 0) {
 		defer func() {
 			if recover() != nil {
 				out = ""
@@ -317,7 +324,8 @@ func safeStringer(ut reflect.Value) (out string) {
 
 // hasNilEmbeddedValueStringer reports whether struct value v has a nil
 // anonymous pointer or interface field (directly or through nested embedded
-// structs) whose type implements fmt.Stringer.
+// structs, including typed nil pointers inside embedded interfaces) whose type
+// implements fmt.Stringer.
 func hasNilEmbeddedValueStringer(v reflect.Value, depth int) bool {
 	if depth >= maxDerefDepth || v.Kind() != reflect.Struct {
 		return false
@@ -348,10 +356,17 @@ func hasNilEmbeddedValueStringer(v reflect.Value, depth int) bool {
 				continue
 			}
 			ev := fv.Elem()
-			if ev.Kind() == reflect.Pointer && !ev.IsNil() {
+			for d := depth + 1; d < maxDerefDepth && ev.IsValid() && (ev.Kind() == reflect.Pointer || ev.Kind() == reflect.Interface); d++ {
+				if ev.IsNil() {
+					if ev.Type().Implements(typeOfStringer) {
+						return true
+					}
+					ev = reflect.Value{}
+					break
+				}
 				ev = ev.Elem()
 			}
-			if ev.Kind() == reflect.Struct && hasNilEmbeddedValueStringer(ev, depth+1) {
+			if ev.IsValid() && ev.Kind() == reflect.Struct && hasNilEmbeddedValueStringer(ev, depth+1) {
 				return true
 			}
 		case reflect.Struct:

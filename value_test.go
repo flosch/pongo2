@@ -1053,6 +1053,10 @@ func TestValueStringNilEmbeddedStringer(t *testing.T) {
 		{"pointer to struct embedding nil pointer", &outerPtr{}},
 		{"struct embedding nil interface", outerIface{}},
 		{"pointer to struct embedding nil interface", &outerIface{}},
+		{"struct embedding interface with typed nil pointer", outerIface{Stringer: (*time.Time)(nil)}},
+		{"pointer to struct embedding interface with typed nil pointer", &outerIface{Stringer: (*time.Time)(nil)}},
+		{"nested interface holding struct with nil embedded pointer", outerIface{Stringer: &outerPtr{}}},
+		{"nested interface holding struct with typed nil interface", outerIface{Stringer: &outerIface{Stringer: (*time.Time)(nil)}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
