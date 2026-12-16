@@ -1,6 +1,8 @@
 package pongo2
 
 import (
+	"encoding"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -3540,6 +3542,42 @@ func TestFilterJSONScriptErrors(t *testing.T) {
 		}
 		if result != nil {
 			t.Error("expected nil result on error")
+		}
+	})
+
+	t.Run("nil embedded marshalers return error instead of panicking", func(t *testing.T) {
+		type embeddedTimePtr struct{ *time.Time }
+		type embeddedJSONMarshaler struct{ json.Marshaler }
+		type embeddedTextMarshaler struct{ encoding.TextMarshaler }
+
+		set := NewSet("json-script-panic", &DummyLoader{})
+		if err := set.BanMethodCalls(); err != nil {
+			t.Fatalf("BanMethodCalls: %v", err)
+		}
+		if err := set.SetLimits(Limits{MaxSteps: 100, MaxOutputBytes: 1024, MaxValueBytes: 1024}); err != nil {
+			t.Fatalf("SetLimits: %v", err)
+		}
+		tpl, err := set.FromString(`{{ v|json_script:"payload" }}`)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		cases := []struct {
+			name string
+			val  any
+		}{
+			{"struct nil embedded *time.Time", embeddedTimePtr{}},
+			{"pointer nil embedded *time.Time", &embeddedTimePtr{}},
+			{"struct nil embedded json.Marshaler", embeddedJSONMarshaler{}},
+			{"pointer nil embedded json.Marshaler", &embeddedJSONMarshaler{}},
+			{"struct nil embedded TextMarshaler", embeddedTextMarshaler{}},
+			{"map containing nil embedded *time.Time", map[string]any{"item": embeddedTimePtr{}}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				if _, err := tpl.Execute(Context{"v": tc.val}); err == nil {
+					t.Errorf("expected error for %s, got nil", tc.name)
+				}
+			})
 		}
 	})
 }

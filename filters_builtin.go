@@ -4165,6 +4165,20 @@ func unwrapForJSON(v any, depth int, budget *int) (any, error) {
 //
 //	<script id="my-data" type="application/json">{"key":"value"}</script>
 //	<script type="application/json">{"key":"value"}</script>
+func safeJSONMarshal(v any) (b []byte, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			b = nil
+			err = fmt.Errorf("json marshalling panic: %v", r)
+		}
+	}()
+	b, err = json.Marshal(v)
+	if err != nil {
+		return nil, fmt.Errorf("json marshalling error: %w", err)
+	}
+	return b, nil
+}
+
 func filterJSONScriptCore(in *Value, param *Value, limit int) (*Value, error) {
 	result := valueLimitBuilder{limit: limit}
 
@@ -4200,9 +4214,9 @@ func filterJSONScriptCore(in *Value, param *Value, limit int) (*Value, error) {
 	}
 
 	// Convert the value to JSON (json.Marshal doesn't add trailing newline)
-	jsonBytes, err := json.Marshal(unwrapped)
+	jsonBytes, err := safeJSONMarshal(unwrapped)
 	if err != nil {
-		return nil, fmt.Errorf("json marshalling error: %w", err)
+		return nil, err
 	}
 	if _, err := result.Write(jsonBytes); err != nil {
 		return nil, err

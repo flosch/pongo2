@@ -4,6 +4,7 @@
 
 ### Security
 
+- **`json_script` filter panic guard**: Recover panics inside `json.Marshal` (such as nil embedded `json.Marshaler` / `encoding.TextMarshaler` structs like `struct{ *time.Time }{}`) and return a structured marshalling error instead of crashing template execution.
 - **Promoted method resolution**: Detect typed nil pointers inside non-nil anonymous embedded interfaces in `hasNilEmbeddedMethod`, preventing unrecovered runtime panics when invoking promoted value-receiver methods through embedded interfaces.
 - **`Value.String` panic guard**: Detect typed nil pointers inside non-nil anonymous embedded `fmt.Stringer` interfaces and unwrap multi-level pointers/interfaces in `safeStringer`, preventing unrecovered runtime panics under `BanMethodCalls()`.
 - **`removetags` filter DoS**: Make `removeNamedTagsOnce` terminate immediately when no closing `>` remains and memoize exhausted quote states on fallback scans, eliminating quadratic `O(N^2) * 100` CPU DoS on unclosed or quoted-`>` tag tails.
