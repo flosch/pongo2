@@ -9,6 +9,7 @@
 
 ### Security
 
+- **Child scope copy accounting**: Charge template-defined `Private` map entries against `Limits.MaxSteps` in `acquireChildExecutionContext`, preventing quadratic `O(K*M)` CPU and heap amplification across `{% with %}`, `{% for %}`, `{% macro %}`, and `block.Super` scopes.
 - **Unified parse and render stack depth**: Propagate parser nesting depth across static `{% include %}`, `{% import %}`, and `{% ssi %}` sub-templates under `maxParseDepth`, and account for `NodeWrapper`, expression, subscript, array, and call-argument nesting inside the shared `maxRenderDepth` budget to prevent multiplicative Go stack-frame exhaustion.
 - **Macro and `block.Super` `MaxValueBytes` enforcement**: Wrap macro and `block.Super` buffers with an incremental `MaxValueBytes` writer so neither can produce string values exceeding `Limits.MaxValueBytes` (including exponential macro doubling when `MaxOutputBytes` is unset).
 - **Dynamic `{% include %}` caching and parse budget**: Key per-render dynamic include caching by canonical resolved loader paths instead of raw expression strings so unnormalized aliases (such as `/./part.html`) reuse one compiled AST, and charge dynamically parsed tokens and source bytes against `SetLimits`.

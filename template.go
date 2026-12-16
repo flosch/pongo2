@@ -672,13 +672,17 @@ func (tpl *Template) ExecuteBlocks(context Context, blocks []string) (map[string
 						return nil, err
 					}
 				}
-				blockCtx := acquireChildExecutionContext(ctx)
+				blockCtx, bErr := acquireChildExecutionContext(ctx)
+				if bErr != nil {
+					releaseRootExecutionContext(ctx)
+					return nil, bErr
+				}
 				blockCtx.Private["block"] = tagBlockInformation{
 					ctx:      blockCtx,
 					wrappers: tpl.collectSuperWrappers(t, blockName),
 				}
 				sb.Reset()
-				bErr := blockWrapper.Execute(blockCtx, &sb)
+				bErr = blockWrapper.Execute(blockCtx, &sb)
 				releaseChildExecutionContext(blockCtx)
 				if bErr != nil {
 					releaseRootExecutionContext(ctx)

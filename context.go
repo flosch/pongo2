@@ -202,7 +202,14 @@ func releaseRootExecutionContext(ctx *ExecutionContext) {
 	rootExecCtxPool.Put(ctx)
 }
 
-func acquireChildExecutionContext(parent *ExecutionContext) *ExecutionContext {
+func acquireChildExecutionContext(parent *ExecutionContext) (*ExecutionContext, error) {
+	// Charge template-defined private bindings (beyond the built-in "pongo2"
+	// entry) before copying parent.Private so nested scopes stay O(MaxSteps).
+	if extra := len(parent.Private) - 1; extra > 0 {
+		if err := parent.countSteps(extra); err != nil {
+			return nil, err
+		}
+	}
 	ctx := childExecCtxPool.Get().(*ExecutionContext)
 	ctx.template = parent.template
 	if parent.root != nil {
@@ -215,7 +222,7 @@ func acquireChildExecutionContext(parent *ExecutionContext) *ExecutionContext {
 	ctx.Public = parent.Public
 	ctx.Shared = parent.Shared
 	maps.Copy(ctx.Private, parent.Private)
-	return ctx
+	return ctx, nil
 }
 
 func releaseChildExecutionContext(ctx *ExecutionContext) {

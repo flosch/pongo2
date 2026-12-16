@@ -103,7 +103,10 @@ func (node *tagForNode) Execute(ctx *ExecutionContext, writer TemplateWriter) (f
 	}
 
 	// Backup forloop (as parentloop in private context), key-name and value-name
-	forCtx := acquireChildExecutionContext(ctx)
+	forCtx, err := acquireChildExecutionContext(ctx)
+	if err != nil {
+		return err
+	}
 	defer releaseChildExecutionContext(forCtx)
 
 	// Allocate loop metadata independently of the pooled child context so a
