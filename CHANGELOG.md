@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Bug Fixes
+
+- **`Value.String`**: Guard against panics when formatting pointers to structs with nil embedded `fmt.Stringer` pointers and structs or pointers with nil embedded `fmt.Stringer` interfaces.
+- **`LStripBlocks`** now preserves mid-line spaces and tabs before a block tag, including the space in `{{ name }} {% if show %}Smith{% endif %}`.
+
 ## v8.0.1
 
 pongo2 v8.0.1 is a security release: `urlize` and `urlizetrunc` link URLs without a scheme to `https://`. This changes their output, so the entry is marked **[Backwards-Incompatible]**, but it ships as a patch release so that v8 users get it without changing their import path.

@@ -1,6 +1,7 @@
 package pongo2
 
 import (
+	"fmt"
 	"math"
 	"testing"
 	"time"
@@ -1032,13 +1033,32 @@ func TestValueSafetyAndComparisons(t *testing.T) {
 			t.Error("int64 values above 2^53 lost precision during sort comparison")
 		}
 	})
+}
 
-	t.Run("String does not panic on nil embedded value-receiver Stringer", func(t *testing.T) {
-		type outer struct {
-			*time.Time
-		}
-		if got := AsValue(outer{}).String(); got != "" {
-			t.Errorf("got %q, want empty string", got)
-		}
-	})
+// TestValueStringNilEmbeddedStringer ensures Value.String does not panic on nil
+// embedded pointer or interface fmt.Stringer fields on struct values or pointers.
+func TestValueStringNilEmbeddedStringer(t *testing.T) {
+	t.Parallel()
+	type outerPtr struct {
+		*time.Time
+	}
+	type outerIface struct {
+		fmt.Stringer
+	}
+	for _, tc := range []struct {
+		name string
+		val  any
+	}{
+		{"struct embedding nil pointer", outerPtr{}},
+		{"pointer to struct embedding nil pointer", &outerPtr{}},
+		{"struct embedding nil interface", outerIface{}},
+		{"pointer to struct embedding nil interface", &outerIface{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := AsValue(tc.val).String(); got != "" {
+				t.Errorf("got %q, want empty string", got)
+			}
+		})
+	}
 }
