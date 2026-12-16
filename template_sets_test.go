@@ -720,4 +720,64 @@ func TestFromCacheDoesNotRepopulateAfterInvalidation(t *testing.T) {
 			t.Errorf("cache holds %d stale/miskeyed entries after concurrent AddLoader", n)
 		}
 	})
+
+	t.Run("SetBaseDir between cacheKey and open does not poison cache key", func(t *testing.T) {
+		t.Parallel()
+		dirA := t.TempDir()
+		dirB := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dirA, "page.html"), []byte("DIR_A_CONTENT"), 0o600); err != nil {
+			t.Fatalf("write dirA: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(dirB, "page.html"), []byte("DIR_B_CONTENT"), 0o600); err != nil {
+			t.Fatalf("write dirB: %v", err)
+		}
+		inner := MustNewLocalFileSystemLoader(dirA)
+		switched := false
+		loader := &absHookLoader{
+			inner: inner,
+			onAbs: func() {
+				if !switched {
+					switched = true
+					if err := inner.SetBaseDir(dirB); err != nil {
+						t.Errorf("SetBaseDir(dirB): %v", err)
+					}
+				}
+			},
+		}
+		set := NewSet("cache-basedir-race", loader)
+		if _, err := set.FromCache("page.html"); err != nil {
+			t.Fatalf("first FromCache: %v", err)
+		}
+		if err := inner.SetBaseDir(dirA); err != nil {
+			t.Fatalf("SetBaseDir(dirA): %v", err)
+		}
+		tpl, err := set.FromCache("page.html")
+		if err != nil {
+			t.Fatalf("second FromCache: %v", err)
+		}
+		out, err := tpl.Execute(nil)
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if out != "DIR_A_CONTENT" {
+			t.Errorf("got %q for dirA/page.html, want %q (cross-directory cache poisoning)", out, "DIR_A_CONTENT")
+		}
+	})
+}
+
+type absHookLoader struct {
+	inner TemplateLoader
+	onAbs func()
+}
+
+func (l *absHookLoader) Abs(base, name string) string {
+	p := l.inner.Abs(base, name)
+	if l.onAbs != nil {
+		l.onAbs()
+	}
+	return p
+}
+
+func (l *absHookLoader) Get(path string) (io.Reader, error) {
+	return l.inner.Get(path)
 }
