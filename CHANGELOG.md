@@ -4,6 +4,7 @@
 
 ### Security
 
+- **`Value.String` panic guard**: Detect typed nil pointers inside non-nil anonymous embedded `fmt.Stringer` interfaces and unwrap multi-level pointers/interfaces in `safeStringer`, preventing unrecovered runtime panics under `BanMethodCalls()`.
 - **`removetags` filter DoS**: Make `removeNamedTagsOnce` terminate immediately when no closing `>` remains and memoize exhausted quote states on fallback scans, eliminating quadratic `O(N^2) * 100` CPU DoS on unclosed or quoted-`>` tag tails.
 - **`{% import %}` diamond DAG DoS**: Memoize per-template macro scopes and charge `Limits.MaxSteps` in `newMacroScope`, reducing diamond `{% import %}` resolution from exponential `O(K^D)` CPU and heap growth to linear `O(V+E)`.
 - **`Limits.MaxValueBytes` incremental filter bounds**: Enforce `MaxValueBytes` incrementally inside amplifying built-in filters (`join`, `escapeseq`, `unordered_list`, `make_list`, `json_script`, `linenumbers`, `urlize`, `urlizetrunc`, `linebreaks`, `linebreaksbr`, `escapejs`, `slugify`), stream `slugify` NFKD normalization, and count `\r`/`\r\n` newlines in `linenumbers` estimation so oversized outputs abort before large intermediate allocations.
