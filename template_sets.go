@@ -424,16 +424,22 @@ func (set *TemplateSet) resolveTemplate(tpl *Template, path string) (name string
 	}
 
 	// iterate over loaders until we appear to have a valid template
-	var lastErr error
+	var lastErr, nonMissingErr error
 	for _, loader = range set.getLoaders() {
 		name = set.resolveFilenameForLoader(loader, tpl, path)
 		fd, err = loader.Get(name)
 		if err == nil {
 			return
 		}
+		if nonMissingErr == nil && isNonMissingOpenError(err) {
+			nonMissingErr = err
+		}
 		lastErr = err
 	}
 
+	if nonMissingErr != nil {
+		return path, nil, nil, fmt.Errorf("unable to resolve template: %w", nonMissingErr)
+	}
 	if lastErr != nil {
 		return path, nil, nil, fmt.Errorf("unable to resolve template: %w", lastErr)
 	}
@@ -496,16 +502,21 @@ func (set *TemplateSet) cacheKeyAndPaths(loaders []TemplateLoader, filename stri
 // fromResolvedPaths opens and compiles filename using the pre-resolved loader
 // slice and paths computed by cacheKeyAndPaths.
 func (set *TemplateSet) fromResolvedPaths(loaders []TemplateLoader, paths []string, filename string) (*Template, error) {
-	var lastErr error
+	var lastErr, nonMissingErr error
 	for i, loader := range loaders {
 		fd, err := loader.Get(paths[i])
 		if err == nil {
 			return set.parseTemplateFile(set.errorFilename(nil, filename), paths[i], loader, fd, nil)
 		}
+		if nonMissingErr == nil && isNonMissingOpenError(err) {
+			nonMissingErr = err
+		}
 		lastErr = err
 	}
 	resolveErr := fmt.Errorf("unable to resolve template")
-	if lastErr != nil {
+	if nonMissingErr != nil {
+		resolveErr = fmt.Errorf("unable to resolve template: %w", nonMissingErr)
+	} else if lastErr != nil {
 		resolveErr = fmt.Errorf("unable to resolve template: %w", lastErr)
 	}
 	return nil, &Error{

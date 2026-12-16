@@ -1,8 +1,10 @@
 package pongo2
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -847,4 +849,67 @@ func (l *absHookLoader) Abs(base, name string) string {
 
 func (l *absHookLoader) Get(path string) (io.Reader, error) {
 	return l.inner.Get(path)
+}
+
+type errOnlyLoader struct {
+	err error
+}
+
+func (l errOnlyLoader) Abs(_, name string) string { return name }
+func (l errOnlyLoader) Get(string) (io.Reader, error) {
+	return nil, l.err
+}
+
+func TestMultiLoaderPreservesNonMissingErrorOnIfExists(t *testing.T) {
+	t.Parallel()
+	emptyFallback := NewFSLoader(fstest.MapFS{})
+
+	t.Run("static and lazy if_exists preserve permission error across fallback loader", func(t *testing.T) {
+		t.Parallel()
+		permLoader := errOnlyLoader{err: fs.ErrPermission}
+		set := NewSet("multi-perm", permLoader, emptyFallback)
+
+		if _, err := set.FromString(`{% include "secret.tpl" if_exists %}`); !errors.Is(err, fs.ErrPermission) {
+			t.Errorf("static include if_exists err = %v, want wrapping fs.ErrPermission", err)
+		}
+		tpl, err := set.FromString(`{% include target if_exists %}`)
+		if err != nil {
+			t.Fatalf("FromString lazy: %v", err)
+		}
+		if _, err := tpl.Execute(Context{"target": "secret.tpl"}); !errors.Is(err, fs.ErrPermission) {
+			t.Errorf("lazy include if_exists err = %v, want wrapping fs.ErrPermission", err)
+		}
+		if _, err := set.FromCache("secret.tpl"); !errors.Is(err, fs.ErrPermission) {
+			t.Errorf("FromCache err = %v, want wrapping fs.ErrPermission", err)
+		}
+	})
+
+	t.Run("os.Root symlink escape error preserved across fallback loader", func(t *testing.T) {
+		t.Parallel()
+		tmpDir := t.TempDir()
+		outside := filepath.Join(t.TempDir(), "outside.tpl")
+		if err := os.WriteFile(outside, []byte("outside"), 0o600); err != nil {
+			t.Fatalf("write outside: %v", err)
+		}
+		if err := os.Symlink(outside, filepath.Join(tmpDir, "escape.tpl")); err != nil {
+			t.Fatalf("Symlink: %v", err)
+		}
+		root, err := os.OpenRoot(tmpDir)
+		if err != nil {
+			t.Fatalf("OpenRoot: %v", err)
+		}
+		defer func() { _ = root.Close() }()
+
+		set := NewSet("multi-root-escape", NewFSLoader(root.FS()), emptyFallback)
+		if _, err := set.FromString(`{% include "escape.tpl" if_exists %}`); err == nil {
+			t.Error("static include if_exists suppressed os.Root symlink escape error")
+		}
+		tpl, err := set.FromString(`{% include target if_exists %}`)
+		if err != nil {
+			t.Fatalf("FromString lazy: %v", err)
+		}
+		if _, err := tpl.Execute(Context{"target": "escape.tpl"}); err == nil {
+			t.Error("lazy include if_exists suppressed os.Root symlink escape error")
+		}
+	})
 }
