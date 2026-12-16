@@ -4,6 +4,7 @@
 
 ### Security
 
+- **`pongo2` command (`-D` / `.env` secret redaction)**: Never echo malformed `-D` arguments when `=` is missing, and validate top-level key identifiers in `-D` and `.env` before storing them into template context so mistyped delimiters whose secret values contain `=` cannot leak to stderr or logs.
 - **Custom `escape` / `e` filter enforcement**: Keep `ReplaceFilter("e", ...)` in sync with `ReplaceFilter("escape", ...)` and autoescaping, and route escaping inside `join`, `escapeseq`, `linebreaks`, `linebreaksbr`, `urlize`, `urlizetrunc`, and `unordered_list` (including under `MaxValueBytes` and fast paths) through the `TemplateSet`'s custom escape filter when installed.
 - **Runtime error redaction**: Omit raw runtime context values from validation error messages in `range()`, `yesno`, and `removetags` (consistent with `Context` key validation), preventing secret disclosure and newline log injection when execution errors are logged.
 - **Static `{% include %}` / `{% extends %}` isolation**: Prevent static `{% include %}` from binding to an in-flight `{% extends %}` parent template whose `.child` link is mutated, avoid memoizing sub-templates bound to outer in-flight ancestors in `compile.parsed`, and apply `whitespaceOnce` along `.child` chains in `newContextForExecution`, preventing cross-branch block leakage and concurrent `TrimBlocks`/`LStripBlocks` data races.

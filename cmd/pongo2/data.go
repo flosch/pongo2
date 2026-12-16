@@ -117,6 +117,24 @@ func merge(dst, src map[string]any) {
 	}
 }
 
+// isValidTopLevelKey reports whether s uses only pongo2 context identifier
+// bytes ([A-Za-z0-9_]). Checking top-level keys from -D and .env before
+// storing them prevents mistyped delimiters (whose secret values contain '=')
+// from leaking into Context.checkForValidIdentifiers error messages.
+func isValidTopLevelKey(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		isIdent := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+		if !isIdent {
+			return false
+		}
+	}
+	return true
+}
+
 // applyDefines sets each key=value pair as a string in data; dots in a key
 // address nested maps, replacing values that are not maps.
 func applyDefines(data map[string]any, defines []string) error {
@@ -124,8 +142,12 @@ func applyDefines(data map[string]any, defines []string) error {
 		key, value, ok := strings.Cut(def, "=")
 		path := strings.Split(key, ".")
 		if !ok || slices.Contains(path, "") {
-			// Name only the key: the value may be a secret that ends up in logs.
-			return fmt.Errorf("-D %q: want key=value", key)
+			// Do not echo key or def: when '=' is missing, key is the entire
+			// argument and may hold a secret that ends up in logs.
+			return errors.New("-D: want key=value")
+		}
+		if !isValidTopLevelKey(path[0]) {
+			return errors.New("-D: invalid key name")
 		}
 		m := data
 		for _, p := range path[:len(path)-1] {
@@ -223,6 +245,9 @@ func decodeEnv(src []byte) (map[string]any, error) {
 		key = strings.TrimSpace(key)
 		if !ok || key == "" {
 			return nil, fmt.Errorf("env: line %d: want KEY=VALUE", i+1)
+		}
+		if !isValidTopLevelKey(key) {
+			return nil, fmt.Errorf("env: line %d: invalid key name", i+1)
 		}
 		value, err := unquoteEnv(strings.TrimSpace(value))
 		if err != nil {
