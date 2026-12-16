@@ -2,8 +2,10 @@ package pongo2
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
+	"strings"
 )
 
 const maxErrorTokenRunes = 100
@@ -128,16 +130,23 @@ func (e *Error) RawLine() (line string, available bool, outErr error) {
 		}()
 	}
 
-	scanner := bufio.NewScanner(reader)
-	l := 0
-	for scanner.Scan() {
-		l++
+	br := bufio.NewReader(reader)
+	for l := 1; ; l++ {
+		raw, err := br.ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return "", false, fmt.Errorf("read template line: %w", err)
+		}
+		if raw == "" && errors.Is(err, io.EOF) {
+			return "", false, nil
+		}
 		if l == e.Line {
-			return scanner.Text(), true, nil
+			if strings.HasSuffix(raw, "\n") {
+				raw = strings.TrimSuffix(raw[:len(raw)-1], "\r")
+			}
+			return raw, true, nil
+		}
+		if errors.Is(err, io.EOF) {
+			return "", false, nil
 		}
 	}
-	if err := scanner.Err(); err != nil {
-		return "", false, fmt.Errorf("read template line: %w", err)
-	}
-	return "", false, nil
 }
