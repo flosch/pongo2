@@ -117,6 +117,16 @@ type Template struct {
 	// parsed and lets the tags detect cyclic template references.
 	loadedBy *Template
 
+	// extendsParent reports whether this template was parsed as an {% extends %}
+	// parent whose .child link will be mutated by its child template. Such
+	// templates must not be bound as standalone static {% include %} targets.
+	extendsParent bool
+
+	// boundToLoading reports whether parsing this template (or one of its
+	// sub-templates) bound an include directly to a different in-flight ancestor,
+	// making it unsafe to memoize in compile.parsed.
+	boundToLoading bool
+
 	// parseDepth tracks the parser's active nesting depth while this template
 	// is being parsed so sub-templates loaded via include/import/ssi share the
 	// caller's maxParseDepth budget.
@@ -170,10 +180,11 @@ func newTemplateString(set *TemplateSet, tpl []byte) (*Template, error) {
 
 // templateSource describes the source of a template to compile.
 type templateSource struct {
-	name        string    // file path, or "<string>" for string templates
-	isTplString bool      // true if created from a string instead of a file
-	src         []byte    // raw template source
-	loadedBy    *Template // template whose parsing loads this one, if any
+	name          string    // file path, or "<string>" for string templates
+	isTplString   bool      // true if created from a string instead of a file
+	src           []byte    // raw template source
+	loadedBy      *Template // template whose parsing loads this one, if any
+	extendsParent bool      // true when loaded as an {% extends %} parent
 }
 
 // loadDepth returns the number of templates in the active loadedBy chain.
@@ -241,6 +252,7 @@ func newTemplate(set *TemplateSet, ts templateSource) (*Template, error) {
 		isTplString:    ts.isTplString,
 		name:           ts.name,
 		loadedBy:       ts.loadedBy,
+		extendsParent:  ts.extendsParent,
 		parseDepth:     initialDepth,
 		compile:        cs,
 		size:           len(strTpl),
@@ -331,6 +343,9 @@ func (tpl *Template) newContextForExecution(context Context, render *renderState
 	for t := tpl; t != nil; t = t.parent {
 		t.whitespaceOnce.Do(t.applyWhitespaceOptions)
 		parent = t
+	}
+	for t := tpl.child; t != nil; t = t.child {
+		t.whitespaceOnce.Do(t.applyWhitespaceOptions)
 	}
 
 	var public Context

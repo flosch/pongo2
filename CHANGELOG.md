@@ -9,6 +9,7 @@
 
 ### Security
 
+- **Static `{% include %}` / `{% extends %}` isolation**: Prevent static `{% include %}` from binding to an in-flight `{% extends %}` parent template whose `.child` link is mutated, avoid memoizing sub-templates bound to outer in-flight ancestors in `compile.parsed`, and apply `whitespaceOnce` along `.child` chains in `newContextForExecution`, preventing cross-branch block leakage and concurrent `TrimBlocks`/`LStripBlocks` data races.
 - **Definition registration step accounting**: Charge `Limits.MaxSteps` in `registerDefinitions`, `markOverriddenDefs`, `tagImportNode.Execute`, and `newMacroScope`, and register definitions once per `ExecuteBlocks` render instead of repeating per parent template.
 - **Multi-expression tag step accounting**: Charge `Limits.MaxSteps` for each additional expression evaluated in `{% elif %}`, `{% firstof %}`, `{% with %}`, and `{% ifchanged %}` tags so wide expression lists cannot multiply execution work per step.
 - **Parse-time `{% ssi %}` and file-loading bounds**: Deduplicate plaintext `{% ssi %}` reads per compilation, reject self-referencing plaintext `{% ssi %}` cycles, enforce cumulative parse-time byte caps across plaintext `{% ssi %}` and `parseTemplateFile` under `Limits.MaxOutputBytes`, stream `LocalFilesystemLoader.Get` via `os.Open`, and keep deprecated `ssi` banned in `pongo2 -sandbox -root`.

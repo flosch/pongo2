@@ -379,3 +379,81 @@ func TestExecuteBlocksChildMacroClash(t *testing.T) {
 		t.Fatalf("ExecuteBlocks() err = %q, want clash with macro 'm'", err)
 	}
 }
+
+func TestExtendsIncludeNoCrossBranchLeakOrRace(t *testing.T) {
+	t.Parallel()
+	memFS := fstest.MapFS{
+		"main.html":   {Data: []byte(`{% if branch == 1 %}{% include "leaf1.html" %}{% else %}{% include "leaf2.html" %}{% endif %}`)},
+		"leaf1.html":  {Data: []byte(`{% extends "mid.html" %}{% block secret %}{% if true %}` + "\n" + `LEAF1_SECRET{% endif %}{% endblock %}`)},
+		"leaf2.html":  {Data: []byte(`{% extends "mid.html" %}{% block secret %}LEAF2_PUBLIC{% endblock %}`)},
+		"mid.html":    {Data: []byte(`{% block secret %}MID_DEFAULT{% endblock %}{% if not stop %}|{% include "helper.html" %}{% endif %}`)},
+		"helper.html": {Data: []byte(`{% include "mid.html" with stop=1 %}`)},
+	}
+
+	t.Run("branch 2 does not leak branch 1 block overrides", func(t *testing.T) {
+		t.Parallel()
+		set := NewSet("extends-inc-leak", NewFSLoader(memFS))
+		tpl, err := set.FromFile("main.html")
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		got, err := tpl.Execute(Context{"branch": 2})
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if strings.Contains(got, "LEAF1_SECRET") {
+			t.Errorf("branch 2 leaked leaf1 block override: got %q", got)
+		}
+		if got != "LEAF2_PUBLIC|MID_DEFAULT" {
+			t.Errorf("got %q, want %q", got, "LEAF2_PUBLIC|MID_DEFAULT")
+		}
+	})
+
+	t.Run("concurrent execution with TrimBlocks has no data race", func(t *testing.T) {
+		t.Parallel()
+		set := NewSet("extends-inc-race", NewFSLoader(memFS))
+		set.Options.TrimBlocks = true
+		tpl, err := set.FromFile("main.html")
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				got, err := tpl.Execute(Context{"branch": 2})
+				if err != nil || got != "LEAF2_PUBLIC|MID_DEFAULT" {
+					t.Errorf("branch 2 = %q, %v; want LEAF2_PUBLIC|MID_DEFAULT", got, err)
+				}
+			}()
+			go func() {
+				defer wg.Done()
+				got, err := tpl.Execute(Context{"branch": 1})
+				if err != nil || got != "LEAF1_SECRET|MID_DEFAULT" {
+					t.Errorf("branch 1 = %q, %v; want LEAF1_SECRET|MID_DEFAULT", got, err)
+				}
+			}()
+		}
+		wg.Wait()
+	})
+
+	t.Run("direct self-include of extended parent uses standalone default block", func(t *testing.T) {
+		t.Parallel()
+		selfFS := fstest.MapFS{
+			"child.html": {Data: []byte(`{% extends "base.html" %}{% block b %}CHILD{% endblock %}`)},
+			"base.html":  {Data: []byte(`{% block b %}BASE{% endblock %}{% if not stop %}|{% include "base.html" with stop=1 %}{% endif %}`)},
+		}
+		tpl, err := NewSet("self-inc-ext", NewFSLoader(selfFS)).FromFile("child.html")
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		got, err := tpl.Execute(nil)
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if got != "CHILD|BASE" {
+			t.Errorf("got %q, want %q", got, "CHILD|BASE")
+		}
+	})
+}
