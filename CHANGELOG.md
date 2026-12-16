@@ -9,6 +9,7 @@
 
 ### Security
 
+- **`unordered_list` container safety**: Stop propagating a safe marking on an outer slice or array to its elements in `unordered_list` (route `{% autoescape off %}` through `unescapedFilters` instead), so `AsSafeValue([]string{...})|unordered_list` still HTML-escapes individual untrusted items while preserving explicitly safe elements.
 - **Static `{% include %}` / `{% extends %}` isolation**: Prevent static `{% include %}` from binding to an in-flight `{% extends %}` parent template whose `.child` link is mutated, avoid memoizing sub-templates bound to outer in-flight ancestors in `compile.parsed`, and apply `whitespaceOnce` along `.child` chains in `newContextForExecution`, preventing cross-branch block leakage and concurrent `TrimBlocks`/`LStripBlocks` data races.
 - **Definition registration step accounting**: Charge `Limits.MaxSteps` in `registerDefinitions`, `markOverriddenDefs`, `tagImportNode.Execute`, and `newMacroScope`, and register definitions once per `ExecuteBlocks` render instead of repeating per parent template.
 - **Multi-expression tag step accounting**: Charge `Limits.MaxSteps` for each additional expression evaluated in `{% elif %}`, `{% firstof %}`, `{% with %}`, and `{% ifchanged %}` tags so wide expression lists cannot multiply execution work per step.

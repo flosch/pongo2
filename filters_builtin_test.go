@@ -4954,6 +4954,64 @@ func TestAutoescapingFiltersDoNotLeakSafeFromAutoescapeOff(t *testing.T) {
 	})
 }
 
+func TestFilterUnorderedListIgnoresContainerSafety(t *testing.T) {
+	t.Parallel()
+	xss := `<img src=x onerror=alert(1)>`
+	esc := `&lt;img src=x onerror=alert(1)&gt;`
+
+	cases := []struct {
+		name     string
+		limits   Limits
+		input    any
+		expected string
+	}{
+		{
+			name:     "safe outer slice escapes unsafe string items",
+			input:    AsSafeValue([]string{xss}),
+			expected: "\t<li>" + esc + "</li>",
+		},
+		{
+			name:     "safe outer slice with nested sublist escapes all unsafe items",
+			input:    AsSafeValue([]any{"ok", AsSafeValue([]string{xss})}),
+			expected: "\t<li>ok\n\t<ul>\n\t\t<li>" + esc + "</li>\n\t</ul>\n\t</li>",
+		},
+		{
+			name:     "safe outer slice still respects explicit safe item",
+			input:    AsSafeValue([]any{AsSafeValue("<b>trusted</b>"), xss}),
+			expected: "\t<li><b>trusted</b></li>\n\t<li>" + esc + "</li>",
+		},
+		{
+			name:     "with MaxValueBytes limit active",
+			limits:   Limits{MaxValueBytes: 1024},
+			input:    AsSafeValue([]string{xss}),
+			expected: "\t<li>" + esc + "</li>",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			set := NewSet("ul-safe-container", DefaultLoader)
+			if tc.limits != (Limits{}) {
+				if err := set.SetLimits(tc.limits); err != nil {
+					t.Fatalf("SetLimits: %v", err)
+				}
+			}
+			tpl, err := set.FromString(`{{ items|unordered_list }}`)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			got, err := tpl.Execute(Context{"items": tc.input})
+			if err != nil {
+				t.Fatalf("Execute: %v", err)
+			}
+			if got != tc.expected {
+				t.Errorf("got %q, want %q", got, tc.expected)
+			}
+		})
+	}
+}
+
 // TestFilterUrlizeEscapesUnsafeInput ensures urlize/urlizetrunc escape the
 // non-URL text of unsafe input under autoescape before marking their output safe.
 func TestFilterUrlizeEscapesUnsafeInput(t *testing.T) {

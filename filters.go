@@ -102,18 +102,18 @@ type filterCall struct {
 // their output themselves, for use while autoescape is off (like Django's
 // needs_autoescape).
 var unescapedFilters = map[string]FilterFunction{
-	"join":        filterJoinUnescaped,
-	"urlize":      filterUrlizeUnescaped,
-	"urlizetrunc": filterUrlizetruncUnescaped,
+	"join":           filterJoinUnescaped,
+	"unordered_list": filterUnorderedListUnescaped,
+	"urlize":         filterUrlizeUnescaped,
+	"urlizetrunc":    filterUrlizetruncUnescaped,
 }
 
 // autoescapingFilters are builtin filters that HTML-escape unsafe input
 // themselves, which they must only do while autoescape is on (like Django's
 // needs_autoescape).
 var autoescapingFilters = map[string]bool{
-	"linebreaks":     true,
-	"linebreaksbr":   true,
-	"unordered_list": true,
+	"linebreaks":   true,
+	"linebreaksbr": true,
 }
 
 // Execute evaluates the filter parameter and applies the filter to v.

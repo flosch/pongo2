@@ -329,7 +329,7 @@ func init() {
 	mustRegisterFilter("timeuntil", filterTimeuntil)
 	mustRegisterFilter("dictsort", filterDictsort)
 	mustRegisterFilter("dictsortreversed", filterDictsortReversed)
-	mustRegisterFilter("unordered_list", preserveSafety(filterUnorderedList))
+	mustRegisterFilter("unordered_list", filterUnorderedList)
 	mustRegisterFilter("slugify", preserveSafety(filterSlugify))
 	mustRegisterFilter("filesizeformat", preserveSafety(filterFilesizeformat))
 	mustRegisterFilter("safeseq", filterSafeseq)
@@ -3583,25 +3583,33 @@ func dictsortHelper(in *Value, param *Value, reverse bool) (*Value, error) {
 // with tab indentation matching Django's format. Each nesting level adds one tab.
 //
 // Django reference: django/template/defaultfilters.py list_formatter()
-func filterUnorderedListCore(in *Value, limit int) (*Value, error) {
+func filterUnorderedListCore(in *Value, escapeItems bool, limit int) (*Value, error) {
 	if !in.IsSliceOrArray() {
-		return AsSafeValue(""), nil
+		if escapeItems {
+			return AsSafeValue(""), nil
+		}
+		return AsValue(""), nil
 	}
-	// When autoescape is off, filters.go marks the input safe so items are not escaped.
-	escapeItems := !in.isMarkedSafe()
 	b := valueLimitBuilder{limit: limit}
 	if err := unorderedListWrite(&b, in, 1, escapeItems); err != nil {
 		return nil, err
 	}
-	return AsSafeValue(b.String()), nil
+	if escapeItems {
+		return AsSafeValue(b.String()), nil
+	}
+	return AsValue(b.String()), nil
 }
 
 func filterUnorderedList(in *Value, param *Value) (*Value, error) {
-	return filterUnorderedListCore(in, 0)
+	return filterUnorderedListCore(in, true, 0)
 }
 
-func filterUnorderedListLimited(in, _ *Value, limit int, _ bool) (*Value, error) {
-	return filterUnorderedListCore(in, limit)
+func filterUnorderedListUnescaped(in *Value, param *Value) (*Value, error) {
+	return filterUnorderedListCore(in, false, 0)
+}
+
+func filterUnorderedListLimited(in, _ *Value, limit int, autoescape bool) (*Value, error) {
+	return filterUnorderedListCore(in, autoescape, limit)
 }
 
 const maxUnorderedListDepth = 100
