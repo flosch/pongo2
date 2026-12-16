@@ -57,6 +57,9 @@ const maxParseDepth = 1000
 // deeper than maxParseDepth.
 func (p *Parser) enterNesting() error {
 	p.depth++
+	if p.template != nil {
+		p.template.parseDepth = p.depth
+	}
 	if p.depth > maxParseDepth {
 		return p.Error(fmt.Sprintf("Template nests too deeply (max is %d levels).", maxParseDepth), nil)
 	}
@@ -66,6 +69,9 @@ func (p *Parser) enterNesting() error {
 // restoreNesting resets the nesting depth to depth when a nested part ends.
 func (p *Parser) restoreNesting(depth int) {
 	p.depth = depth
+	if p.template != nil {
+		p.template.parseDepth = depth
+	}
 }
 
 // Creates a new parser to parse tokens.
@@ -76,6 +82,9 @@ func newParser(name string, tokens []*Token, template *Template) *Parser {
 		name:     name,
 		tokens:   tokens,
 		template: template,
+	}
+	if template != nil {
+		p.depth = template.parseDepth
 	}
 	if len(tokens) > 0 {
 		p.lastToken = tokens[len(tokens)-1]

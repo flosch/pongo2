@@ -113,6 +113,11 @@ type Template struct {
 	// parsed and lets the tags detect cyclic template references.
 	loadedBy *Template
 
+	// parseDepth tracks the parser's active nesting depth while this template
+	// is being parsed so sub-templates loaded via include/import/ssi share the
+	// caller's maxParseDepth budget.
+	parseDepth int
+
 	// compile holds per-compilation memoization state shared across sub-templates
 	// during parsing; cleared to nil once parsing finishes.
 	compile *compileState
@@ -218,12 +223,18 @@ func newTemplate(set *TemplateSet, ts templateSource) (*Template, error) {
 		cs = ts.loadedBy.compile
 	}
 
+	initialDepth := 0
+	if ts.loadedBy != nil {
+		initialDepth = ts.loadedBy.parseDepth + 1
+	}
+
 	// Create the template
 	t := &Template{
 		set:            set,
 		isTplString:    ts.isTplString,
 		name:           ts.name,
 		loadedBy:       ts.loadedBy,
+		parseDepth:     initialDepth,
 		compile:        cs,
 		size:           len(strTpl),
 		blocks:         make(map[string]*NodeWrapper),
@@ -249,6 +260,7 @@ func newTemplate(set *TemplateSet, ts templateSource) (*Template, error) {
 	// Parse it; the loading chain and compile state are only needed while parsing.
 	err = t.parse()
 	t.loadedBy = nil
+	t.parseDepth = 0
 	t.compile = nil
 	if err != nil {
 		return nil, err
