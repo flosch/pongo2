@@ -547,7 +547,14 @@ func hasNilEmbeddedMethod(v reflect.Value, name string, depth int) bool {
 				}
 				continue
 			}
-			if hasNilEmbeddedMethod(fv.Elem(), name, depth+1) {
+			ev := fv.Elem()
+			if ev.Kind() == reflect.Pointer && ev.IsNil() {
+				if _, ok := ev.Type().Elem().MethodByName(name); ok {
+					return true
+				}
+				continue
+			}
+			if hasNilEmbeddedMethod(ev, name, depth+1) {
 				return true
 			}
 		case reflect.Struct:

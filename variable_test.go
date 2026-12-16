@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestResolveArrayDefinition tests the resolveArrayDefinition helper.
@@ -836,14 +837,17 @@ func TestPromotedMethodNilEmbeddedReceiver(t *testing.T) {
 	type embedIface struct{ fmt.Stringer }
 
 	ctx := Context{
-		"valPtr":      embedValPtr{},
-		"ptrValPtr":   &embedValPtr{},
-		"iface":       embedIface{},
-		"ptrIface":    &embedIface{},
-		"ptrRecv":     embedPtrRecv{},
-		"ptrPtrRecv":  &embedPtrRecv{},
-		"override":    testEmbedNilPtrOverride{},
-		"ptrOverride": &testEmbedNilPtrOverride{},
+		"valPtr":              embedValPtr{},
+		"ptrValPtr":           &embedValPtr{},
+		"iface":               embedIface{},
+		"ptrIface":            &embedIface{},
+		"typedNilIface":       embedIface{Stringer: (*time.Time)(nil)},
+		"ptrTypedNilIface":    &embedIface{Stringer: (*time.Time)(nil)},
+		"nestedTypedNilIface": embedIface{Stringer: &embedIface{Stringer: (*time.Time)(nil)}},
+		"ptrRecv":             embedPtrRecv{},
+		"ptrPtrRecv":          &embedPtrRecv{},
+		"override":            testEmbedNilPtrOverride{},
+		"ptrOverride":         &testEmbedNilPtrOverride{},
 	}
 
 	for _, tc := range []struct {
@@ -855,6 +859,9 @@ func TestPromotedMethodNilEmbeddedReceiver(t *testing.T) {
 		{"ptr to struct nil embedded ptr value method", "{{ ptrValPtr.ValMethod() }}", ""},
 		{"struct nil embedded interface method", "{{ iface.String }}", ""},
 		{"ptr to struct nil embedded interface method", "{{ ptrIface.String() }}", ""},
+		{"struct embedded interface holding typed nil ptr", "{{ typedNilIface.String }}", ""},
+		{"ptr to struct embedded interface holding typed nil ptr", "{{ ptrTypedNilIface.String() }}", ""},
+		{"nested embedded interface holding typed nil ptr", "{{ nestedTypedNilIface.String() }}", ""},
 		{"struct nil embedded ptr pointer method", "{{ ptrRecv.PtrMethod }}", "nil-ok"},
 		{"ptr to struct nil embedded ptr pointer method", "{{ ptrPtrRecv.PtrMethod() }}", "nil-ok"},
 		{"outer override shadows nil embedded ptr method", "{{ override.ValMethod }}|{{ ptrOverride.ValMethod() }}", "99|99"},
