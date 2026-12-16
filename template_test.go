@@ -201,6 +201,35 @@ func TestExecuteBlocksWhitespaceConsistencyAndRace(t *testing.T) {
 	}
 }
 
+// TestLStripBlocksLineBoundaries distinguishes indentation from spaces between inline elements.
+func TestLStripBlocksLineBoundaries(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, source, want string
+	}{
+		{"after variable", "{{ name }} {% if true %}Smith{% endif %}", "John Smith"},
+		{"after block", "{% if true %}John{% endif %}\t{% if true %}Smith{% endif %}", "John\tSmith"},
+		{"after verbatim", "{% verbatim %}John{% endverbatim %} {% if true %}Smith{% endif %}", "John Smith"},
+		{"first line", " \t{% if true %}Smith{% endif %}", "Smith"},
+		{"next line", "{{ name }}\r\n \t{% if true %}Smith{% endif %}", "John\r\nSmith"},
+		{"after trimmed newline", "{% if true %}\n  {% if true %}Smith{% endif %}{% endif %}", "Smith"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			set := NewSet("lstrip", &DummyLoader{})
+			set.Options.LStripBlocks = true
+			set.Options.TrimBlocks = true
+			tpl, err := set.FromString(tc.source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := tpl.Execute(Context{"name": "John"}); err != nil || got != tc.want {
+				t.Errorf("Execute() = %q, %v, want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestWhitespaceOptionsAndEstimatedSize(t *testing.T) {
 	t.Run("LStripBlocks only strips at start of line", func(t *testing.T) {
 		set := NewSet("lstrip", &DummyLoader{})
