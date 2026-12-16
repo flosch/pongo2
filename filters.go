@@ -160,7 +160,7 @@ func (fc *filterCall) executeVal(val Value, ctx *ExecutionContext) (Value, error
 		return fc.executeSlow(val, ctx)
 	}
 	// The fast path is the variant for use while autoescape is on.
-	if fc.valFilter != nil && (ctx.Autoescape || fc.unescapedFunc == nil) && !ctx.template.set.isFilterReplaced(fc.name) {
+	if fc.valFilter != nil && (ctx.Autoescape || fc.unescapedFunc == nil) && !ctx.template.set.isFilterReplaced(fc.name) && (fc.name != "join" || ctx.template.set.getCustomEscape() == nil) {
 		if !ctx.Autoescape && fc.isAutoescaping {
 			val.safe = true
 		}

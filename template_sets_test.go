@@ -422,6 +422,73 @@ func TestEscapeAliasBanAndReplace(t *testing.T) {
 		}
 	})
 
+	t.Run("ReplaceFilter e also replaces escape and autoescaping", func(t *testing.T) {
+		set := NewSet("rep-e", &DummyLoader{})
+		err := set.ReplaceFilter("e", func(in, _ *Value) (*Value, error) {
+			return AsSafeValue("CUSTOM:" + in.String()), nil
+		})
+		if err != nil {
+			t.Fatalf("ReplaceFilter(e): %v", err)
+		}
+		tpl, err := set.FromString(`{{ x }}|{{ x|escape }}|{{ x|e }}`)
+		if err != nil {
+			t.Fatalf("FromString: %v", err)
+		}
+		out, err := tpl.Execute(Context{"x": "<b>"})
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		want := "CUSTOM:<b>|CUSTOM:<b>|CUSTOM:<b>"
+		if out != want {
+			t.Errorf("got %q, want %q", out, want)
+		}
+	})
+
+	t.Run("ReplaceFilter escape applies to all built-in escaping filters", func(t *testing.T) {
+		customRepl := strings.NewReplacer(
+			"&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;", "'", "&#39;",
+			"`", "&#96;", `\`, "&#92;",
+		)
+		customEsc := func(in, _ *Value) (*Value, error) {
+			return AsSafeValue(customRepl.Replace(in.String())), nil
+		}
+		const tplSrc = `direct={{ u }}|join_str={{ u|join:"" }}|join_str_sep={{ "a` + "`" + `b"|join:sep }}|join_list={{ list|join:sep }}|escapeseq={{ [u]|escapeseq|first }}|linebreaksbr={{ u|linebreaksbr }}|linebreaks={{ u|linebreaks }}|urlize={{ u|urlize }}|urlizetrunc={{ u|urlizetrunc:50 }}|unordered_list={{ list|unordered_list }}`
+		const want = "direct=&#96;&#92;cmd|join_str=&#96;&#92;cmd|join_str_sep=a-&#92;-&#96;-&#92;-b|join_list=&#96;&#92;cmd-&#92;-&#96;&#92;cmd|escapeseq=&#96;&#92;cmd|linebreaksbr=&#96;&#92;cmd|linebreaks=<p>&#96;&#92;cmd</p>|urlize=&#96;&#92;cmd|urlizetrunc=&#96;&#92;cmd|unordered_list=\t<li>&#96;&#92;cmd</li>\n\t<li>&#96;&#92;cmd</li>"
+		ctx := Context{"u": "`\\cmd", "sep": "-\\-", "list": []string{"`\\cmd", "`\\cmd"}}
+
+		for _, lim := range []Limits{{}, {MaxValueBytes: 4096}} {
+			set := NewSet("rep-esc-all", &DummyLoader{})
+			if lim != (Limits{}) {
+				if err := set.SetLimits(lim); err != nil {
+					t.Fatalf("SetLimits: %v", err)
+				}
+			}
+			if err := set.ReplaceFilter("escape", customEsc); err != nil {
+				t.Fatalf("ReplaceFilter: %v", err)
+			}
+			if err := set.BanFilter("safe"); err != nil {
+				t.Fatalf("BanFilter(safe): %v", err)
+			}
+			if err := set.BanFilter("safeseq"); err != nil {
+				t.Fatalf("BanFilter(safeseq): %v", err)
+			}
+			if err := set.BanTag("autoescape"); err != nil {
+				t.Fatalf("BanTag(autoescape): %v", err)
+			}
+			tpl, err := set.FromString(tplSrc)
+			if err != nil {
+				t.Fatalf("FromString (limits=%+v): %v", lim, err)
+			}
+			out, err := tpl.Execute(ctx)
+			if err != nil {
+				t.Fatalf("Execute (limits=%+v): %v", lim, err)
+			}
+			if out != want {
+				t.Errorf("limits=%+v:\ngot  %q\nwant %q", lim, out, want)
+			}
+		}
+	})
+
 	t.Run("ReplaceFilter after compile updates compiled templates and disables autoescaping flag", func(t *testing.T) {
 		set := NewSet("rep-after", &DummyLoader{})
 		tpl, err := set.FromString(`{{ "a"|upper }}|{% filter upper %}a{% endfilter %}`)

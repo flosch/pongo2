@@ -304,11 +304,13 @@ func (set *TemplateSet) ReplaceFilter(name string, fn FilterFunction) error {
 		set.replacedFilters = make(map[string]bool)
 	}
 	set.replacedFilters[name] = true
-	if name == "escape" {
+	if name == "escape" || name == "e" {
 		fnCopy := fn
 		set.customEscape.Store(&fnCopy)
-		// Keep the "e" alias in sync with "escape".
+		// Keep the "escape" and "e" aliases in sync.
+		set.filters["escape"] = fn
 		set.filters["e"] = fn
+		set.replacedFilters["escape"] = true
 		set.replacedFilters["e"] = true
 	}
 	set.hasReplacedFilters.Store(true)
