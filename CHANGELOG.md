@@ -7,6 +7,10 @@
 - **[Whitespace control](docs/template-syntax.md#whitespace-control)** now supports `{#- comment -#}` to trim whitespace on either or both sides of a comment. Use `{%+` or `{#+` to keep indentation and `+%}` or `+#}` to keep the following newline.
 - **[Backwards-Incompatible]** `LStripBlocks` and `TrimBlocks` now also apply to single-line comments and the outside of `verbatim` blocks. Both options remain off by default. If a comment starts or ends with a literal `-` or `+`, separate it from the delimiter with a space.
 
+### Security
+
+- **`Limits.MaxValueBytes`**: Enforce `MaxValueBytes` when `escape` or `e` is the final filter in a `{{ ... }}` expression instead of bypassing the limit via the streaming fast path.
+
 ### Bug Fixes
 
 - **`Template.Options`**: Avoid panicking during template execution when `Template.Options` is set to `nil`.
