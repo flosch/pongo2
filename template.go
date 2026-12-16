@@ -433,13 +433,25 @@ func (tpl *Template) collectDefinitions() {
 	if len(counts) == 0 {
 		return
 	}
-	for _, t := range tpl.tokens {
-		if _, ok := counts[t.Val]; ok && t.Typ == TokenIdentifier {
+	// If the template includes another template, any top-level definition may
+	// be invoked from inside the included template when called via a macro.
+	hasInclude := false
+	for i, t := range tpl.tokens {
+		if t.Typ != TokenIdentifier {
+			continue
+		}
+		if _, ok := counts[t.Val]; ok {
 			counts[t.Val]++
+		}
+		if !hasInclude && (t.Val == "include" || t.Val == "ssi") && i > 0 {
+			prev := tpl.tokens[i-1]
+			if prev.Typ == TokenSymbol && (prev.Val == "{%" || prev.Val == "{%-" || prev.Val == "{%+") {
+				hasInclude = true
+			}
 		}
 	}
 	for name, n := range counts {
-		if n > 1 {
+		if hasInclude || n > 1 {
 			if tpl.referenced == nil {
 				tpl.referenced = make(map[string]bool)
 			}

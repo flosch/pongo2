@@ -1503,3 +1503,37 @@ func TestSSIParsedNoSpuriousMacroClash(t *testing.T) {
 		t.Errorf("got %q, want %q", got, "M|lib:M")
 	}
 }
+
+// TestImportedMacroDefinitionsAvailableInInclude ensures top-level macros and
+// imports in an imported macro library stay in scope for templates rendered via
+// {% include %} or {% ssi ... parsed %} inside an exported macro.
+func TestImportedMacroDefinitionsAvailableInInclude(t *testing.T) {
+	t.Parallel()
+	memFS := fstest.MapFS{
+		"other.html": {Data: []byte(`{% macro ext(v) export %}E:{{ v }}{% endmacro %}`)},
+		"sub.html":   {Data: []byte(`{{ helper(x) }}/{{ ext(x) }}`)},
+		"lib.html": {Data: []byte(
+			`{% import "other.html" ext %}` +
+				`{% macro helper(v) %}H:{{ v }}{% endmacro %}` +
+				`{% macro static_inc(x) export %}{% include "sub.html" %}{% endmacro %}` +
+				`{% macro dyn_inc(x, tpl) export %}{% include tpl %}{% endmacro %}` +
+				`{% macro ssi_inc(x) export %}{% ssi "sub.html" parsed %}{% endmacro %}`,
+		)},
+		"main.html": {Data: []byte(
+			`{% import "lib.html" static_inc, dyn_inc, ssi_inc %}` +
+				`[{{ static_inc("a") }}][{{ dyn_inc("b", "sub.html") }}][{{ ssi_inc("c") }}]`,
+		)},
+	}
+	tpl, err := NewSet("macro-inc-defs", NewFSLoader(memFS)).FromFile("main.html")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	got, err := tpl.Execute(nil)
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	want := "[H:a/E:a][H:b/E:b][H:c/E:c]"
+	if got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
