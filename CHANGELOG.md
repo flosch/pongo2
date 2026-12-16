@@ -4,6 +4,7 @@
 
 ### Security
 
+- **`dictsort` / `dictsortreversed` step accounting**: Charge `O(N log N)` sorting steps against `Limits.MaxSteps` before sorting slices or arrays in `dictsort` and `dictsortreversed` (even when `MaxValueBytes` is unset), matching `{% for ... sorted %}`.
 - **`TemplateSet.FromCache` path consistency**: Resolve loader paths once before cache lookup and open those exact pre-resolved paths on a cache miss, preventing concurrent `LocalFilesystemLoader.SetBaseDir` changes from poisoning another directory's cache key.
 - **`json_script` filter panic guard**: Recover panics inside `json.Marshal` (such as nil embedded `json.Marshaler` / `encoding.TextMarshaler` structs like `struct{ *time.Time }{}`) and return a structured marshalling error instead of crashing template execution.
 - **Promoted method resolution**: Detect typed nil pointers inside non-nil anonymous embedded interfaces in `hasNilEmbeddedMethod`, preventing unrecovered runtime panics when invoking promoted value-receiver methods through embedded interfaces.
