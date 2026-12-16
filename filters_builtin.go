@@ -538,13 +538,14 @@ func isValidHTMLTagName(name string) bool {
 // invalid UTF-8, and the index after it.
 func readHTMLTag(value string, idx int) (string, int) {
 	var text strings.Builder
-	// HTML comment: scan up to "-->" so '>' inside comments does not end early.
-	// An unclosed comment consumes the remainder of the input, matching HTML5.
+	// HTML comment: scan up to "-->" (or HTML5 abrupt closings "<!-->" / "<!--->")
+	// so '>' inside comments does not end early. An unclosed comment consumes
+	// the remainder of the input, matching HTML5.
 	if strings.HasPrefix(value[idx:], "!--") {
 		raw := value[idx:]
 		nextIdx := len(value)
-		if end := strings.Index(value[idx+3:], "-->"); end >= 0 {
-			nextIdx = idx + 3 + end + 3
+		if end := findHTMLCommentEnd(value, idx-1); end >= 0 {
+			nextIdx = end + 1
 			raw = value[idx:nextIdx]
 		}
 		for i := 0; i < len(raw); {

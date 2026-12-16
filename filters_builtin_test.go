@@ -5698,3 +5698,53 @@ func TestFilterRjustCapsAddedPadding(t *testing.T) {
 		t.Errorf("rjust(\"äöü\", 5) = %q, want %q", gotUTF8.String(), "  äöü")
 	}
 }
+
+// TestFilterTruncateHTMLAbruptComments ensures truncatechars_html and
+// truncatewords_html recognize HTML5 abrupt-closing comments ("<!-->" and
+// "<!--->") instead of swallowing the rest of the document as an unclosed comment.
+func TestFilterTruncateHTMLAbruptComments(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		tpl  string
+		want string
+	}{
+		{
+			name: "truncatechars_html with <!-->",
+			tpl:  `{{ "<!--><b>Hello World</b>"|safe|truncatechars_html:6 }}`,
+			want: `<!--><b>Hello…</b>`,
+		},
+		{
+			name: "truncatechars_html with <!--->",
+			tpl:  `{{ "<!---><b>Hello World</b>"|safe|truncatechars_html:6 }}`,
+			want: `<!---><b>Hello…</b>`,
+		},
+		{
+			name: "truncatewords_html with <!-->",
+			tpl:  `{{ "<!--><b>Hello World</b>"|safe|truncatewords_html:1 }}`,
+			want: `<!--><b>Hello …</b>`,
+		},
+		{
+			name: "truncatewords_html with <!--->",
+			tpl:  `{{ "<!---><b>Hello World</b>"|safe|truncatewords_html:1 }}`,
+			want: `<!---><b>Hello …</b>`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tpl, err := FromString(tc.tpl)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			got, err := tpl.Execute(nil)
+			if err != nil {
+				t.Fatalf("execute: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
