@@ -3,6 +3,7 @@ package pongo2_test
 import (
 	"io"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -331,4 +332,80 @@ func TestBlockSuperRecursionDepthAndSteps(t *testing.T) {
 			t.Errorf("MaxSteps=8: got %v, want render limit exceeded", err)
 		}
 	})
+}
+
+func TestIfchangedReleasesCompletedLoopState(t *testing.T) {
+	// Each inner loop evaluates 4 distinct ~4 KiB strings in {% ifchanged %}.
+	// Across 300 inner loops, retaining completed loop state pins ~4.8 MiB of
+	// live heap until Execute returns; releasing on loop exit keeps live heap
+	// growth near zero.
+	src := `{% set b = pad %}{% for i in range(300) %}{% for j in [1] %}{% ifchanged "1"+b "2"+b "3"+b "4"+b %}{% endifchanged %}{% endfor %}{% endfor %}{{ probe() }}`
+	set := limitedSet(t, fstest.MapFS{}, pongo2.Limits{
+		MaxSteps:       10000,
+		MaxOutputBytes: 64,
+		MaxValueBytes:  8192,
+	})
+	tpl, err := set.FromString(src)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+
+	var before, during runtime.MemStats
+	runtime.GC()
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+
+	out, err := tpl.Execute(pongo2.Context{
+		"pad": strings.Repeat("x", 4096),
+		"probe": func() string {
+			runtime.GC()
+			runtime.GC()
+			runtime.ReadMemStats(&during)
+			return ""
+		},
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if out != "" {
+		t.Fatalf("got %q, want empty output", out)
+	}
+
+	var retained uint64
+	if during.HeapAlloc > before.HeapAlloc {
+		retained = during.HeapAlloc - before.HeapAlloc
+	}
+	const maxAllowed = 1 << 20 // 1 MiB (vs ~4.8 MiB when leaked)
+	if retained > maxAllowed {
+		t.Errorf("live heap retained during render = %d bytes (> %d); completed inner-loop ifchanged state was not released", retained, maxAllowed)
+	}
+
+	// Replaying saved ended forloop references via {% set forloop = ... %} must
+	// also not re-attach retained ifchanged state to completed loops.
+	replaySrc := `{% set saved = [] %}{% for i in range(200) %}{% for j in [1] %}{% set saved = saved|add:[forloop] %}{% endfor %}{% endfor %}{% for s in saved %}{% set forloop = s %}{% ifchanged "1"+pad "2"+pad "3"+pad "4"+pad %}{% endifchanged %}{% endfor %}{{ probe() }}`
+	replayTpl, err := set.FromString(replaySrc)
+	if err != nil {
+		t.Fatalf("parse replay: %v", err)
+	}
+	runtime.GC()
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	if _, err := replayTpl.Execute(pongo2.Context{
+		"pad": strings.Repeat("y", 4096),
+		"probe": func() string {
+			runtime.GC()
+			runtime.GC()
+			runtime.ReadMemStats(&during)
+			return ""
+		},
+	}); err != nil {
+		t.Fatalf("Execute replay: %v", err)
+	}
+	retained = 0
+	if during.HeapAlloc > before.HeapAlloc {
+		retained = during.HeapAlloc - before.HeapAlloc
+	}
+	if retained > maxAllowed {
+		t.Errorf("live heap retained via replayed forloop = %d bytes (> %d)", retained, maxAllowed)
+	}
 }

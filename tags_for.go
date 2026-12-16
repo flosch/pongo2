@@ -78,7 +78,8 @@ type tagForLoopInformation struct {
 	First       bool
 	Last        bool
 	Parentloop  *tagForLoopInformation
-	loopID      uint64
+	ended       bool
+	ifchanged   map[*tagIfchangedNode]*ifchangedState
 }
 
 // currentForLoop returns the active enclosing forloop, checking Private before
@@ -108,12 +109,14 @@ func (node *tagForNode) Execute(ctx *ExecutionContext, writer TemplateWriter) (f
 	// Allocate loop metadata independently of the pooled child context so a
 	// retained reference (e.g. via custom tags or {% cycle %}) cannot alias
 	// another render after releaseChildExecutionContext.
-	ctx.render.nextLoopID++
 	loopInfo := &tagForLoopInformation{
 		First:      true,
 		Parentloop: currentForLoop(ctx),
-		loopID:     ctx.render.nextLoopID,
 	}
+	defer func() {
+		loopInfo.ended = true
+		loopInfo.ifchanged = nil
+	}()
 
 	// Bound upfront O(N log N) sorting before IterateOrder allocates and sorts.
 	if node.sorted && forCtx.render.limits.MaxSteps > 0 {

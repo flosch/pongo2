@@ -11,11 +11,6 @@ type ifchangedState struct {
 	hasLastContent bool
 }
 
-type ifchangedStateKey struct {
-	node   *tagIfchangedNode
-	loopID uint64
-}
-
 // tagIfchangedNode represents the {% ifchanged %} tag.
 //
 // The ifchanged tag checks if a value has changed from the previous iteration
@@ -62,22 +57,29 @@ type tagIfchangedNode struct {
 }
 
 // getState returns the per-render ifchanged state for this node and enclosing
-// loop, creating it on first access. Storing the map on ctx.render preserves
-// state across {% include %} boundaries within the same loop.
+// loop, creating it on first access. Storing loop-scoped state on the active
+// *tagForLoopInformation preserves state across {% include %} boundaries within
+// the same loop while releasing it immediately when the loop finishes.
 func (node *tagIfchangedNode) getState(ctx *ExecutionContext) *ifchangedState {
-	var loopID uint64
-	if fl := currentForLoop(ctx); fl != nil {
-		loopID = fl.loopID
+	if fl := currentForLoop(ctx); fl != nil && !fl.ended {
+		if fl.ifchanged == nil {
+			fl.ifchanged = make(map[*tagIfchangedNode]*ifchangedState, 1)
+		}
+		if s, ok := fl.ifchanged[node]; ok {
+			return s
+		}
+		s := &ifchangedState{}
+		fl.ifchanged[node] = s
+		return s
 	}
-	key := ifchangedStateKey{node: node, loopID: loopID}
 	if ctx.render.ifchangedState == nil {
-		ctx.render.ifchangedState = make(map[ifchangedStateKey]*ifchangedState)
+		ctx.render.ifchangedState = make(map[*tagIfchangedNode]*ifchangedState)
 	}
-	if s, ok := ctx.render.ifchangedState[key]; ok {
+	if s, ok := ctx.render.ifchangedState[node]; ok {
 		return s
 	}
 	s := &ifchangedState{}
-	ctx.render.ifchangedState[key] = s
+	ctx.render.ifchangedState[node] = s
 	return s
 }
 

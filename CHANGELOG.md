@@ -4,6 +4,7 @@
 
 ### Security
 
+- **`{% ifchanged %}` memory retention**: Scope loop-level `{% ifchanged %}` state to the active `forloop` metadata and release it on loop exit instead of retaining completed inner-loop entries for the entire render, preventing unbounded live heap growth under `SetLimits`.
 - **`block.Super` recursion guard**: Enforce `maxRenderDepth` and charge `Limits.MaxSteps` in `block.Super`, preventing aliased `{% set b = block %}` recursion across nested blocks from overflowing the Go stack even when `MaxSteps` is unset or `BanMethodCalls()` is active.
 - **`stringformat` filter**: Validate format specifications with a state-ordered Go `fmt` verb parser so misplaced flags or extra dots cannot desynchronize verb boundaries to bypass width caps or argument-index/`*` bans, and pre-check format widths against `Limits.MaxValueBytes` before `fmt.Sprintf` allocates.
 - **`Limits.MaxValueBytes`**: Enforce `MaxValueBytes` when `escape` or `e` is the final filter in a `{{ ... }}` expression instead of bypassing the limit via the streaming fast path.
