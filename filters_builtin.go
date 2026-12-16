@@ -216,6 +216,17 @@ func stripSimpleTagsOnce(s string) string {
 			break
 		}
 		start := i + rel
+		if strings.HasPrefix(s[start:], "<!--") {
+			if end := findHTMLCommentEnd(s, start); end >= 0 {
+				if last == 0 {
+					b.Grow(len(s))
+				}
+				b.WriteString(s[last:start])
+				last = end + 1
+				i = last
+				continue
+			}
+		}
 		if start+1 < len(s) && isTagStartByte(s[start+1]) {
 			endRel := strings.IndexByte(s[start+2:], '>')
 			if endRel < 0 {
@@ -2183,7 +2194,7 @@ func stringformatArg(in *Value) any {
 //
 // - > : closing angle bracket
 var reDoubleNewline = regexp.MustCompile(`\n{2,}`)
-var reStriptags = regexp.MustCompile(`<[a-zA-Z!/?\[](?:"[^"]*"|'[^']*'|[^>])*>`)
+var reStriptags = regexp.MustCompile(`<!--(?:>|->|[\s\S]*?-->)|<[a-zA-Z!/?\[](?:"[^"]*"|'[^']*'|[^>])*>`)
 var striptagsPatterns = []*regexp.Regexp{reStriptags}
 
 // filterStriptags strips all HTML/XML tags from the value, returning plain text.
@@ -2209,7 +2220,7 @@ func filterStriptagsCore(s string) (string, bool, error) {
 		s = strings.ReplaceAll(s, "\x00", "")
 	}
 
-	if strings.IndexByte(s, '<') < 0 {
+	if strings.IndexByte(s, '<') < 0 || strings.IndexByte(s, '>') < 0 {
 		trimmed := strings.TrimSpace(s)
 		return trimmed, !hasNull && trimmed == s, nil
 	}

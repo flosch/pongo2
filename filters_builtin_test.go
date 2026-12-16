@@ -5522,3 +5522,60 @@ func TestFilterNumericAndSortEdgeCases(t *testing.T) {
 		}
 	})
 }
+
+// TestFilterStriptagsHTMLComments ensures quotes and '>' inside HTML comments
+// do not cause striptags to eat subsequent text or stop early inside a comment.
+func TestFilterStriptagsHTMLComments(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "apostrophe in comment and text",
+			in:   `<!-- don't -->hello<p>it's</p>`,
+			want: `helloit's`,
+		},
+		{
+			name: "double quote in comment and text",
+			in:   `<!-- say "hi -->keep "this" text`,
+			want: `keep "this" text`,
+		},
+		{
+			name: "greater-than inside comment without quotes",
+			in:   `<!-- a > b -->ok`,
+			want: `ok`,
+		},
+		{
+			name: "greater-than and quote inside comment",
+			in:   `<!-- it's > 0 -->done`,
+			want: `done`,
+		},
+		{
+			name: "abrupt closing comments",
+			in:   `<!-->hello<!--->world`,
+			want: `helloworld`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := filterStriptags(AsValue(tc.in), nil)
+			if err != nil {
+				t.Fatalf("filterStriptags: %v", err)
+			}
+			if got.String() != tc.want {
+				t.Errorf("filterStriptags(%q) = %q, want %q", tc.in, got.String(), tc.want)
+			}
+			gotStr, _, err := filterStriptagsStr(*AsValue(tc.in), Value{})
+			if err != nil {
+				t.Fatalf("filterStriptagsStr: %v", err)
+			}
+			if gotStr != tc.want {
+				t.Errorf("filterStriptagsStr(%q) = %q, want %q", tc.in, gotStr, tc.want)
+			}
+		})
+	}
+}
