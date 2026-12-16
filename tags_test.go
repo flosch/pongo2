@@ -1320,3 +1320,25 @@ func TestTagWidthratioLoremSpacelessFixes(t *testing.T) {
 		}
 	})
 }
+
+// TestForloopParentloopAcrossInclude ensures an inner for-loop inside an
+// included template links forloop.Parentloop to the enclosing outer loop.
+func TestForloopParentloopAcrossInclude(t *testing.T) {
+	t.Parallel()
+	memFS := fstest.MapFS{
+		"main.html":  {Data: []byte(`{% for o in outer %}{% include "inner.html" %}{% endfor %}`)},
+		"inner.html": {Data: []byte(`{% for i in inner %}[{{ forloop.Parentloop.Counter }}-{{ forloop.Counter }}]{% endfor %}`)},
+	}
+	tpl, err := NewSet("for-parentloop-inc", NewFSLoader(memFS)).FromFile("main.html")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	got, err := tpl.Execute(Context{"outer": []int{1, 2}, "inner": []string{"a", "b"}})
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	want := "[1-1][1-2][2-1][2-2]"
+	if got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
