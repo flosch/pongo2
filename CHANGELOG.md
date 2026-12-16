@@ -4,6 +4,7 @@
 
 ### Security
 
+- **`Limits.MaxValueBytes` incremental filter bounds**: Enforce `MaxValueBytes` incrementally inside amplifying built-in filters (`join`, `escapeseq`, `unordered_list`, `make_list`, `json_script`, `linenumbers`, `urlize`, `urlizetrunc`, `linebreaks`, `linebreaksbr`, `escapejs`, `slugify`), stream `slugify` NFKD normalization, and count `\r`/`\r\n` newlines in `linenumbers` estimation so oversized outputs abort before large intermediate allocations.
 - **`{% ifchanged %}` memory retention**: Scope loop-level `{% ifchanged %}` state to the active `forloop` metadata and release it on loop exit instead of retaining completed inner-loop entries for the entire render, preventing unbounded live heap growth under `SetLimits`.
 - **`block.Super` recursion guard**: Enforce `maxRenderDepth` and charge `Limits.MaxSteps` in `block.Super`, preventing aliased `{% set b = block %}` recursion across nested blocks from overflowing the Go stack even when `MaxSteps` is unset or `BanMethodCalls()` is active.
 - **`stringformat` filter**: Validate format specifications with a state-ordered Go `fmt` verb parser so misplaced flags or extra dots cannot desynchronize verb boundaries to bypass width caps or argument-index/`*` bans, and pre-check format widths against `Limits.MaxValueBytes` before `fmt.Sprintf` allocates.

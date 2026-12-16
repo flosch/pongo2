@@ -409,3 +409,196 @@ func TestIfchangedReleasesCompletedLoopState(t *testing.T) {
 		t.Errorf("live heap retained via replayed forloop = %d bytes (> %d)", retained, maxAllowed)
 	}
 }
+
+type limitTestStringer struct {
+	text  string
+	calls *int
+}
+
+func (s limitTestStringer) String() string {
+	*s.calls++
+	return s.text
+}
+
+func TestLimitsMaxValueBytesBoundedAllocations(t *testing.T) {
+	t.Run("join escapeseq unordered_list abort early on non-string elements", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			src   string
+			count int
+		}{
+			{"join", `{{ items|join:"" }}`, 256},
+			{"escapeseq", `{{ items|escapeseq }}`, 256},
+			{"unordered_list", `{{ items|unordered_list }}`, 16},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				calls := 0
+				item := limitTestStringer{text: strings.Repeat(`"`, 512), calls: &calls}
+				items := make([]limitTestStringer, tc.count)
+				for i := range items {
+					items[i] = item
+				}
+				set := limitedSet(t, fstest.MapFS{}, pongo2.Limits{MaxSteps: 1000, MaxOutputBytes: 256, MaxValueBytes: 256})
+				tpl, err := set.FromString(tc.src)
+				if err != nil {
+					t.Fatalf("parse: %v", err)
+				}
+				if _, err := tpl.Execute(pongo2.Context{"items": items}); err == nil || !strings.Contains(err.Error(), "render limit exceeded") {
+					t.Fatalf("got err=%v, want render limit exceeded", err)
+				}
+				if calls > 2 {
+					t.Errorf("%s materialized %d elements before aborting on MaxValueBytes (want <= 2)", tc.name, calls)
+				}
+			})
+		}
+	})
+
+	t.Run("zero-context float1e308 join and escapeseq bound allocations", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			src  string
+		}{
+			{"join", `{% set f = 10.0 ^ 308 %}{% set l = [f] %}{% for i in "12345678" %}{% set l = l|add:l %}{% if forloop.Last %}{{ l|join:"" }}{% endif %}{% endfor %}`},
+			{"escapeseq", `{% set f = 10.0 ^ 308 %}{% set l = [f] %}{% for i in "12345678" %}{% set l = l|add:l %}{% if forloop.Last %}{{ l|escapeseq }}{% endif %}{% endfor %}`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				set := limitedSet(t, fstest.MapFS{}, pongo2.Limits{MaxSteps: 1000, MaxOutputBytes: 256, MaxValueBytes: 256})
+				tpl, err := set.FromString(tc.src)
+				if err != nil {
+					t.Fatalf("parse: %v", err)
+				}
+				var before, after runtime.MemStats
+				runtime.ReadMemStats(&before)
+				_, err = tpl.Execute(nil)
+				runtime.ReadMemStats(&after)
+				if err == nil || !strings.Contains(err.Error(), "render limit exceeded") {
+					t.Fatalf("got err=%v, want render limit exceeded", err)
+				}
+				if delta := after.TotalAlloc - before.TotalAlloc; delta > 128<<10 {
+					t.Errorf("%s allocated %d bytes (> 128 KiB) before MaxValueBytes abort", tc.name, delta)
+				}
+			})
+		}
+	})
+
+	t.Run("json_script bounds unwrap and marshal allocations", func(t *testing.T) {
+		set := limitedSet(t, fstest.MapFS{}, pongo2.Limits{MaxSteps: 1000, MaxOutputBytes: 256, MaxValueBytes: 256})
+		tpl, err := set.FromString(`{% set l = [item] %}{% for i in "12345678" %}{% set l = l|add:l %}{% if forloop.Last %}{{ l|json_script }}{% endif %}{% endfor %}`)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		item := map[string]any{"k": strings.Repeat("a", 512)}
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		_, err = tpl.Execute(pongo2.Context{"item": item})
+		runtime.ReadMemStats(&after)
+		if err == nil || !strings.Contains(err.Error(), "render limit exceeded") {
+			t.Fatalf("got err=%v, want render limit exceeded", err)
+		}
+		if delta := after.TotalAlloc - before.TotalAlloc; delta > 128<<10 {
+			t.Errorf("json_script allocated %d bytes (> 128 KiB) before MaxValueBytes abort", delta)
+		}
+	})
+
+	t.Run("linenumbers pre-rejects CR-separated lines", func(t *testing.T) {
+		set := limitedSet(t, fstest.MapFS{}, pongo2.Limits{MaxSteps: 100, MaxOutputBytes: 512, MaxValueBytes: 512})
+		tpl, err := set.FromString(`{{ s|linenumbers }}`)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		s := strings.Repeat("\r", 400)
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		_, err = tpl.Execute(pongo2.Context{"s": s})
+		runtime.ReadMemStats(&after)
+		if err == nil || !strings.Contains(err.Error(), "render limit exceeded") {
+			t.Fatalf("got err=%v, want render limit exceeded", err)
+		}
+		if delta := after.TotalAlloc - before.TotalAlloc; delta > 16<<10 {
+			t.Errorf("linenumbers allocated %d bytes (> 16 KiB) on CR input", delta)
+		}
+	})
+
+	t.Run("make_list urlize escapejs linebreaks slugify bound allocations", func(t *testing.T) {
+		cases := []struct {
+			name      string
+			src       string
+			ctx       pongo2.Context
+			limit     int
+			wantErr   bool
+			maxAllocs uint64
+		}{
+			{
+				name:      "make_list non-string",
+				src:       `{{ v|make_list }}`,
+				ctx:       pongo2.Context{"v": limitTestStringer{text: strings.Repeat("a", 2048), calls: new(int)}},
+				limit:     64,
+				wantErr:   true,
+				maxAllocs: 24 << 10,
+			},
+			{
+				name:      "urlize many urls",
+				src:       `{{ s|urlize }}`,
+				ctx:       pongo2.Context{"s": strings.Repeat("a.com ", 200)},
+				limit:     64,
+				wantErr:   true,
+				maxAllocs: 32 << 10,
+			},
+			{
+				name:      "escapejs quotes",
+				src:       `{{ s|escapejs }}`,
+				ctx:       pongo2.Context{"s": strings.Repeat(`"`, 4096)},
+				limit:     64,
+				wantErr:   true,
+				maxAllocs: 24 << 10,
+			},
+			{
+				name:      "linebreaks newlines",
+				src:       `{{ s|linebreaks }}`,
+				ctx:       pongo2.Context{"s": strings.Repeat("a\n", 4000)},
+				limit:     64,
+				wantErr:   true,
+				maxAllocs: 24 << 10,
+			},
+			{
+				name:      "linebreaksbr newlines",
+				src:       `{{ s|linebreaksbr }}`,
+				ctx:       pongo2.Context{"s": strings.Repeat("a\n", 4000)},
+				limit:     64,
+				wantErr:   true,
+				maxAllocs: 24 << 10,
+			},
+			{
+				name:      "slugify NFKD streaming",
+				src:       `{{ s|slugify }}`,
+				ctx:       pongo2.Context{"s": strings.Repeat("\uFDFA", 500)},
+				limit:     64,
+				wantErr:   false,
+				maxAllocs: 16 << 10,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				set := limitedSet(t, fstest.MapFS{}, pongo2.Limits{MaxSteps: 100, MaxOutputBytes: tc.limit, MaxValueBytes: tc.limit})
+				tpl, err := set.FromString(tc.src)
+				if err != nil {
+					t.Fatalf("parse: %v", err)
+				}
+				var before, after runtime.MemStats
+				runtime.ReadMemStats(&before)
+				out, err := tpl.Execute(tc.ctx)
+				runtime.ReadMemStats(&after)
+				if tc.wantErr {
+					if err == nil || !strings.Contains(err.Error(), "render limit exceeded") {
+						t.Fatalf("got out=%q err=%v, want render limit exceeded", out, err)
+					}
+				} else if err != nil {
+					t.Fatalf("unexpected err: %v", err)
+				}
+				if delta := after.TotalAlloc - before.TotalAlloc; delta > tc.maxAllocs {
+					t.Errorf("%s allocated %d bytes (> %d)", tc.name, delta, tc.maxAllocs)
+				}
+			})
+		}
+	})
+}
