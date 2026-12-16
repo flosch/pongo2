@@ -602,3 +602,78 @@ func TestLimitsMaxValueBytesBoundedAllocations(t *testing.T) {
 		}
 	})
 }
+
+func diamondImportFS(depth int, callLeaf bool) fstest.MapFS {
+	fsys := fstest.MapFS{
+		"main.html": {Data: []byte(`{% import "t0.html" m %}done`)},
+	}
+	if callLeaf {
+		fsys["main.html"] = &fstest.MapFile{Data: []byte(`{% import "t0.html" m %}{{ m() }}`)}
+	}
+	for i := range depth {
+		next := "t" + strconv.Itoa(i+1) + ".html"
+		var body string
+		if callLeaf {
+			body = `{% import "` + next + `" m as a %}{% import "` + next + `" m as b %}{% macro m() export %}{{ a() }}{{ b() }}{% endmacro %}`
+		} else {
+			body = `{% import "` + next + `" m as a %}{% import "` + next + `" m as b %}{% macro m() export %}{% if false %}{{ a }}{{ b }}{% endif %}{% endmacro %}`
+		}
+		fsys["t"+strconv.Itoa(i)+".html"] = &fstest.MapFile{Data: []byte(body)}
+	}
+	leaf := `{% macro m() export %}{% if false %}{{ m }}{% endif %}{% endmacro %}`
+	if callLeaf {
+		leaf = `{% macro m() export %}x{% endmacro %}`
+	}
+	fsys["t"+strconv.Itoa(depth)+".html"] = &fstest.MapFile{Data: []byte(leaf)}
+	return fsys
+}
+
+func TestImportDiamondDAGMemoizedAndBounded(t *testing.T) {
+	t.Run("diamond import enforces MaxSteps", func(t *testing.T) {
+		fsys := diamondImportFS(12, false)
+		tpl, err := limitedSet(t, fsys, pongo2.Limits{MaxSteps: 10, MaxOutputBytes: 64, MaxValueBytes: 64}).FromFile("main.html")
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if _, err := tpl.Execute(nil); err == nil || !strings.Contains(err.Error(), "render limit exceeded") {
+			t.Errorf("got err=%v, want render limit exceeded", err)
+		}
+	})
+
+	t.Run("diamond import memoizes scope construction in linear memory", func(t *testing.T) {
+		fsys := diamondImportFS(14, false)
+		tpl, err := limitedSet(t, fsys, pongo2.Limits{MaxSteps: 1000, MaxOutputBytes: 64, MaxValueBytes: 64}).FromFile("main.html")
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		out, err := tpl.Execute(nil)
+		runtime.ReadMemStats(&after)
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if out != "done" {
+			t.Fatalf("got %q, want %q", out, "done")
+		}
+		if delta := after.TotalAlloc - before.TotalAlloc; delta > 256<<10 {
+			t.Errorf("diamond import depth=14 allocated %d bytes (> 256 KiB); newMacroScope is not memoized", delta)
+		}
+	})
+
+	t.Run("diamond imported macros execute correctly", func(t *testing.T) {
+		fsys := diamondImportFS(4, true)
+		tpl, err := limitedSet(t, fsys, pongo2.Limits{MaxSteps: 500, MaxOutputBytes: 256, MaxValueBytes: 64}).FromFile("main.html")
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		out, err := tpl.Execute(nil)
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		want := strings.Repeat("x", 16)
+		if out != want {
+			t.Errorf("got %q, want %q", out, want)
+		}
+	})
+}
