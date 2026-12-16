@@ -3130,23 +3130,19 @@ func filterDictsortReversed(in *Value, param *Value) (*Value, error) {
 }
 
 // dictsortItems implements sort.Interface for sorting by key.
-// It uses type-aware comparison: numeric keys are compared numerically,
-// all other keys are compared as strings.
+// It uses compareValuesLess for a transitive, type-aware order where numeric
+// keys compare numerically before non-numeric keys (which compare as strings).
 type dictsortItems struct {
 	entries []struct {
 		item   *Value
 		sortBy *Value
 	}
-	allNumeric bool
 }
 
 func (d dictsortItems) Len() int      { return len(d.entries) }
 func (d dictsortItems) Swap(i, j int) { d.entries[i], d.entries[j] = d.entries[j], d.entries[i] }
 func (d dictsortItems) Less(i, j int) bool {
-	if d.allNumeric {
-		return compareValuesLess(d.entries[i].sortBy, d.entries[j].sortBy)
-	}
-	return d.entries[i].sortBy.String() < d.entries[j].sortBy.String()
+	return compareValuesLess(d.entries[i].sortBy, d.entries[j].sortBy)
 }
 
 func dictsortHelper(in *Value, param *Value, reverse bool) (*Value, error) {
@@ -3159,7 +3155,7 @@ func dictsortHelper(in *Value, param *Value, reverse bool) (*Value, error) {
 	}
 
 	// Collect items with their sort keys
-	items := dictsortItems{allNumeric: true}
+	var items dictsortItems
 
 	in.Iterate(func(idx, count int, k, value *Value) bool {
 		// Get the item (value for maps, key for slices/arrays)
@@ -3175,10 +3171,6 @@ func dictsortHelper(in *Value, param *Value, reverse bool) (*Value, error) {
 			if !sortVal.IsNil() {
 				sortBy = sortVal
 			}
-		}
-
-		if items.allNumeric && !sortBy.IsNumber() {
-			items.allNumeric = false
 		}
 
 		items.entries = append(items.entries, struct {

@@ -1142,7 +1142,6 @@ func TestDictsortItemsSortInterface(t *testing.T) {
 
 	t.Run("numeric keys sort numerically", func(t *testing.T) {
 		items := dictsortItems{
-			allNumeric: true,
 			entries: []struct {
 				item   *Value
 				sortBy *Value
@@ -5803,5 +5802,42 @@ func TestFilterTruncateHTMLAbruptComments(t *testing.T) {
 				t.Errorf("got %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestFilterDictsortNumericWithMissingKeys ensures dictsort and dictsortreversed
+// preserve numeric ordering even when some entries omit the sort key or hold
+// non-numeric values.
+func TestFilterDictsortNumericWithMissingKeys(t *testing.T) {
+	t.Parallel()
+	items := []map[string]any{
+		{"id": "ten", "n": 10},
+		{"id": "missing"},
+		{"id": "two", "n": 2},
+		{"id": "one", "n": 1},
+	}
+
+	gotAsc, err := filterDictsort(AsValue(items), AsValue("n"))
+	if err != nil {
+		t.Fatalf("dictsort: %v", err)
+	}
+	resAsc := gotAsc.Interface().([]any)
+	wantAsc := []string{"one", "two", "ten", "missing"}
+	for i, want := range wantAsc {
+		if id := resAsc[i].(map[string]any)["id"].(string); id != want {
+			t.Errorf("dictsort[%d] = %q, want %q (full=%v)", i, id, want, resAsc)
+		}
+	}
+
+	gotDesc, err := filterDictsortReversed(AsValue(items), AsValue("n"))
+	if err != nil {
+		t.Fatalf("dictsortreversed: %v", err)
+	}
+	resDesc := gotDesc.Interface().([]any)
+	wantDesc := []string{"missing", "ten", "two", "one"}
+	for i, want := range wantDesc {
+		if id := resDesc[i].(map[string]any)["id"].(string); id != want {
+			t.Errorf("dictsortreversed[%d] = %q, want %q (full=%v)", i, id, want, resDesc)
+		}
 	}
 }
