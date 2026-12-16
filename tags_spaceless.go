@@ -50,8 +50,25 @@ func isHTMLWhitespace(b byte) bool {
 	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\v' || b == '\f'
 }
 
+// findHTMLCommentEnd returns the index of the closing '>' for the HTML comment
+// starting at s[start:] (which must start with "<!--"), or -1 if unclosed.
+// Handles HTML5 abrupt-closing comments ("<!-->" and "<!--->").
+func findHTMLCommentEnd(s string, start int) int {
+	rest := s[start+4:]
+	if strings.HasPrefix(rest, ">") {
+		return start + 4
+	}
+	if strings.HasPrefix(rest, "->") {
+		return start + 5
+	}
+	if idx := strings.Index(rest, "-->"); idx >= 0 {
+		return start + 4 + idx + 2
+	}
+	return -1
+}
+
 // stripSpacesBetweenTags removes whitespace between HTML tags in a single pass,
-// handling multiline tags and '>' inside quoted attribute values.
+// handling multiline tags, HTML comments, and '>' inside quoted attribute values.
 func stripSpacesBetweenTags(s string) string {
 	s = strings.TrimSpace(s)
 	var out strings.Builder
@@ -63,24 +80,29 @@ func stripSpacesBetweenTags(s string) string {
 			i++
 			continue
 		}
-		// Scan HTML tag respecting quoted attribute values.
-		end := -1
-		var quote byte
-		for j := i + 1; j < len(s); j++ {
-			c := s[j]
-			if quote != 0 {
-				if c == quote {
-					quote = 0
+		var end int
+		if strings.HasPrefix(s[i:], "<!--") {
+			end = findHTMLCommentEnd(s, i)
+		} else {
+			// Scan HTML tag respecting quoted attribute values.
+			end = -1
+			var quote byte
+			for j := i + 1; j < len(s); j++ {
+				c := s[j]
+				if quote != 0 {
+					if c == quote {
+						quote = 0
+					}
+					continue
 				}
-				continue
-			}
-			if c == '"' || c == '\'' {
-				quote = c
-				continue
-			}
-			if c == '>' {
-				end = j
-				break
+				if c == '"' || c == '\'' {
+					quote = c
+					continue
+				}
+				if c == '>' {
+					end = j
+					break
+				}
 			}
 		}
 		if end < 0 {
