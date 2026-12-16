@@ -113,13 +113,13 @@ func (node *tagIncludeNode) Execute(ctx *ExecutionContext, writer TemplateWriter
 			return ctx.Error("Filename for 'include'-tag evaluated to an empty string.", nil)
 		}
 
-		key := lazyIncludeKey{base: node.base, name: name}
-		if cached, ok := ctx.render.lazyIncludes[key]; ok {
+		set := ctx.template.set
+		cacheKey := set.cacheKeyForBase(node.base, name)
+		if cached, ok := ctx.render.lazyIncludes[cacheKey]; ok {
 			includedTpl = cached
 		} else {
 			// Open first so if_exists only suppresses a missing target file and never
 			// swallows nested missing extends/include errors inside an existing template.
-			set := ctx.template.set
 			resolvedName, fd, openErr := set.openTemplateFile(node.base, name)
 			if openErr != nil {
 				if node.ifExists && !isNonMissingOpenError(openErr) {
@@ -127,15 +127,30 @@ func (node *tagIncludeNode) Execute(ctx *ExecutionContext, writer TemplateWriter
 				}
 				return openErr
 			}
+			var maxBytes int
+			if byteBudget := max(ctx.render.limits.MaxOutputBytes, ctx.render.limits.MaxValueBytes); byteBudget > 0 {
+				rem := byteBudget - ctx.render.lazyParsedBytes
+				if rem <= 0 {
+					_ = closeTemplateFile(fd)
+					return ctx.limitError("more than %d bytes of dynamically parsed templates", byteBudget, nil)
+				}
+				maxBytes = rem
+			}
 			var parseErr error
-			includedTpl, parseErr = set.parseTemplateFile(set.errorFilename(node.base, name), resolvedName, fd, nil)
+			includedTpl, parseErr = set.parseTemplateFileWithLimit(set.errorFilename(node.base, name), resolvedName, fd, nil, maxBytes)
 			if parseErr != nil {
 				return parseErr
 			}
-			if ctx.render.lazyIncludes == nil {
-				ctx.render.lazyIncludes = make(map[lazyIncludeKey]*Template)
+			ctx.render.lazyParsedBytes += includedTpl.size
+			if ctx.render.limits.MaxSteps > 0 && len(includedTpl.tokens) > 0 {
+				if err := ctx.countSteps(len(includedTpl.tokens)); err != nil {
+					return err
+				}
 			}
-			ctx.render.lazyIncludes[key] = includedTpl
+			if ctx.render.lazyIncludes == nil {
+				ctx.render.lazyIncludes = make(map[string]*Template)
+			}
+			ctx.render.lazyIncludes[cacheKey] = includedTpl
 		}
 	}
 

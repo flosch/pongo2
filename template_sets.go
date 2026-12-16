@@ -6,6 +6,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"math"
 	"os"
 	"strings"
 	"sync"
@@ -458,6 +459,24 @@ func (set *TemplateSet) cacheKey(filename string) string {
 	return key
 }
 
+// cacheKeyForBase returns the canonical cache key of filename resolved relative
+// to base across all loaders (clearing base when it is a string template,
+// matching resolveTemplate).
+func (set *TemplateSet) cacheKeyForBase(base *Template, filename string) string {
+	if base != nil && base.isTplString {
+		base = nil
+	}
+	loaders := set.getLoaders()
+	if len(loaders) == 1 {
+		return set.resolveFilenameForLoader(loaders[0], base, filename)
+	}
+	paths := make([]string, len(loaders))
+	for i, loader := range loaders {
+		paths[i] = set.resolveFilenameForLoader(loader, base, filename)
+	}
+	return strings.Join(paths, "\x00")
+}
+
 // cacheKeyAndPaths resolves filename once across loaders and returns both the
 // composite cache key and the exact per-loader paths so FromCache compiles the
 // same paths it keys the cache by.
@@ -656,7 +675,21 @@ func (set *TemplateSet) errorFilename(base *Template, filename string) string {
 // resolvedName loaded by the template loadedBy (nil for none), reporting
 // errors for filename.
 func (set *TemplateSet) parseTemplateFile(filename, resolvedName string, fd io.Reader, loadedBy *Template) (*Template, error) {
-	buf, err := io.ReadAll(fd)
+	return set.parseTemplateFileWithLimit(filename, resolvedName, fd, loadedBy, 0)
+}
+
+// parseTemplateFileWithLimit behaves like parseTemplateFile but rejects sources
+// exceeding maxBytes (when maxBytes > 0) before buffering the entire reader.
+func (set *TemplateSet) parseTemplateFileWithLimit(filename, resolvedName string, fd io.Reader, loadedBy *Template, maxBytes int) (*Template, error) {
+	reader := fd
+	if maxBytes > 0 {
+		limit := int64(maxBytes)
+		if limit < math.MaxInt64 {
+			limit++
+		}
+		reader = io.LimitReader(fd, limit)
+	}
+	buf, err := io.ReadAll(reader)
 	if closeErr := closeTemplateFile(fd); closeErr != nil && err == nil {
 		err = closeErr
 	}
@@ -665,6 +698,13 @@ func (set *TemplateSet) parseTemplateFile(filename, resolvedName string, fd io.R
 			Filename:  filename,
 			Sender:    "fromfile",
 			OrigError: err,
+		}
+	}
+	if maxBytes > 0 && len(buf) > maxBytes {
+		return nil, &Error{
+			Filename:  filename,
+			Sender:    "fromfile",
+			OrigError: fmt.Errorf("render limit exceeded: template source larger than %d bytes", maxBytes),
 		}
 	}
 

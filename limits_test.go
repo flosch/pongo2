@@ -2,6 +2,7 @@ package pongo2_test
 
 import (
 	"io"
+	"io/fs"
 	"os"
 	"runtime"
 	"strconv"
@@ -732,6 +733,66 @@ func TestLimitsDictsortChargesMaxSteps(t *testing.T) {
 		}
 		if out != "123" {
 			t.Errorf("got %q, want %q", out, "123")
+		}
+	})
+}
+
+type countingFS struct {
+	fs.FS
+	onOpen func(name string)
+}
+
+func (c countingFS) Open(name string) (fs.File, error) {
+	if c.onOpen != nil {
+		c.onOpen(name)
+	}
+	return c.FS.Open(name)
+}
+
+func TestLimitsLazyIncludeCanonicalCacheAndParseBudget(t *testing.T) {
+	t.Run("unnormalized path aliases hit the same lazy include cache entry", func(t *testing.T) {
+		baseFS := fstest.MapFS{
+			"main.html": {Data: []byte(`{% set p = "part.html" %}{% for i in range(10) %}{% include p %}{% set p = "/./" + p %}{% endfor %}`)},
+			"part.html": {Data: []byte(`x`)},
+		}
+		opens := 0
+		cfs := countingFS{
+			FS: baseFS,
+			onOpen: func(name string) {
+				if name == "part.html" {
+					opens++
+				}
+			},
+		}
+		set := pongo2.NewSet("lazy-canon", pongo2.NewFSLoader(cfs))
+		tpl, err := set.FromFile("main.html")
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		out, err := tpl.Execute(nil)
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if out != "xxxxxxxxxx" {
+			t.Errorf("got %q, want %q", out, "xxxxxxxxxx")
+		}
+		if opens != 1 {
+			t.Errorf("part.html opened %d times across /./ aliases, want 1", opens)
+		}
+	})
+
+	t.Run("dynamic include charges parsed tokens and bytes against SetLimits", func(t *testing.T) {
+		dead := `{% if false %}` + strings.Repeat(`{{ x }}`, 95) + `{% endif %}`
+		fsys := fstest.MapFS{
+			"main.html": {Data: []byte(`{% set p = "part.html" %}{% include p %}`)},
+			"part.html": {Data: []byte(dead)},
+		}
+		tpl, err := limitedSet(t, fsys, pongo2.Limits{MaxSteps: 200, MaxOutputBytes: 64, MaxValueBytes: 128}).FromFile("main.html")
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if _, err := tpl.Execute(nil); err == nil || !strings.Contains(err.Error(), "render limit exceeded") {
+			t.Errorf("got err=%v, want render limit exceeded", err)
 		}
 	})
 }
