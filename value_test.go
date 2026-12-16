@@ -1085,3 +1085,28 @@ func TestEqualValueToDefinedStringAndBool(t *testing.T) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
+
+// TestContainsInterfaceAndNamedStringMapKeys ensures the "in" operator and
+// Value.Contains support map[any]T and map[NamedString]T keys, matching map indexing.
+func TestContainsInterfaceAndNamedStringMapKeys(t *testing.T) {
+	t.Parallel()
+	type role string
+
+	tpl, err := NewSet("contains-map", &DummyLoader{}).FromString(
+		`{{ "a" in anyMap }}|{{ "z" in anyMap }}|{{ "a" in roleMap }}|{{ "z" in roleMap }}|{{ [1] in anyMap }}`,
+	)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	got, err := tpl.Execute(Context{
+		"anyMap":  map[any]int{"a": 1},
+		"roleMap": map[role]int{"a": 2},
+	})
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	want := "True|False|True|False|False"
+	if got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}

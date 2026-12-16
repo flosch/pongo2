@@ -8,6 +8,7 @@
 
 ### Bug Fixes
 
+- **`Value.Contains` (`in`)**: Support interface map keys (e.g. `map[any]T`) and named string map keys (e.g. `map[MyString]T`), matching map subscript and attribute lookup.
 - **`Value.EqualValueTo`**: Compare defined `string` and `bool` types (such as Go enum types) by their underlying values so `==` and `!=` match string literals, boolean literals, and ordered comparisons.
 - **`TemplateSet.FromCache`**: Track a cache invalidation generation so an in-flight compilation cannot repopulate stale or miskeyed entries after a concurrent `CleanCache` or `AddLoader`.
 - **`Template.Options`**: Avoid panicking during template execution when `Template.Options` is set to `nil`.
