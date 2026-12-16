@@ -24,6 +24,20 @@ import (
 const maxXMLDepth = 10000
 
 const (
+	// maxYAMLDepth caps YAML nesting depth when walking parsed yaml.Node trees.
+	maxYAMLDepth = 10000
+	// maxYAMLNodeFloor and maxYAMLNodeMultiplier cap total expanded nodes
+	// across YAML alias dereferences.
+	maxYAMLNodeFloor      = 4096
+	maxYAMLNodeMultiplier = 4
+	// maxYAMLByteFloor and maxYAMLByteMultiplier cap cumulative expanded scalar
+	// bytes across YAML alias dereferences, preventing O(N^2) !!binary memory
+	// amplification.
+	maxYAMLByteFloor      = 64 * 1024
+	maxYAMLByteMultiplier = 16
+)
+
+const (
 	// maxTOMLArrayDepth bounds TOML array nesting before toml.Unmarshal runs,
 	// matching BurntSushi/toml's table nesting cap so deeply nested arrays
 	// cannot exhaust the Go call stack in parser.valueArray.
@@ -230,11 +244,100 @@ func normalizeJSON(v any) any {
 
 // decodeYAML parses the first document of a YAML stream.
 func decodeYAML(src []byte) (map[string]any, error) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(src, &doc); err != nil {
+		return nil, err //nolint:wrapcheck // The message already starts with "yaml: ".
+	}
+	if doc.Kind == 0 || len(doc.Content) == 0 {
+		return map[string]any{}, nil
+	}
+	if err := checkYAMLExpansion(doc.Content[0], newYAMLBudget(len(src)), 0); err != nil {
+		return nil, err
+	}
 	var v any
-	if err := yaml.Unmarshal(src, &v); err != nil {
+	if err := doc.Decode(&v); err != nil {
 		return nil, err //nolint:wrapcheck // The message already starts with "yaml: ".
 	}
 	return toMap(v)
+}
+
+type yamlBudget struct {
+	nodes    int
+	maxNodes int
+	bytes    int
+	maxBytes int
+	active   map[*yaml.Node]bool
+}
+
+func newYAMLBudget(srcLen int) *yamlBudget {
+	maxNodes := maxYAMLNodeFloor
+	if srcLen <= math.MaxInt/maxYAMLNodeMultiplier && srcLen*maxYAMLNodeMultiplier > maxNodes {
+		maxNodes = srcLen * maxYAMLNodeMultiplier
+	}
+	maxBytes := maxYAMLByteFloor
+	if srcLen <= math.MaxInt/maxYAMLByteMultiplier && srcLen*maxYAMLByteMultiplier > maxBytes {
+		maxBytes = srcLen * maxYAMLByteMultiplier
+	}
+	return &yamlBudget{
+		maxNodes: maxNodes,
+		maxBytes: maxBytes,
+		active:   make(map[*yaml.Node]bool),
+	}
+}
+
+func (b *yamlBudget) chargeNode() error {
+	if b.nodes >= b.maxNodes {
+		return errors.New("yaml: document contains excessive aliasing")
+	}
+	b.nodes++
+	return nil
+}
+
+func (b *yamlBudget) chargeBytes(n int) error {
+	if n <= 0 {
+		return nil
+	}
+	if n > b.maxBytes-b.bytes {
+		return errors.New("yaml: document contains excessive aliasing")
+	}
+	b.bytes += n
+	return nil
+}
+
+func checkYAMLExpansion(node *yaml.Node, b *yamlBudget, depth int) error {
+	if node == nil {
+		return nil
+	}
+	if depth > maxYAMLDepth {
+		return fmt.Errorf("yaml: nested deeper than %d levels", maxYAMLDepth)
+	}
+	if err := b.chargeNode(); err != nil {
+		return err
+	}
+	switch node.Kind {
+	case yaml.AliasNode:
+		target := node.Alias
+		if target == nil {
+			return nil
+		}
+		if b.active[target] {
+			return errors.New("yaml: document contains cyclic alias")
+		}
+		b.active[target] = true
+		err := checkYAMLExpansion(target, b, depth+1)
+		delete(b.active, target)
+		return err
+	case yaml.ScalarNode:
+		return b.chargeBytes(len(node.Value))
+	case yaml.DocumentNode, yaml.SequenceNode, yaml.MappingNode:
+		for _, child := range node.Content {
+			if err := checkYAMLExpansion(child, b, depth+1); err != nil {
+				return err
+			}
+		}
+	default:
+	}
+	return nil
 }
 
 // decodeTOML parses a TOML document.
