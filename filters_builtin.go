@@ -3063,7 +3063,7 @@ func filterRemovetags(in *Value, param *Value) (*Value, error) {
 		if !reTagName.MatchString(tag) {
 			return nil, &Error{
 				Sender:    "filter:removetags",
-				OrigError: fmt.Errorf("invalid tag name '%s'", tag),
+				OrigError: errors.New("invalid tag name in 'removetags'-filter"),
 			}
 		}
 		tagSet[strings.ToLower(tag)] = true
@@ -3396,7 +3396,7 @@ func filterYesnoCore(in Value, param Value) (string, error) {
 	if !ok {
 		return "", &Error{
 			Sender:    "filter:yesno",
-			OrigError: fmt.Errorf("you must either pass no or at least 2 arguments to the 'yesno'-filter (got: '%s')", paramString),
+			OrigError: errors.New("you must either pass no or at least 2 arguments to the 'yesno'-filter"),
 		}
 	}
 	noVal, maybeVal, hasThird := strings.Cut(rest, ",")
@@ -3404,7 +3404,7 @@ func filterYesnoCore(in Value, param Value) (string, error) {
 		if strings.IndexByte(maybeVal, ',') >= 0 {
 			return "", &Error{
 				Sender:    "filter:yesno",
-				OrigError: fmt.Errorf("you cannot pass more than 3 options to the 'yesno'-filter (got: '%s')", paramString),
+				OrigError: errors.New("you cannot pass more than 3 options to the 'yesno'-filter"),
 			}
 		}
 	} else {
