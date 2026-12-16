@@ -1992,6 +1992,53 @@ func TestFilterRemovetagsMaxIterations(t *testing.T) {
 	}
 }
 
+func TestFilterRemovetagsLinearTime(t *testing.T) {
+	t.Run("unclosed tags and nested prefix scale linearly", func(t *testing.T) {
+		input := strings.Repeat("<a", 20) + strings.Repeat(" >", 20) + strings.Repeat("<a ", 4000)
+		start := time.Now()
+		got, err := filterRemovetags(AsValue(input), AsValue("a"))
+		elapsed := time.Since(start)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		want := strings.Repeat("<a ", 4000)
+		if got.String() != want {
+			t.Errorf("unexpected output length %d, want %d", len(got.String()), len(want))
+		}
+		if elapsed > 50*time.Millisecond {
+			t.Errorf("removetags took %v on unclosed tags (> 50ms); quadratic tail scan", elapsed)
+		}
+	})
+
+	t.Run("repeated quoted-gt with no unquoted gt scales linearly", func(t *testing.T) {
+		// Every '>' is enclosed in balanced double quotes, so quote-aware scanning
+		// reaches EOF for every tag and falls back to the first quoted '>'.
+		input := strings.Repeat(`<a "x>"`, 4000)
+		start := time.Now()
+		got, err := filterRemovetags(AsValue(input), AsValue("a"))
+		elapsed := time.Since(start)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got.String() != strings.Repeat(`"`, 4000) {
+			t.Errorf("got len=%d, want %d", len(got.String()), 4000)
+		}
+		if elapsed > 50*time.Millisecond {
+			t.Errorf("removetags took %v on quoted-gt tail (> 50ms); quadratic quote scan", elapsed)
+		}
+	})
+
+	t.Run("balanced quoted gt inside attribute is preserved", func(t *testing.T) {
+		got, err := filterRemovetags(AsValue(`<a title="a>b">keep</a>`), AsValue("a"))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got.String() != "keep" {
+			t.Errorf("got %q, want %q", got.String(), "keep")
+		}
+	})
+}
+
 // TestFilterSliceInvalidFormat tests the error case for invalid slice format
 func TestFilterSliceInvalidFormat(t *testing.T) {
 	tests := []struct {

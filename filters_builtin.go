@@ -2736,8 +2736,82 @@ var reTagName = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9]*$`)
 // removeNamedTagsOnce strips matching HTML tags (case-insensitive) in a single
 // quote-aware pass, handling HTML5 '/' attribute separators and '>' inside
 // quoted attribute values without compiling regexes.
+func quoteBit(quote byte) uint8 {
+	switch quote {
+	case '"':
+		return 2
+	case '\'':
+		return 4
+	default:
+		return 1
+	}
+}
+
+// findClosingTagGT scans s starting at j for the closing '>' of an HTML tag
+// while respecting quoted attributes. When no unquoted '>' exists, it falls
+// back to the first quoted '>' and records visited (index, quote) states in
+// eofMask so repeated fallback scans across the string run in O(N) total time.
+// Returns -1 only when no '>' exists anywhere in s[j:].
+func findClosingTagGT(s string, j int, eofMask *[]uint8) int {
+	firstGT := -1
+	var quote byte
+	k := j
+	hitExhausted := false
+	mask := *eofMask
+	for ; k < len(s); k++ {
+		if mask != nil && mask[k]&quoteBit(quote) != 0 {
+			hitExhausted = true
+			break
+		}
+		c := s[k]
+		if c == '>' && firstGT < 0 {
+			firstGT = k
+		}
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '"' || c == '\'' {
+			quote = c
+			continue
+		}
+		if c == '>' {
+			return k
+		}
+	}
+	if firstGT < 0 && hitExhausted {
+		if relEnd := strings.IndexByte(s[k:], '>'); relEnd >= 0 {
+			firstGT = k + relEnd
+		}
+	}
+	if firstGT < 0 {
+		// No '>' exists anywhere in s[j:], so no further tags can close.
+		return -1
+	}
+	if mask == nil {
+		mask = make([]uint8, len(s))
+		*eofMask = mask
+	}
+	var mq byte
+	for m := j; m < k; m++ {
+		mask[m] |= quoteBit(mq)
+		c := s[m]
+		if mq != 0 {
+			if c == mq {
+				mq = 0
+			}
+		} else if c == '"' || c == '\'' {
+			mq = c
+		}
+	}
+	return firstGT
+}
+
 func removeNamedTagsOnce(s string, tagSet map[string]bool) string {
 	var b strings.Builder
+	var eofMask []uint8
 	last := 0
 	for i := 0; i < len(s); {
 		rel := strings.IndexByte(s[i:], '<')
@@ -2766,35 +2840,11 @@ func removeNamedTagsOnce(s string, tagSet map[string]bool) string {
 			i = start + 1
 			continue
 		}
-		// Scan to closing '>' while respecting quoted attributes.
-		end := -1
-		var quote byte
-		for k := j; k < len(s); k++ {
-			c := s[k]
-			if quote != 0 {
-				if c == quote {
-					quote = 0
-				}
-				continue
-			}
-			if c == '"' || c == '\'' {
-				quote = c
-				continue
-			}
-			if c == '>' {
-				end = k
-				break
-			}
-		}
+		end := findClosingTagGT(s, j, &eofMask)
 		if end < 0 {
-			// Fall back to unquoted '>' if an attribute quote was never closed.
-			if relEnd := strings.IndexByte(s[j:], '>'); relEnd >= 0 {
-				end = j + relEnd
-			}
-		}
-		if end < 0 {
-			i = start + 1
-			continue
+			// No '>' exists in s[j:], and s[start+1:j] contains no '<',
+			// so no subsequent tag in s can close either.
+			break
 		}
 		if last == 0 {
 			b.Grow(len(s))
