@@ -161,7 +161,7 @@ func decodeJSON(src []byte) (map[string]any, error) {
 	if err := dec.Decode(&v); err != nil {
 		return nil, fmt.Errorf("json: %w", err)
 	}
-	if dec.More() {
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		return nil, errors.New("json: unexpected data after the top-level value")
 	}
 	return toMap(normalizeJSON(v))
