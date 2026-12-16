@@ -31,7 +31,16 @@ type identLookupCache struct {
 	deref         bool
 	missing       bool
 	isValueMethod bool
+	hasAnonMethod bool
 }
+
+type boundMethodKind uint8
+
+const (
+	methodNone boundMethodKind = iota
+	methodBound
+	methodGuardNilEmbed
+)
 
 type variablePart struct {
 	typ       int
@@ -339,7 +348,7 @@ func (vr *variableResolver) resolveVal(ctx *ExecutionContext) (Value, error) {
 	var isSafe bool
 
 	for idx, part := range vr.parts {
-		var isBoundMethod bool
+		var methodKind boundMethodKind
 		if idx == 0 {
 			current, isSafe = vr.lookupInitialValue(ctx)
 		} else if part.typ != varTypeCall {
@@ -347,7 +356,7 @@ func (vr *variableResolver) resolveVal(ctx *ExecutionContext) (Value, error) {
 			isSafe = false
 			var isNil bool
 			var err error
-			current, isBoundMethod, isNil, err = vr.resolveNextPart(ctx, current, part)
+			current, methodKind, isNil, err = vr.resolveNextPart(ctx, current, part)
 			if err != nil {
 				return Value{}, err
 			}
@@ -361,14 +370,14 @@ func (vr *variableResolver) resolveVal(ctx *ExecutionContext) (Value, error) {
 		}
 
 		// Unpack interfaces and nested *Value wrappers if needed.
-		if !isBoundMethod {
+		if methodKind == methodNone {
 			current, isSafe = vr.unpackValue(current, isSafe)
 		}
 
 		// Handle function call
 		if part.isFunctionCall || current.Kind() == reflect.Func {
 			var err error
-			current, isSafe, err = vr.handleFunctionCall(ctx, current, part, isBoundMethod)
+			current, isSafe, err = vr.handleFunctionCall(ctx, current, part, methodKind)
 			if err != nil {
 				return Value{}, err
 			}
@@ -457,45 +466,143 @@ func safeFieldByIndex(v reflect.Value, index []int) reflect.Value {
 	return v
 }
 
+// typeHasEmbeddedMethod reports whether struct (or *struct) type t has an
+// anonymous pointer field whose element declares method name, or an anonymous
+// interface field declaring method name, directly or through nested embedded structs.
+func typeHasEmbeddedMethod(t reflect.Type, name string, depth int) bool {
+	if depth >= maxDerefDepth {
+		return false
+	}
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t.Kind() != reflect.Struct {
+		return false
+	}
+	for i := range t.NumField() {
+		sf := t.Field(i)
+		if !sf.Anonymous {
+			continue
+		}
+		ft := sf.Type
+		switch ft.Kind() {
+		case reflect.Pointer:
+			if _, ok := ft.Elem().MethodByName(name); ok {
+				return true
+			}
+			if typeHasEmbeddedMethod(ft.Elem(), name, depth+1) {
+				return true
+			}
+		case reflect.Interface:
+			if _, ok := ft.MethodByName(name); ok {
+				return true
+			}
+		case reflect.Struct:
+			if typeHasEmbeddedMethod(ft, name, depth+1) {
+				return true
+			}
+		default:
+		}
+	}
+	return false
+}
+
+// hasNilEmbeddedMethod reports whether struct (or *struct) value v currently
+// has a nil anonymous pointer or interface field that could promote method name.
+func hasNilEmbeddedMethod(v reflect.Value, name string, depth int) bool {
+	if depth >= maxDerefDepth || !v.IsValid() {
+		return false
+	}
+	if v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			return false
+		}
+		v = v.Elem()
+	}
+	if v.Kind() != reflect.Struct {
+		return false
+	}
+	t := v.Type()
+	for i := range t.NumField() {
+		sf := t.Field(i)
+		if !sf.Anonymous {
+			continue
+		}
+		fv := v.Field(i)
+		switch fv.Kind() {
+		case reflect.Pointer:
+			if fv.IsNil() {
+				if _, ok := sf.Type.Elem().MethodByName(name); ok {
+					return true
+				}
+				continue
+			}
+			if hasNilEmbeddedMethod(fv.Elem(), name, depth+1) {
+				return true
+			}
+		case reflect.Interface:
+			if fv.IsNil() {
+				if _, ok := sf.Type.MethodByName(name); ok {
+					return true
+				}
+				continue
+			}
+			if hasNilEmbeddedMethod(fv.Elem(), name, depth+1) {
+				return true
+			}
+		case reflect.Struct:
+			if hasNilEmbeddedMethod(fv, name, depth+1) {
+				return true
+			}
+		default:
+		}
+	}
+	return false
+}
+
 // resolveCachedIdent resolves a struct field or method using a cached lookup entry.
-func resolveCachedIdent(current reflect.Value, c *identLookupCache) (reflect.Value, bool, bool) {
+func resolveCachedIdent(current reflect.Value, name string, c *identLookupCache) (reflect.Value, boundMethodKind, bool) {
 	if c.methodIndex >= 0 {
 		if c.isValueMethod && current.Kind() == reflect.Pointer && current.IsNil() {
-			return reflect.Value{}, false, true
+			return reflect.Value{}, methodNone, true
 		}
-		return current.Method(c.methodIndex), true, false
+		kind := methodBound
+		if c.hasAnonMethod && hasNilEmbeddedMethod(current, name, 0) {
+			kind = methodGuardNilEmbed
+		}
+		return current.Method(c.methodIndex), kind, false
 	}
 	if c.missing {
-		return reflect.Value{}, false, true
+		return reflect.Value{}, methodNone, true
 	}
 	if c.deref {
 		if current.IsNil() {
-			return reflect.Value{}, false, true
+			return reflect.Value{}, methodNone, true
 		}
 		current = current.Elem()
 	}
 	if c.directField >= 0 {
 		f := current.Field(c.directField)
 		if !f.CanInterface() {
-			return reflect.Value{}, false, true
+			return reflect.Value{}, methodNone, true
 		}
-		return f, false, false
+		return f, methodNone, false
 	}
-	return safeFieldByIndex(current, c.fieldIndex), false, false
+	return safeFieldByIndex(current, c.fieldIndex), methodNone, false
 }
 
 // resolveNextPart resolves the next part of a variable path from the current value.
-// Returns (resolved value, isBoundMethod, isNil, error).
+// Returns (resolved value, methodKind, isNil, error).
 func (vr *variableResolver) resolveNextPart(
 	ctx *ExecutionContext,
 	current reflect.Value,
 	part *variablePart,
-) (reflect.Value, bool, bool, error) {
+) (reflect.Value, boundMethodKind, bool, error) {
 	if part.typ == varTypeIdent {
 		origType := current.Type()
 		if c := part.cache.Load(); c != nil && c.typ == origType {
-			res, bound, isNil := resolveCachedIdent(current, c)
-			return res, bound, isNil, nil
+			res, kind, isNil := resolveCachedIdent(current, part.s, c)
+			return res, kind, isNil, nil
 		}
 
 		// Check for method call first; in a set with method calls banned only
@@ -504,22 +611,28 @@ func (vr *variableResolver) resolveNextPart(
 			if m, ok := origType.MethodByName(part.s); ok {
 				// block.Super is the engine's own method and stays available.
 				if ctx.template.set.methodCallsBanned.Load() && origType != typeOfBlockInformation {
-					return reflect.Value{}, false, false, fmt.Errorf("calling method '%s' is not allowed (sandbox restriction active)", part.s)
+					return reflect.Value{}, methodNone, false, fmt.Errorf("calling method '%s' is not allowed (sandbox restriction active)", part.s)
 				}
 				isValueMethod := false
 				if origType.Kind() == reflect.Pointer {
 					_, isValueMethod = origType.Elem().MethodByName(part.s)
 				}
+				hasAnonMethod := typeHasEmbeddedMethod(origType, part.s, 0)
 				part.cache.Store(&identLookupCache{
 					typ:           origType,
 					methodIndex:   m.Index,
 					directField:   -1,
 					isValueMethod: isValueMethod,
+					hasAnonMethod: hasAnonMethod,
 				})
 				if isValueMethod && current.IsNil() {
-					return reflect.Value{}, false, true, nil
+					return reflect.Value{}, methodNone, true, nil
 				}
-				return current.Method(m.Index), true, false, nil
+				kind := methodBound
+				if hasAnonMethod && hasNilEmbeddedMethod(current, part.s, 0) {
+					kind = methodGuardNilEmbed
+				}
+				return current.Method(m.Index), kind, false, nil
 			}
 		}
 
@@ -528,7 +641,7 @@ func (vr *variableResolver) resolveNextPart(
 		if current.Kind() == reflect.Pointer {
 			deref = true
 			if current.IsNil() {
-				return reflect.Value{}, false, true, nil
+				return reflect.Value{}, methodNone, true, nil
 			}
 			current = current.Elem()
 		}
@@ -545,12 +658,12 @@ func (vr *variableResolver) resolveNextPart(
 						missing:     true,
 					})
 				}
-				return reflect.Value{}, false, true, nil
+				return reflect.Value{}, methodNone, true, nil
 			}
 			if len(sf.Index) == 1 {
 				f := current.Field(sf.Index[0])
 				if !f.CanInterface() {
-					return reflect.Value{}, false, true, nil
+					return reflect.Value{}, methodNone, true, nil
 				}
 				if singleLevel {
 					part.cache.Store(&identLookupCache{
@@ -560,7 +673,7 @@ func (vr *variableResolver) resolveNextPart(
 						deref:       deref,
 					})
 				}
-				return f, false, false, nil
+				return f, methodNone, false, nil
 			}
 			if singleLevel {
 				part.cache.Store(&identLookupCache{
@@ -571,23 +684,23 @@ func (vr *variableResolver) resolveNextPart(
 					deref:       deref,
 				})
 			}
-			return safeFieldByIndex(current, sf.Index), false, false, nil
+			return safeFieldByIndex(current, sf.Index), methodNone, false, nil
 		}
 
 		res, isNil, err := vr.resolvePartByType(ctx, current, part)
-		return res, false, isNil, err
+		return res, methodNone, isNil, err
 	}
 
 	// Resolve pointer
 	if current.Kind() == reflect.Pointer {
 		current = current.Elem()
 		if !current.IsValid() {
-			return reflect.Value{}, false, true, nil
+			return reflect.Value{}, methodNone, true, nil
 		}
 	}
 
 	res, isNil, err := vr.resolvePartByType(ctx, current, part)
-	return res, false, isNil, err
+	return res, methodNone, isNil, err
 }
 
 // resolvePartByType resolves a variable part based on its type.
@@ -718,7 +831,7 @@ func (vr *variableResolver) handleFunctionCall(
 	ctx *ExecutionContext,
 	current reflect.Value,
 	part *variablePart,
-	isBoundMethod bool,
+	methodKind boundMethodKind,
 ) (reflect.Value, bool, error) {
 	if current.Kind() != reflect.Func {
 		return reflect.Value{}, false, fmt.Errorf("'%s' is not a function (it is %s)", vr.String(), current.Kind().String())
@@ -727,7 +840,7 @@ func (vr *variableResolver) handleFunctionCall(
 		return reflect.Value{}, false, nil
 	}
 
-	if !isBoundMethod && current.CanInterface() {
+	if methodKind == methodNone && current.CanInterface() {
 		switch fn := current.Interface().(type) {
 		case macroFunc:
 			return vr.callMacro(ctx, fn, part)
@@ -778,7 +891,7 @@ func (vr *variableResolver) handleFunctionCall(
 	}
 
 	// Execute the function call
-	return vr.executeCall(current, t, parameters)
+	return vr.executeCall(current, t, parameters, methodKind == methodGuardNilEmbed)
 }
 
 // callValueFunc evaluates the arguments and calls fn, a function taking and
@@ -953,13 +1066,31 @@ func (vr *variableResolver) convertArgToParam(pv Value, fnArg reflect.Type, idx 
 	return reflect.ValueOf(iface), nil
 }
 
+// callReflectFunc invokes current.Call(parameters); when guardNilEmbed is true,
+// it recovers from Go's autogenerated nil embedded receiver wrapper panic.
+func callReflectFunc(current reflect.Value, parameters []reflect.Value, guardNilEmbed bool) (values []reflect.Value, recovered bool) {
+	if guardNilEmbed {
+		defer func() {
+			if recover() != nil {
+				values = nil
+				recovered = true
+			}
+		}()
+	}
+	return current.Call(parameters), false
+}
+
 // executeCall performs the actual function call and processes the result.
 func (vr *variableResolver) executeCall(
 	current reflect.Value,
 	t reflect.Type,
 	parameters []reflect.Value,
+	guardNilEmbed bool,
 ) (reflect.Value, bool, error) {
-	values := current.Call(parameters)
+	values, recovered := callReflectFunc(current, parameters, guardNilEmbed)
+	if recovered {
+		return reflect.Value{}, false, nil
+	}
 	rv := values[0]
 
 	// Check for error return value
