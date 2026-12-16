@@ -809,15 +809,8 @@ func (vr *variableResolver) resolveSubscript(
 		if sv.IsNil() {
 			return reflect.Value{}, true, nil
 		}
-		svResolved := sv.getResolvedValue()
-		keyType := current.Type().Key()
-		if svResolved.IsValid() && svResolved.Comparable() {
-			if svResolved.Type().AssignableTo(keyType) {
-				return current.MapIndex(svResolved), false, nil
-			}
-			if keyType.Kind() == reflect.String && svResolved.Kind() == reflect.String {
-				return current.MapIndex(svResolved.Convert(keyType)), false, nil
-			}
+		if mapKey, ok := convertMapKey(sv.getResolvedValue(), current.Type().Key()); ok {
+			return current.MapIndex(mapKey), false, nil
 		}
 		return reflect.Value{}, true, nil
 	default:
