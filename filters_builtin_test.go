@@ -5562,3 +5562,52 @@ func TestFilterStriptagsHTMLComments(t *testing.T) {
 		})
 	}
 }
+
+// TestFilterAddPreservesSliceElementSafety ensures concatenating slices with
+// |add preserves per-element safe markings without promoting unsafe items.
+func TestFilterAddPreservesSliceElementSafety(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		tpl  string
+		want string
+	}{
+		{
+			name: "both safeseq",
+			tpl:  `{% set a = ["<b>a</b>"]|safeseq %}{% set b = ["<i>b</i>"]|safeseq %}{{ a|add:b|join:"" }}`,
+			want: `<b>a</b><i>b</i>`,
+		},
+		{
+			name: "mixed safe and unsafe",
+			tpl:  `{% set a = ["<b>a</b>"]|safeseq %}{% set b = ["<i>b</i>"] %}{{ a|add:b|join:"" }}`,
+			want: `<b>a</b>&lt;i&gt;b&lt;/i&gt;`,
+		},
+		{
+			name: "both unsafe",
+			tpl:  `{{ ["<b>a</b>"]|add:["<i>b</i>"]|join:"" }}`,
+			want: `&lt;b&gt;a&lt;/b&gt;&lt;i&gt;b&lt;/i&gt;`,
+		},
+		{
+			name: "for loop preserves safety",
+			tpl:  `{% set a = ["<b>a</b>"]|safeseq %}{% set b = ["<i>b</i>"] %}{% for x in a|add:b %}{{ x }}{% endfor %}`,
+			want: `<b>a</b>&lt;i&gt;b&lt;/i&gt;`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tpl, err := FromString(tc.tpl)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			got, err := tpl.Execute(nil)
+			if err != nil {
+				t.Fatalf("execute: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
