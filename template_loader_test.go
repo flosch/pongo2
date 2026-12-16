@@ -47,6 +47,51 @@ func TestFSLoader(t *testing.T) {
 			t.Error("Get should fail for non-existent file")
 		}
 	})
+
+	t.Run("os.Root directory access rejects without leaking host path", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		realTmpDir, err := filepath.EvalSymlinks(tmpDir)
+		if err != nil {
+			realTmpDir = tmpDir
+		}
+		if err := os.Mkdir(filepath.Join(tmpDir, "subdir"), 0o700); err != nil {
+			t.Fatalf("Mkdir: %v", err)
+		}
+		root, err := os.OpenRoot(tmpDir)
+		if err != nil {
+			t.Fatalf("os.OpenRoot: %v", err)
+		}
+		defer func() { _ = root.Close() }()
+
+		set := NewSet("fs-dir-leak", NewFSLoader(root.FS()))
+		cases := []struct {
+			name string
+			tpl  string
+			ctx  Context
+		}{
+			{"static dot", `{% include "." if_exists %}`, nil},
+			{"static empty", `{% include "" if_exists %}`, nil},
+			{"static subdir", `{% include "subdir" if_exists %}`, nil},
+			{"lazy dot", `{% include target if_exists %}`, Context{"target": "."}},
+			{"lazy subdir", `{% include target if_exists %}`, Context{"target": "subdir"}},
+			{"ssi dot", `{% ssi "." %}`, nil},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				tpl, err := set.FromString(tc.tpl)
+				if err == nil && tc.ctx != nil {
+					_, err = tpl.Execute(tc.ctx)
+				}
+				if err == nil {
+					t.Fatalf("expected error for %s, got nil", tc.name)
+				}
+				msg := err.Error()
+				if strings.Contains(msg, tmpDir) || strings.Contains(msg, realTmpDir) {
+					t.Errorf("error leaked host root path (%q): %q", tmpDir, msg)
+				}
+			})
+		}
+	})
 }
 
 func TestMultipleLoaders(t *testing.T) {

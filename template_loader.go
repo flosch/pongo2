@@ -1,6 +1,7 @@
 package pongo2
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -42,6 +43,10 @@ func (l *FSLoader) Get(name string) (io.Reader, error) {
 	f, err := l.fs.Open(name)
 	if err != nil {
 		return nil, fmt.Errorf("load template: %w", err)
+	}
+	if info, statErr := f.Stat(); statErr == nil && info.IsDir() {
+		_ = f.Close()
+		return nil, fmt.Errorf("load template: %w", &fs.PathError{Op: "open", Path: name, Err: errors.New("is a directory")})
 	}
 	return f, nil
 }

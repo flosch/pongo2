@@ -272,6 +272,9 @@ func tagIncludeParser(doc *Parser, start *Token, arguments *Parser) (INodeTag, e
 	found := true
 	if isStaticIncludeFilename(arguments) {
 		filenameToken := arguments.MatchType(TokenString)
+		if filenameToken.Val == "" {
+			return nil, arguments.Error("Filename for 'include'-tag cannot be empty.", filenameToken)
+		}
 		// prepared, static template
 		includeNode.ifExists = arguments.Match(TokenIdentifier, "if_exists") != nil // "if_exists" flag
 		var err error
