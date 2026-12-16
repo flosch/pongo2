@@ -2783,12 +2783,12 @@ func TestBugSelfReferencingCycleValue(t *testing.T) {
 		{
 			name:     "silent cycle output via alias",
 			template: `{% cycle "a" w as c silent %}{% for w in [c] %}{% cycle c %}{% endfor %}{{ c }}`,
-			expected: "",
+			expected: "a",
 		},
 		{
 			name:     "cycle output via reference",
 			template: `{% cycle "a" w as c %}{% for w in [c] %}{% cycle c %}{% endfor %}`,
-			expected: "a",
+			expected: "aa",
 		},
 	}
 

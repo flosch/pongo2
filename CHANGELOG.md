@@ -14,6 +14,7 @@
 
 ### Bug Fixes
 
+- **`{% cycle %}`**: Unwrap `*tagCycleValue` when advancing a self-referencing named cycle with single-argument `{% cycle name %}` instead of creating a self-cycle that renders empty.
 - **`{% ifchanged %}`**: Share `{% ifchanged %}` state across `{% include %}` boundaries within the same loop instead of resetting on each include.
 - **`{% for %}`**: Preserve `forloop.Parentloop` when an inner loop runs inside an `{% include %}`d template.
 - **`Value.Contains` (`in`)**: Support interface map keys (e.g. `map[any]T`) and named string map keys (e.g. `map[MyString]T`), matching map subscript and attribute lookup.
