@@ -14,6 +14,7 @@
 
 ### Bug Fixes
 
+- **`add` filter**: Preserve per-element safe markings (e.g. from `safeseq`) when concatenating slices or arrays instead of unwrapping elements to plain `any`.
 - **`striptags` filter**: Match HTML comments (`<!--...-->`, `<!-->`, `<!--->`) before general tag quote scanning so quotes or `>` inside comments do not swallow surrounding text or stop comment stripping early.
 - **`{% spaceless %}`**: Scan HTML comments to `-->` (including abrupt HTML5 comments `<!-->` and `<!--->`) without entering attribute quote mode so apostrophes or `>` inside comments do not break whitespace stripping.
 - **Errors**: Preserve underlying errors for `errors.Is`/`errors.As` (and avoid double-wrapping `*Error`) during variable evaluation and `{% filter %}` execution instead of stringifying them via `err.Error()`.

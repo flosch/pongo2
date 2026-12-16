@@ -1053,10 +1053,10 @@ func pyAdd(in, param *Value) *Value {
 		}
 		return AsValue(s)
 	case in.IsSliceOrArray() && param.IsSliceOrArray():
-		items := make([]any, 0, in.Len()+param.Len())
+		items := make([]*Value, 0, in.Len()+param.Len())
 		for _, list := range [...]*Value{in, param} {
 			for i := range list.Len() {
-				items = append(items, list.Index(i).Interface())
+				items = append(items, list.Index(i))
 			}
 		}
 		return AsValue(items)
