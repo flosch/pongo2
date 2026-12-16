@@ -404,6 +404,13 @@ func TestExitStatus(t *testing.T) {
 			wantErr:  "d.toml: toml: line 1: too many nested tables",
 		},
 		{
+			name:     "toml arrays nested too deeply",
+			files:    map[string]string{"t": "", "d.toml": "a = " + strings.Repeat("[", 200) + strings.Repeat("]", 200)},
+			args:     []string{"t", "d.toml"},
+			wantCode: 1,
+			wantErr:  "d.toml: toml: arrays nested deeper than 128 levels",
+		},
+		{
 			name:     "toml long table with many keys rejected",
 			files:    map[string]string{"t": "", "d.toml": buildLongTOMLTableKeys(4096, 512)},
 			args:     []string{"t", "d.toml"},

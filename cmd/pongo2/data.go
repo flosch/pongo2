@@ -24,6 +24,10 @@ import (
 const maxXMLDepth = 10000
 
 const (
+	// maxTOMLArrayDepth bounds TOML array nesting before toml.Unmarshal runs,
+	// matching BurntSushi/toml's table nesting cap so deeply nested arrays
+	// cannot exhaust the Go call stack in parser.valueArray.
+	maxTOMLArrayDepth = 128
 	// maxTOMLKeyPathFloor is the minimum cumulative formatted key-path byte
 	// budget allowed by decodeTOML for small documents.
 	maxTOMLKeyPathFloor = 64 * 1024
@@ -399,17 +403,20 @@ func (s *tomlScanner) skipInlineSpace() {
 	}
 }
 
-func popTOMLContainer(stack *[]tomlContainer, kind byte, rootPathLen int) int {
+func popTOMLContainer(stack *[]tomlContainer, kind byte, rootPathLen int) (int, bool) {
 	st := *stack
+	popped := false
 	if len(st) > 0 && st[len(st)-1].kind == kind {
 		*stack = st[:len(st)-1]
+		popped = true
 	}
-	return currentTOMLPathLen(*stack, rootPathLen)
+	return currentTOMLPathLen(*stack, rootPathLen), popped
 }
 
 func (s *tomlScanner) scanValue(rootPathLen int) error {
 	var stack []tomlContainer
 	activePathLen := rootPathLen
+	arrayDepth := 0
 
 	for s.pos < len(s.src) {
 		s.skipInlineSpace()
@@ -442,6 +449,10 @@ func (s *tomlScanner) scanValue(rootPathLen int) error {
 			s.pos = skipTOMLString(s.src, s.pos)
 		case '[':
 			s.pos++
+			arrayDepth++
+			if arrayDepth > maxTOMLArrayDepth {
+				return fmt.Errorf("toml: arrays nested deeper than %d levels", maxTOMLArrayDepth)
+			}
 			if err := s.chargePath(activePathLen); err != nil {
 				return err
 			}
@@ -456,10 +467,14 @@ func (s *tomlScanner) scanValue(rootPathLen int) error {
 			stack = append(stack, tomlContainer{kind: '{', basePathLen: activePathLen, curPathLen: activePathLen, expectingKey: true})
 		case ']':
 			s.pos++
-			activePathLen = popTOMLContainer(&stack, '[', rootPathLen)
+			var popped bool
+			activePathLen, popped = popTOMLContainer(&stack, '[', rootPathLen)
+			if popped {
+				arrayDepth--
+			}
 		case '}':
 			s.pos++
-			activePathLen = popTOMLContainer(&stack, '{', rootPathLen)
+			activePathLen, _ = popTOMLContainer(&stack, '{', rootPathLen)
 		case ',':
 			s.pos++
 			if len(stack) > 0 && stack[len(stack)-1].kind == '{' {
