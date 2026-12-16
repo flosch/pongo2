@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -21,6 +22,16 @@ import (
 // maxXMLDepth bounds the nesting of XML elements, like encoding/json and the
 // YAML parser bound theirs, so that hostile data cannot exhaust the stack.
 const maxXMLDepth = 10000
+
+const (
+	// maxTOMLKeyPathFloor is the minimum cumulative formatted key-path byte
+	// budget allowed by decodeTOML for small documents.
+	maxTOMLKeyPathFloor = 64 * 1024
+	// maxTOMLKeyPathMultiplier caps cumulative formatted key-path bytes
+	// relative to input size so long table names cannot cause O(N^2) memory
+	// and CPU amplification in BurntSushi/toml's parser.keyInfo.
+	maxTOMLKeyPathMultiplier = 16
+)
 
 // decoders parses a data file of each supported format into a map.
 var decoders = map[string]func([]byte) (map[string]any, error){
@@ -224,11 +235,289 @@ func decodeYAML(src []byte) (map[string]any, error) {
 
 // decodeTOML parses a TOML document.
 func decodeTOML(src []byte) (map[string]any, error) {
+	if err := checkTOMLLimits(src); err != nil {
+		return nil, err
+	}
 	var m map[string]any
 	if err := toml.Unmarshal(src, &m); err != nil {
 		return nil, err //nolint:wrapcheck // The message already starts with "toml: ".
 	}
 	return toMap(m)
+}
+
+type tomlContainer struct {
+	kind         byte
+	basePathLen  int
+	curPathLen   int
+	expectingKey bool
+}
+
+type tomlScanner struct {
+	src            []byte
+	pos            int
+	tablePathLen   int
+	totalPathBytes int
+	maxPathBytes   int
+}
+
+// checkTOMLLimits validates TOML key-path expansion before toml.Unmarshal runs
+// so a single long table name followed by many short keys or empty containers
+// cannot amplify allocations quadratically inside BurntSushi/toml.
+func checkTOMLLimits(src []byte) error {
+	budget := maxTOMLKeyPathFloor
+	if len(src) <= math.MaxInt/maxTOMLKeyPathMultiplier && len(src)*maxTOMLKeyPathMultiplier > budget {
+		budget = len(src) * maxTOMLKeyPathMultiplier
+	}
+	s := tomlScanner{src: src, maxPathBytes: budget}
+	for s.pos < len(s.src) {
+		for s.pos < len(s.src) && (s.src[s.pos] == ' ' || s.src[s.pos] == '\t' || s.src[s.pos] == '\r' || s.src[s.pos] == '\n') {
+			s.pos++
+		}
+		if s.pos >= len(s.src) {
+			break
+		}
+		switch s.src[s.pos] {
+		case '#':
+			s.pos = skipTOMLComment(s.src, s.pos)
+		case '[':
+			if err := s.scanTableHeader(); err != nil {
+				return err
+			}
+		default:
+			klen, ok := s.scanKeyUntilEq()
+			if !ok {
+				s.pos = skipTOMLComment(s.src, s.pos)
+				continue
+			}
+			pathLen := klen
+			if s.tablePathLen > 0 {
+				pathLen += s.tablePathLen + 1
+			}
+			if err := s.chargePath(pathLen); err != nil {
+				return err
+			}
+			if err := s.scanValue(pathLen); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (s *tomlScanner) chargePath(n int) error {
+	if n <= 0 {
+		return nil
+	}
+	if n > s.maxPathBytes-s.totalPathBytes {
+		return errors.New("toml: key path size exceeds limit")
+	}
+	s.totalPathBytes += n
+	return nil
+}
+
+func (s *tomlScanner) scanTableHeader() error {
+	start := s.pos
+	isArrayTable := s.pos+1 < len(s.src) && s.src[s.pos+1] == '['
+	s.pos++
+	if isArrayTable {
+		s.pos++
+	}
+	for s.pos < len(s.src) {
+		c := s.src[s.pos]
+		if c == '"' || c == '\'' {
+			s.pos = skipTOMLString(s.src, s.pos)
+			continue
+		}
+		if c == ']' {
+			s.pos++
+			if isArrayTable && s.pos < len(s.src) && s.src[s.pos] == ']' {
+				s.pos++
+			}
+			break
+		}
+		if c == '\n' || c == '#' {
+			break
+		}
+		s.pos++
+	}
+	s.tablePathLen = s.pos - start
+	return s.chargePath(s.tablePathLen)
+}
+
+func (s *tomlScanner) scanKeyUntilEq() (int, bool) {
+	start := s.pos
+	for s.pos < len(s.src) {
+		c := s.src[s.pos]
+		if c == '"' || c == '\'' {
+			s.pos = skipTOMLString(s.src, s.pos)
+			continue
+		}
+		if c == '=' {
+			klen := s.pos - start
+			s.pos++
+			return klen, true
+		}
+		if c == '\n' || c == '#' || c == '}' || c == ']' {
+			return 0, false
+		}
+		s.pos++
+	}
+	return 0, false
+}
+
+func currentTOMLPathLen(stack []tomlContainer, rootPathLen int) int {
+	if len(stack) == 0 {
+		return rootPathLen
+	}
+	return stack[len(stack)-1].curPathLen
+}
+
+func (s *tomlScanner) scanInlineTableKey(stack *[]tomlContainer, rootPathLen int) (activePathLen int, stop bool, err error) {
+	st := *stack
+	top := &st[len(st)-1]
+	if s.src[s.pos] == '}' {
+		s.pos++
+		*stack = st[:len(st)-1]
+		return currentTOMLPathLen(*stack, rootPathLen), false, nil
+	}
+	klen, ok := s.scanKeyUntilEq()
+	if !ok {
+		return 0, true, nil
+	}
+	pathLen := top.basePathLen + 1 + klen
+	if err := s.chargePath(pathLen); err != nil {
+		return 0, true, err
+	}
+	top.curPathLen = pathLen
+	top.expectingKey = false
+	return pathLen, false, nil
+}
+
+func (s *tomlScanner) skipInlineSpace() {
+	for s.pos < len(s.src) && (s.src[s.pos] == ' ' || s.src[s.pos] == '\t' || s.src[s.pos] == '\r') {
+		s.pos++
+	}
+}
+
+func popTOMLContainer(stack *[]tomlContainer, kind byte, rootPathLen int) int {
+	st := *stack
+	if len(st) > 0 && st[len(st)-1].kind == kind {
+		*stack = st[:len(st)-1]
+	}
+	return currentTOMLPathLen(*stack, rootPathLen)
+}
+
+func (s *tomlScanner) scanValue(rootPathLen int) error {
+	var stack []tomlContainer
+	activePathLen := rootPathLen
+
+	for s.pos < len(s.src) {
+		s.skipInlineSpace()
+		if s.pos >= len(s.src) {
+			break
+		}
+		c := s.src[s.pos]
+		if c == '#' {
+			s.pos = skipTOMLComment(s.src, s.pos)
+			continue
+		}
+		if c == '\n' {
+			s.pos++
+			if len(stack) == 0 {
+				return nil
+			}
+			continue
+		}
+		if len(stack) > 0 && stack[len(stack)-1].kind == '{' && stack[len(stack)-1].expectingKey {
+			var stop bool
+			var err error
+			activePathLen, stop, err = s.scanInlineTableKey(&stack, rootPathLen)
+			if err != nil || stop {
+				return err
+			}
+			continue
+		}
+		switch c {
+		case '"', '\'':
+			s.pos = skipTOMLString(s.src, s.pos)
+		case '[':
+			s.pos++
+			if err := s.chargePath(activePathLen); err != nil {
+				return err
+			}
+			stack = append(stack, tomlContainer{kind: '[', basePathLen: activePathLen, curPathLen: activePathLen})
+		case '{':
+			s.pos++
+			if len(stack) > 0 && stack[len(stack)-1].kind == '[' {
+				if err := s.chargePath(activePathLen); err != nil {
+					return err
+				}
+			}
+			stack = append(stack, tomlContainer{kind: '{', basePathLen: activePathLen, curPathLen: activePathLen, expectingKey: true})
+		case ']':
+			s.pos++
+			activePathLen = popTOMLContainer(&stack, '[', rootPathLen)
+		case '}':
+			s.pos++
+			activePathLen = popTOMLContainer(&stack, '{', rootPathLen)
+		case ',':
+			s.pos++
+			if len(stack) > 0 && stack[len(stack)-1].kind == '{' {
+				stack[len(stack)-1].expectingKey = true
+				activePathLen = stack[len(stack)-1].basePathLen
+			}
+		default:
+			s.pos++
+		}
+	}
+	return nil
+}
+
+func skipTOMLComment(src []byte, i int) int {
+	for i < len(src) && src[i] != '\n' {
+		i++
+	}
+	return i
+}
+
+func skipTOMLString(src []byte, i int) int {
+	q := src[i]
+	if i+2 < len(src) && src[i+1] == q && src[i+2] == q {
+		return skipTOMLMultilineString(src, i+3, q)
+	}
+	i++
+	for i < len(src) {
+		if q == '"' && src[i] == '\\' {
+			i += 2
+			continue
+		}
+		if src[i] == q {
+			return i + 1
+		}
+		if src[i] == '\n' {
+			return i
+		}
+		i++
+	}
+	return len(src)
+}
+
+func skipTOMLMultilineString(src []byte, i int, q byte) int {
+	for i < len(src) {
+		if q == '"' && src[i] == '\\' {
+			i += 2
+			continue
+		}
+		if i+2 < len(src) && src[i] == q && src[i+1] == q && src[i+2] == q {
+			i += 3
+			for extra := 0; extra < 2 && i < len(src) && src[i] == q; extra++ {
+				i++
+			}
+			return i
+		}
+		i++
+	}
+	return len(src)
 }
 
 // decodeEnv parses KEY=VALUE lines of a .env file. It skips blank lines and
