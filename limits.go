@@ -618,3 +618,45 @@ func uncountedWriter(w TemplateWriter) TemplateWriter {
 	}
 	return w
 }
+
+// valueLimitWriter counts bytes written into a buffered string value (such as
+// a macro or block.Super result) against the render's MaxValueBytes limit.
+type valueLimitWriter struct {
+	w       TemplateWriter
+	ctx     *ExecutionContext
+	token   *Token
+	written int
+}
+
+func (vw *valueLimitWriter) check(n int) error {
+	limit := vw.ctx.render.limits.MaxValueBytes
+	if limit > 0 && (n < 0 || n > limit-vw.written) {
+		vw.written = limit
+		return vw.ctx.limitError("value larger than %d bytes", limit, vw.token)
+	}
+	vw.written += n
+	return nil
+}
+
+func (vw *valueLimitWriter) Write(p []byte) (int, error) {
+	if err := vw.check(len(p)); err != nil {
+		return 0, err
+	}
+	return vw.w.Write(p)
+}
+
+func (vw *valueLimitWriter) WriteString(s string) (int, error) {
+	if err := vw.check(len(s)); err != nil {
+		return 0, err
+	}
+	return vw.w.WriteString(s)
+}
+
+// valueLimitWriter returns a writer that rejects writes once the buffered value
+// would exceed MaxValueBytes.
+func (ctx *ExecutionContext) valueLimitWriter(w TemplateWriter, token *Token) TemplateWriter {
+	if ctx.render.limits.MaxValueBytes <= 0 {
+		return w
+	}
+	return &valueLimitWriter{w: w, ctx: ctx, token: token}
+}

@@ -4,6 +4,7 @@
 
 ### Security
 
+- **Macro and `block.Super` `MaxValueBytes` enforcement**: Wrap macro and `block.Super` buffers with an incremental `MaxValueBytes` writer so neither can produce string values exceeding `Limits.MaxValueBytes` (including exponential macro doubling when `MaxOutputBytes` is unset).
 - **Dynamic `{% include %}` caching and parse budget**: Key per-render dynamic include caching by canonical resolved loader paths instead of raw expression strings so unnormalized aliases (such as `/./part.html`) reuse one compiled AST, and charge dynamically parsed tokens and source bytes against `SetLimits`.
 - **`dictsort` / `dictsortreversed` step accounting**: Charge `O(N log N)` sorting steps against `Limits.MaxSteps` before sorting slices or arrays in `dictsort` and `dictsortreversed` (even when `MaxValueBytes` is unset), matching `{% for ... sorted %}`.
 - **`TemplateSet.FromCache` path consistency**: Resolve loader paths once before cache lookup and open those exact pre-resolved paths on a cache miss, preventing concurrent `LocalFilesystemLoader.SetBaseDir` changes from poisoning another directory's cache key.

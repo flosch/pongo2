@@ -796,3 +796,64 @@ func TestLimitsLazyIncludeCanonicalCacheAndParseBudget(t *testing.T) {
 		}
 	})
 }
+
+func TestLimitsMacroAndBlockSuperEnforceMaxValueBytes(t *testing.T) {
+	t.Run("doubling macro enforces MaxValueBytes when MaxOutputBytes is zero", func(t *testing.T) {
+		src := `{% macro dbl(x) %}{{ x }}{{ x }}{% endmacro %}{% set s = "aaaaaaaa" %}{% for i in "12345678" %}{% set s = dbl(s) %}{% if forloop.Last %}{{ s|length }}{% endif %}{% endfor %}`
+		tpl, err := limitedSet(t, fstest.MapFS{}, pongo2.Limits{MaxSteps: 500, MaxValueBytes: 64}).FromString(src)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if out, err := tpl.Execute(nil); err == nil || !strings.Contains(err.Error(), "render limit exceeded") {
+			t.Errorf("got out=%q err=%v, want render limit exceeded", out, err)
+		}
+	})
+
+	t.Run("macro enforces MaxValueBytes below larger MaxOutputBytes", func(t *testing.T) {
+		src := `{% macro big() %}{% for i in range(50) %}0123456789{% endfor %}{% endmacro %}{% set s = big() %}{{ s|length }}`
+		tpl, err := limitedSet(t, fstest.MapFS{}, pongo2.Limits{MaxSteps: 500, MaxValueBytes: 64, MaxOutputBytes: 1024}).FromString(src)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if out, err := tpl.Execute(nil); err == nil || !strings.Contains(err.Error(), "render limit exceeded") {
+			t.Errorf("got out=%q err=%v, want render limit exceeded", out, err)
+		}
+	})
+
+	t.Run("block.Super enforces MaxValueBytes below larger MaxOutputBytes", func(t *testing.T) {
+		fsys := fstest.MapFS{
+			"base.html":  {Data: []byte(`{% block b %}` + strings.Repeat("0123456789", 50) + `{% endblock %}`)},
+			"child.html": {Data: []byte(`{% extends "base.html" %}{% block b %}{% set s = block.Super %}{{ s|length }}{% endblock %}`)},
+		}
+		set := limitedSet(t, fsys, pongo2.Limits{MaxSteps: 500, MaxValueBytes: 64, MaxOutputBytes: 1024})
+		if err := set.BanMethodCalls(); err != nil {
+			t.Fatalf("BanMethodCalls: %v", err)
+		}
+		tpl, err := set.FromFile("child.html")
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if out, err := tpl.Execute(nil); err == nil || !strings.Contains(err.Error(), "render limit exceeded") {
+			t.Errorf("got out=%q err=%v, want render limit exceeded", out, err)
+		}
+	})
+
+	t.Run("macro and block.Super at exact MaxValueBytes succeed", func(t *testing.T) {
+		payload := strings.Repeat("a", 64)
+		fsys := fstest.MapFS{
+			"base.html":  {Data: []byte(`{% block b %}` + payload + `{% endblock %}`)},
+			"child.html": {Data: []byte(`{% extends "base.html" %}{% macro m() %}` + payload + `{% endmacro %}{% block b %}{% set a = m() %}{% set b = block.Super %}{{ a|length }}:{{ b|length }}{% endblock %}`)},
+		}
+		tpl, err := limitedSet(t, fsys, pongo2.Limits{MaxSteps: 500, MaxValueBytes: 64, MaxOutputBytes: 1024}).FromFile("child.html")
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		out, err := tpl.Execute(nil)
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if out != "64:64" {
+			t.Errorf("got %q, want %q", out, "64:64")
+		}
+	})
+}

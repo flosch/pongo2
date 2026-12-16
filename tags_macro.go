@@ -180,9 +180,12 @@ func (node *tagMacroNode) call(callCtx, defCtx *ExecutionContext, scope macroSco
 	}
 
 	var b strings.Builder
-	err := node.wrapper.Execute(macroCtx, &b)
+	err := node.wrapper.Execute(macroCtx, macroCtx.valueLimitWriter(&b, node.position))
 	if err != nil {
 		return valueSafeEmpty, updateErrorToken(err, callCtx.template, node.position)
+	}
+	if err := callCtx.checkValueBytes(b.Len(), node.position); err != nil {
+		return valueSafeEmpty, err
 	}
 
 	if macroCtx.Autoescape {
