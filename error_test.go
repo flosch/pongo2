@@ -161,6 +161,63 @@ func TestErrorRawLine(t *testing.T) {
 	})
 }
 
+func TestErrorRawLineCrossTemplateAndMultiLoader(t *testing.T) {
+	t.Run("cross-template cycle error does not read wrong file line", func(t *testing.T) {
+		memFS := fstest.MapFS{
+			"a.html": {Data: []byte("{% include \"b.html\" %}\na-line2\na-line3\na-line4\nA_LINE5_WRONG_FILE_SECRET\n")},
+			"b.html": {Data: []byte("b-line1\nb-line2\nb-line3\nb-line4\n{% import \"a.html\" foo %}\n")},
+		}
+		_, err := NewSet("rawline-cycle", NewFSLoader(memFS)).FromFile("a.html")
+		if err == nil {
+			t.Fatal("expected cycle error, got nil")
+		}
+		var pErr *Error
+		if !errors.As(err, &pErr) {
+			t.Fatalf("expected *Error, got %T: %v", err, err)
+		}
+		line, avail, rawErr := pErr.RawLine()
+		if strings.Contains(line, "A_LINE5_WRONG_FILE_SECRET") {
+			t.Errorf("RawLine() read wrong file a.html: (%q, %v, %v)", line, avail, rawErr)
+		}
+		if avail && line != `{% import "a.html" foo %}` {
+			t.Errorf("RawLine() = (%q, %v, %v), want unavailable or caller line from b.html", line, avail, rawErr)
+		}
+	})
+
+	t.Run("multi-loader RawLine reads from originating loader not CWD", func(t *testing.T) {
+		cwdDir := t.TempDir()
+		otherDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(cwdDir, "base.html"), []byte("CWD_WRONG_FILE_LINE_1\n"), 0o600); err != nil {
+			t.Fatalf("write cwd base.html: %v", err)
+		}
+		pagePath := filepath.Join(otherDir, "page.html")
+		if err := os.WriteFile(pagePath, []byte(`{% extends "base.html" %}`), 0o600); err != nil {
+			t.Fatalf("write page.html: %v", err)
+		}
+		embedFS := fstest.MapFS{
+			"base.html": {Data: []byte("{% unknown_tag_in_embedfs %}\n")},
+		}
+		t.Chdir(cwdDir)
+		localLoader, err := NewLocalFileSystemLoader("")
+		if err != nil {
+			t.Fatalf("NewLocalFileSystemLoader: %v", err)
+		}
+		set := NewSet("rawline-multi", localLoader, NewFSLoader(embedFS))
+		_, err = set.FromFile(pagePath)
+		if err == nil {
+			t.Fatal("expected parse error from embedFS base.html")
+		}
+		var pErr *Error
+		if !errors.As(err, &pErr) {
+			t.Fatalf("expected *Error, got %T: %v", err, err)
+		}
+		line, avail, rawErr := pErr.RawLine()
+		if rawErr != nil || !avail || line != "{% unknown_tag_in_embedfs %}" {
+			t.Errorf("RawLine() = (%q, %v, %v), want ({%% unknown_tag_in_embedfs %%}, true, nil)", line, avail, rawErr)
+		}
+	})
+}
+
 // rawLineTemplate returns a template loaded through an in-memory FSLoader.
 func rawLineTemplate(t *testing.T) *Template {
 	t.Helper()

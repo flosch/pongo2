@@ -120,7 +120,7 @@ func (node *tagIncludeNode) Execute(ctx *ExecutionContext, writer TemplateWriter
 		} else {
 			// Open first so if_exists only suppresses a missing target file and never
 			// swallows nested missing extends/include errors inside an existing template.
-			resolvedName, fd, openErr := set.openTemplateFile(node.base, name)
+			resolvedName, loader, fd, openErr := set.openTemplateFile(node.base, name)
 			if openErr != nil {
 				if node.ifExists && !isNonMissingOpenError(openErr) {
 					return nil
@@ -137,7 +137,7 @@ func (node *tagIncludeNode) Execute(ctx *ExecutionContext, writer TemplateWriter
 				maxBytes = rem
 			}
 			var parseErr error
-			includedTpl, parseErr = set.parseTemplateFileWithLimit(set.errorFilename(node.base, name), resolvedName, fd, nil, maxBytes, false)
+			includedTpl, parseErr = set.parseTemplateFileWithLimit(set.errorFilename(node.base, name), resolvedName, loader, fd, nil, maxBytes, false)
 			if parseErr != nil {
 				return parseErr
 			}
@@ -177,7 +177,7 @@ func (node *tagIncludeNode) parseStatic(doc *Parser, filenameToken *Token) (bool
 	set := doc.template.set
 
 	// Open the included template through the first loader resolving it
-	includedFilename, fd, err := set.openTemplateFile(doc.template, filenameToken.Val)
+	includedFilename, loader, fd, err := set.openTemplateFile(doc.template, filenameToken.Val)
 	if err != nil {
 		if node.ifExists && !isNonMissingOpenError(err) {
 			return false, nil
@@ -226,7 +226,8 @@ func (node *tagIncludeNode) parseStatic(doc *Parser, filenameToken *Token) (bool
 	if doc.template.loadDepth() >= maxLoadDepth {
 		_ = closeTemplateFile(fd)
 		return false, updateErrorToken(&Error{
-			Filename:  set.errorFilename(doc.template, filenameToken.Val),
+			Template:  doc.template,
+			Filename:  doc.template.name,
 			Sender:    "parser",
 			OrigError: fmt.Errorf("maximum template load depth reached (max is %d)", maxLoadDepth),
 		}, doc.template, filenameToken)
@@ -236,7 +237,7 @@ func (node *tagIncludeNode) parseStatic(doc *Parser, filenameToken *Token) (bool
 	// target files for if_exists, so errors here (such as nested missing
 	// extends/include/import) must always be reported.
 	errorFilename := set.errorFilename(doc.template, filenameToken.Val)
-	includedTpl, err := set.parseTemplateFile(errorFilename, includedFilename, fd, doc.template)
+	includedTpl, err := set.parseTemplateFile(errorFilename, includedFilename, loader, fd, doc.template)
 	if err != nil {
 		return false, updateErrorToken(err, doc.template, filenameToken)
 	}

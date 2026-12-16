@@ -43,6 +43,7 @@
 
 ### Bug Fixes
 
+- **`Error.RawLine`**: Guard `updateFromTokenIfNeeded` so a target template's `Filename` is never combined with a calling template's `Line`/`Token`, and record the originating `TemplateLoader` on `Template` so `RawLine()` reads directly from that loader instead of re-resolving fallback templates via Loader 0 / working directory.
 - **`pongo2` command (`parseArgs`)**: Walk consumed flags using `IsBoolFlag()` to detect a real `--` flag terminator instead of checking `args[n-1] == "--"`, so passing `--` as a flag value (e.g. `-o -- t -sandbox`) no longer disables subsequent flags.
 - **`{% import %}`**: Reject trailing commas after the last imported macro name (e.g. `{% import "lib.html" m, %}`) with a parse error instead of silently accepting them.
 - **`dictsort` / `dictsortreversed` filters**: Always compare sort keys with `compareValuesLess` so numeric keys stay numerically ordered even when some entries omit the key or hold non-numeric values.
