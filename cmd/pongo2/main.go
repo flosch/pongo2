@@ -14,10 +14,15 @@ import (
 
 // usage introduces the flag list printed for -h and invalid arguments.
 const usage = `Usage: pongo2 [flags] <template|-> [data...]
+       pongo2 fix [flags] <path|-> [path...]
 
 Renders a pongo2 template to stdout. "-" reads the template or one data file
 from stdin. Data files are JSON, YAML, TOML, XML or env files; they are merged
 in order, and -D values are applied last.
+Use "pongo2 -- fix" to render a template file literally named "fix".
+
+Subcommands:
+  fix   Upgrade pongo2 v6 templates to v8 (run "pongo2 fix -h" for flags)
 
 Flags:
 `
@@ -30,6 +35,9 @@ var sandboxLimits = pongo2.Limits{MaxSteps: 1_000_000, MaxOutputBytes: 16 << 20,
 
 // errUsage reports invalid arguments after the flag set has printed the usage.
 var errUsage = errors.New("invalid usage")
+
+// errChangesNeeded reports that pongo2 fix -check found templates needing updates.
+var errChangesNeeded = errors.New("changes needed")
 
 // config holds the parsed command-line flags.
 type config struct {
@@ -64,23 +72,55 @@ func main() {
 	os.Exit(exitCode(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr), os.Stderr))
 }
 
-// exitCode returns 0 on success and for -h, 2 for invalid usage, which the
-// flag set has already reported, and 1 for other errors, which it prints to stderr.
+// exitCode returns 0 on success and for -h/help, 2 for invalid usage, 3 when
+// pongo2 fix -check finds templates needing changes, and 1 for other errors,
+// which it prints to stderr with a "pongo2:" prefix.
 func exitCode(err error, stderr io.Writer) int {
 	switch {
 	case err == nil, errors.Is(err, flag.ErrHelp):
 		return 0
 	case errors.Is(err, errUsage):
 		return 2
+	case errors.Is(err, errChangesNeeded):
+		return 3
 	default:
 		_, _ = fmt.Fprintln(stderr, "pongo2:", err)
 		return 1
 	}
 }
 
-// run renders the template and data named in args and writes the result.
+// run dispatches subcommands by literal args[0] before flag parsing and runs
+// template render mode for all other invocations.
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-	var cfg config
+	if len(args) > 0 {
+		switch args[0] {
+		case "fix":
+			return runFix(args[1:], stdin, stdout, stderr)
+		case "help":
+			return runHelp(args[1:], stderr)
+		}
+	}
+	return runRender(args, stdin, stdout, stderr)
+}
+
+// runHelp prints usage for the root command or a supported subcommand to stderr.
+func runHelp(args []string, stderr io.Writer) error {
+	switch {
+	case len(args) == 0:
+		printRenderUsage(stderr)
+		return flag.ErrHelp
+	case len(args) == 1 && args[0] == "fix":
+		printFixUsage(stderr)
+		return flag.ErrHelp
+	default:
+		_, _ = fmt.Fprintf(stderr, "unknown help topic %q\n\n", strings.Join(args, " "))
+		printRenderUsage(stderr)
+		return errUsage
+	}
+}
+
+// newRenderFlagSet builds the FlagSet for template render mode.
+func newRenderFlagSet(cfg *config, stderr io.Writer) *flag.FlagSet {
 	fs := flag.NewFlagSet("pongo2", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
@@ -107,6 +147,19 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		"with -autoescape, also ban the autoescape tag and the safe and safeseq filters;\n"+
 		"flags given explicitly win",
 		strings.Join(sandboxTags, ", "), sandboxLimits.MaxSteps, sandboxLimits.MaxOutputBytes>>20, sandboxLimits.MaxValueBytes>>20))
+	return fs
+}
+
+// printRenderUsage writes the root command usage and flags to stderr.
+func printRenderUsage(stderr io.Writer) {
+	var cfg config
+	newRenderFlagSet(&cfg, stderr).Usage()
+}
+
+// runRender renders the template and data named in args and writes the result.
+func runRender(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	var cfg config
+	fs := newRenderFlagSet(&cfg, stderr)
 
 	positional, err := parseArgs(fs, args)
 	if errors.Is(err, flag.ErrHelp) {
