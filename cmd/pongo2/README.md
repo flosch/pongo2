@@ -1,10 +1,11 @@
 # pongo2 command
 
 `pongo2` renders a [pongo2](../../README.md) template, which uses Django's
-template syntax, from the command line. The data comes from JSON, YAML, TOML,
-XML or `.env` files, from stdin, or from `-D key=value` arguments. Use it to
-generate configuration files, manifests and reports, or simply to play with the
-template language.
+template syntax, from the command line, and upgrades pongo2 v6 templates to v8
+via `pongo2 fix`. The render data comes from JSON, YAML, TOML, XML or `.env`
+files, from stdin, or from `-D key=value` arguments. Use it to generate
+configuration files, manifests and reports, play with the template language, or
+migrate existing templates to v8.
 
 ## Install
 
@@ -19,11 +20,17 @@ dependencies.
 
 ```text
 pongo2 [flags] <template|-> [data...]
+pongo2 fix [flags] <path|-> [path...]
+pongo2 help [fix]
 ```
 
-The first argument is the template file, or `-` to read the template from
-stdin. All further arguments are data files; `-` reads one of them from stdin.
-stdin can be read only once. The result goes to stdout unless `-o` is given.
+To render a template file literally named `fix` or `help`, put `--` before the
+file name (`pongo2 -- fix`) or pass a path such as `pongo2 ./fix`.
+
+The first argument in render mode is the template file, or `-` to read the
+template from stdin. All further arguments are data files; `-` reads one of
+them from stdin. stdin can be read only once. The result goes to stdout unless
+`-o` is given.
 
 | Flag | Description |
 | --- | --- |
@@ -258,10 +265,139 @@ your permissions, and the bans only refuse tag, filter and method names. Run
 the command in a container or under an unprivileged user as well when
 templates come from people you do not trust.
 
+## Upgrading templates (`pongo2 fix`)
+
+`pongo2 fix` upgrades pongo2 v6 templates to v8 while preserving untouched
+bytes, line endings (`LF`/`CRLF`), UTF-8 BOMs, comments, and `{% verbatim %}`
+blocks.
+
+```text
+pongo2 fix [flags] <path|-> [path...]
+```
+
+By default, passing files or directories runs in safe dry-run mode and prints
+unified diffs to stdout without touching disk. Pass `-w` to rewrite changed
+files atomically in place, `-check` for CI checks (exits with status `3` when
+updates are needed), or `-o file` to write a single rewritten template to a
+different file (`-o -` writes to stdout). Passing `-` reads one template from
+stdin and writes the rewritten template to stdout (or a unified diff with `-d`).
+
+### Flags
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `-w` | `false` | Write rewritten templates back to their source files atomically in place |
+| `-d` | `false` | Print unified diffs to stdout (enabled automatically for file/dir dry-runs unless `-d=false`) |
+| `-n` | `false` | Dry-run: never modify files even if `-w` is also given |
+| `-check` | `false` | Report files needing changes without writing; exit `3` if any rewrites, pending prompts, or skipped prompts exist |
+| `-o` *file* | *(empty)* | Write the rewritten output of a single file (or `-`) to *file* (or stdout for `-`) |
+| `-mode` *mode* | `ask` | How to resolve ambiguous (`prompt`) findings: `ask`, `compat`, `v8`, or `safe` |
+| `-autoescape` | `true` | Assume HTML autoescaping is enabled (library default; pass `-autoescape=false` if disabled) |
+| `-trim-blocks` | `false` | Enable rules for `Options.TrimBlocks` behavior changes |
+| `-lstrip-blocks` | `false` | Enable rules for `Options.LStripBlocks` behavior changes |
+| `-from` *version* | `v6` | Source pongo2 version: `v6` or `v6.1` |
+| `-ext` *extensions* | `.html,.htm,.tpl,.tmpl,.pongo2,.django,.j2,.jinja,.jinja2` | Comma-separated or repeatable extensions matched in directory walks (case-insensitive; `*` matches all non-binary regular files) |
+| `-rules` *names* | *(all)* | Comma-separated or repeatable rule IDs or categories to enable exclusively |
+| `-exclude` *names* | *(none)* | Comma-separated or repeatable rule IDs or categories to disable |
+| `-list-rules` | `false` | Print all available rules (`ID`, `SEVERITY`, `CATEGORY`, `SUMMARY`) to stdout and exit `0` |
+| `-warnings` | `true` | Emit advisory `warn` diagnostics on stderr (`-warnings=false` hides them) |
+| `-verify` | `true` | Re-parse rewritten templates in strict v8 mode before writing (`-verify=false` disables) |
+
+Unlike render mode (where `-autoescape` defaults to `false`), `pongo2 fix`
+defaults `-autoescape` to `true` because it typically upgrades web application
+templates using `pongo2`'s library default. Explicit `{% autoescape on/off %}`
+blocks inside templates always take precedence within their scope.
+
+### Resolution modes
+
+Migration findings are classified as `auto` (unambiguous rewrite), `prompt`
+(behavior or security trade-off requiring a choice), or `warn` (advisory
+diagnostic printed to stderr):
+
+- `ask` (default): applies `auto` fixes and prompts interactively on each
+  `prompt` finding. If `-mode` is omitted and stdin is not a terminal (or the
+  template is read from `-`), clean/auto-only runs succeed, `-check` reports
+  pending prompts with exit status `3`, and otherwise an error tells you to
+  re-run with `-mode=compat`, `-mode=v8`, or `-mode=safe`. Passing `-mode=ask`
+  explicitly reads answers from stdin even when piped for file and directory
+  targets (when reading the template itself from `-`, stdin cannot also carry
+  interactive answers, so use `-mode=compat`, `-mode=v8`, or `-mode=safe`).
+- `compat`: non-interactive; applies `auto` fixes and chooses the v6-compatible
+  option for every `prompt` rule.
+- `v8`: non-interactive; applies `auto` fixes and chooses the idiomatic,
+  security-hardened v8 option for every `prompt` rule.
+- `safe`: non-interactive; applies only unambiguous `auto` fixes and skips all
+  `prompt` findings (reporting them on stderr for manual review).
+
+### Interactive controls
+
+When prompting on stderr in `-mode=ask`, enter one of:
+
+| Input | Effect |
+| --- | --- |
+| `1`..`N` | Apply numbered choice to this occurrence |
+| `1a`..`Na` | Apply numbered choice to this and all remaining occurrences of the same rule |
+| `a` | Choose which option (`1`..`N` or `s`) to apply to all remaining occurrences of the same rule |
+| `s` | Skip this occurrence (leave unchanged) |
+| `sa` | Skip all remaining occurrences of the same rule |
+| `q` | Quit cleanly (discard edits for the current file, keep previously written files, exit `0`) |
+| `?` | Print the detailed migration note and re-prompt |
+
+### Safety and directory walks
+
+- Recursive directory walks skip `.git`, `.hg`, `.svn`, `node_modules`, and
+  `vendor` unless explicitly named on the command line, skip symlinks and
+  non-regular files, and match extensions case-insensitively against `-ext`.
+  Explicit file arguments are always processed regardless of extension.
+- Files containing NUL bytes in the first 8 KiB, invalid UTF-8, or exceeding
+  32 MiB are skipped with a notice during directory walks and rejected for
+  explicit file arguments or stdin.
+- `-w` writes through a temporary file in the same directory, preserves file
+  permissions, refuses to overwrite symlinks, leaves unchanged files untouched,
+  and verifies rewritten templates parse cleanly in v8 before replacing disk
+  contents.
+
+### Examples
+
+Preview diffs across a template directory without modifying files:
+
+```sh
+pongo2 fix templates/
+```
+
+Upgrade templates interactively in place:
+
+```sh
+pongo2 fix -w templates/
+```
+
+Upgrade non-interactively in CI or scripts:
+
+```sh
+pongo2 fix -check -d templates/             # fail with status 3 if changes are needed
+pongo2 fix -w -mode=compat templates/       # preserve v6 semantics automatically
+pongo2 fix -w -mode=v8 templates/           # adopt idiomatic v8 defaults
+pongo2 fix -w -mode=safe templates/         # apply only unambiguous automatic fixes
+```
+
+Inspect available rules or filter by rule/category:
+
+```sh
+pongo2 fix -list-rules
+pongo2 fix -rules escape -d templates/
+```
+
+Upgrade a single template over stdin:
+
+```sh
+pongo2 fix -mode=v8 - < old.html > new.html
+```
+
 ## Exit status
 
 | Status | Meaning |
 | --- | --- |
-| 0 | The template was rendered, or `-h` showed the help. |
-| 1 | An error occurred; it is printed to stderr as `pongo2: …`. |
+| 0 | Success (`pongo2` rendered the template, `pongo2 fix` succeeded or quit cleanly, `-list-rules`, or `-h`/`help`). |
+| 1 | An operational error occurred; it is printed to stderr as `pongo2: …`. |
 | 2 | The arguments are invalid; the help is printed to stderr. |
+| 3 | `pongo2 fix -check` found templates that need fixes or unresolved prompts. |
