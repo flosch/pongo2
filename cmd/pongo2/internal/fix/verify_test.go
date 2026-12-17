@@ -2,10 +2,7 @@ package fix
 
 import "testing"
 
-// TestVerifyV8_ValidTemplates ensures both Layer 1 (syntax.ParseStrictV8) and
-// Layer 2 (pongo2/v8 TemplateSet with stub filters and stub loader) accept
-// valid v8 templates including custom filters, multi-import macro stubs,
-// extends/include/ssi references, custom tags, and post-v8.0.1 {%+ markers.
+// TestVerifyV8_ValidTemplates checks supported templates and syntax handled only by the migration parser.
 func TestVerifyV8_ValidTemplates(t *testing.T) {
 	t.Parallel()
 
@@ -45,15 +42,15 @@ func TestVerifyV8_ValidTemplates(t *testing.T) {
 			src:  `{% csrf_token %}{% custom_block %}{{ (a + b)|upper }}{% endcustom_block %}`,
 		},
 		{
-			name: "post-v8.0.1 plus markers skip layer 2 gracefully",
+			name: "plus markers skip layer 2 gracefully",
 			src:  `{%+ if ok +%}hi{%+ endif +%}`,
 		},
 		{
-			name: "post-v8.0.1 include with only=true skips layer 2 gracefully",
+			name: "include with only=true passes both parsers",
 			src:  `{% include "f.html" with only=true %}`,
 		},
 		{
-			name: "post-v8.0.1 positive signed filter arg skips layer 2 gracefully",
+			name: "positive signed filter argument passes both parsers",
 			src:  `{{ 5|add:+3 }}`,
 		},
 	}
@@ -68,8 +65,7 @@ func TestVerifyV8_ValidTemplates(t *testing.T) {
 	}
 }
 
-// TestVerifyV8_RejectsInvalidTemplates verifies that both Layer 1 and Layer 2
-// catch invalid v8 templates.
+// TestVerifyV8_RejectsInvalidTemplates checks that either parser can reject invalid syntax.
 func TestVerifyV8_RejectsInvalidTemplates(t *testing.T) {
 	t.Parallel()
 
@@ -100,6 +96,14 @@ func TestVerifyV8_RejectsInvalidTemplates(t *testing.T) {
 		{
 			name: "layer 2 rejects nested extends tag disallowed by pongo2/v8",
 			src:  `{% block content %}{% extends "base.html" %}{% endblock %}`,
+		},
+		{
+			name: "signed filter arguments still allow layer 2 to reject nested extends",
+			src:  `{{ 5|add:+3 }}{% block content %}{% extends "base.html" %}{% endblock %}`,
+		},
+		{
+			name: "include binding named only still allows layer 2 to reject nested extends",
+			src:  `{% include "part.html" with only=true %}{% block content %}{% extends "base.html" %}{% endblock %}`,
 		},
 		{
 			name: "layer 1 rejects named verbatim unsupported in pongo2/v8",
