@@ -13,19 +13,7 @@ import (
 	"github.com/flosch/pongo2/v8"
 )
 
-// VerifyV8 validates that src is syntactically valid pongo2 v8 template source.
-//
-// Verification runs in two layers:
-//  1. Strict v8 grammar validation via [syntax.ParseStrictV8].
-//  2. Official pongo2/v8 parser verification via an ephemeral [pongo2.TemplateSet]
-//     populated with no-op stub filters for referenced non-builtin filters and an
-//     in-memory stub loader that serves empty templates for extends/include/ssi
-//     and synthesizes exported macro stubs for static {% import %} tags.
-//
-// Layer 2 is skipped gracefully when the template contains unrecognized custom
-// tags ([syntax.TagUnknown]) or post-v8.0.1 syntax accepted by Layer 1 (such as
-// "{%+" / "+%}" markers, "with only=..." include bindings, or signed "+N"
-// filter arguments), relying on Layer 1 in those cases.
+// VerifyV8 checks rewritten source with the migration parser and, where supported, the v8 renderer.
 func VerifyV8(filename string, src []byte) error {
 	doc, err := syntax.ParseStrictV8(filename, src)
 	if err != nil {
@@ -33,6 +21,7 @@ func VerifyV8(filename string, src []byte) error {
 	}
 
 	meta := collectVerifyMeta(doc)
+	// Unknown tags and plus whitespace markers require the migration parser alone.
 	if meta.skipLayer2 {
 		return nil
 	}
@@ -60,6 +49,7 @@ type verifyMeta struct {
 	importedMacros map[string][]string
 }
 
+// collectVerifyMeta identifies stubs and syntax that affect renderer verification.
 func collectVerifyMeta(doc *syntax.Document) verifyMeta {
 	meta := verifyMeta{
 		filters:        make(map[string]struct{}),
@@ -74,9 +64,6 @@ func collectVerifyMeta(doc *syntax.Document) verifyMeta {
 			if expr.Kind == syntax.ExprFiltered {
 				for i := range expr.Filters {
 					meta.addFilter(expr.Filters[i].Name)
-					if isPlusSignedLiteral(expr.Filters[i].Arg) {
-						meta.skipLayer2 = true
-					}
 				}
 			}
 		},
@@ -85,6 +72,7 @@ func collectVerifyMeta(doc *syntax.Document) verifyMeta {
 	return meta
 }
 
+// inspectNode records unsupported whitespace markers and inspects tags for dependencies.
 func (m *verifyMeta) inspectNode(node *syntax.Node) {
 	switch node.Kind {
 	case syntax.NodeText, syntax.NodeComment:
@@ -112,6 +100,7 @@ func (m *verifyMeta) inspectNode(node *syntax.Node) {
 	}
 }
 
+// inspectTag collects filter and macro references and identifies unsupported tags.
 func (m *verifyMeta) inspectTag(tag *syntax.TagNode) {
 	if hasPlusTag(tag) {
 		m.skipLayer2 = true
@@ -124,18 +113,6 @@ func (m *verifyMeta) inspectTag(tag *syntax.TagNode) {
 		if tag.Filter != nil {
 			for i := range tag.Filter.Filters {
 				m.addFilter(tag.Filter.Filters[i].Name)
-				if isPlusSignedLiteral(tag.Filter.Filters[i].Arg) {
-					m.skipLayer2 = true
-				}
-			}
-		}
-	case syntax.TagInclude:
-		if tag.Include != nil {
-			for i := range tag.Include.WithPairs {
-				if tag.Include.WithPairs[i].NameTok.Val == "only" {
-					m.skipLayer2 = true
-					break
-				}
 			}
 		}
 	case syntax.TagImport:
@@ -148,7 +125,7 @@ func (m *verifyMeta) inspectTag(tag *syntax.TagNode) {
 	case syntax.TagIf, syntax.TagFor, syntax.TagAutoescape, syntax.TagSpaceless,
 		syntax.TagWith, syntax.TagBlock, syntax.TagMacro, syntax.TagIfEqual,
 		syntax.TagIfNotEqual, syntax.TagIfChanged,
-		syntax.TagExtends, syntax.TagFirstof, syntax.TagCycle, syntax.TagSet,
+		syntax.TagExtends, syntax.TagInclude, syntax.TagFirstof, syntax.TagCycle, syntax.TagSet,
 		syntax.TagWidthRatio, syntax.TagSSI, syntax.TagLorem, syntax.TagNow,
 		syntax.TagTemplateTag:
 		// Handled by stub loader defaults (empty template) and expression walker.
@@ -183,15 +160,6 @@ func (m *verifyMeta) filterNames() []string {
 func hasPlusVerbatim(tok syntax.Token) bool {
 	return tok.OpenLeftMarker == '+' || tok.OpenRightMarker == '+' ||
 		tok.CloseLeftMarker == '+' || tok.CloseRightMarker == '+'
-}
-
-func isPlusSignedLiteral(arg *syntax.Expr) bool {
-	u := syntax.UnwrapParens(arg)
-	if u == nil {
-		return false
-	}
-	return (u.Kind == syntax.ExprInt || u.Kind == syntax.ExprFloat) &&
-		u.SignTok != nil && u.SignTok.Val == "+"
 }
 
 func hasPlusHeader(h syntax.TagHeader) bool {

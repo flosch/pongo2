@@ -41,6 +41,13 @@ func TestRender(t *testing.T) {
 		want  string
 	}{
 		{
+			name:  "signed filter argument and include binding named only",
+			files: map[string]string{"part.html": "{{ only|add:+3 }}"},
+			stdin: `{% include "part.html" with only=5 %}`,
+			args:  []string{"-"},
+			want:  "8",
+		},
+		{
 			name: "json numbers",
 			files: map[string]string{
 				"t":      `{{ port }} {{ port + 1 }} {{ ratio }} {{ huge }} {{ tags|join:"," }}`,
