@@ -13,8 +13,14 @@ migrate existing templates to v8.
 go install github.com/flosch/pongo2/cmd/pongo2@latest
 ```
 
-The command is a module of its own, so the pongo2 library keeps no third-party
-dependencies.
+Run the same command to update an existing installation. The CLI has its own
+Go module. To see which renderer your binary uses, look for the
+`github.com/flosch/pongo2/v8` dependency in the output of
+`go version -m "$(command -v pongo2)"`.
+
+Maintainers should update the CLI dependency and checksums after tagging each
+stable v8 release. From the repository root, `sh scripts/check_cli_version.sh`
+compares the renderer with the newest local stable v8 tag without network access.
 
 ## Usage
 
