@@ -43,6 +43,7 @@
 - **`pongo2 fix` (argument lists)**: Keep every variable in front of a parenthesized `{% firstof %}`, `{% cycle %}` or similar argument from being parsed as a call, and rewrite `|add` on signed values without moving the sign.
 - **`pongo2 fix` (`autoescape-propagation`)**: Report macro calls and `block.Super` only where v6 really ignored the enclosing `{% autoescape %}` tag, i.e. with a loop, `{% with %}` or macro in between, instead of changing output that is the same in both versions.
 - **`pongo2` command (YAML merging)**: Merge mappings that have keys other than strings, such as port numbers, key by key with later files and `-D` instead of replacing them.
+- **`pongo2 fix` (diffs)**: Keep the carriage returns of CRLF files and quote special characters in file names so that `git apply` and `patch` accept the diffs.
 
 ## v8.1.0
 
