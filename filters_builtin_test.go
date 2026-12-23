@@ -6124,3 +6124,38 @@ func TestFilterDictsortNumericWithMissingKeys(t *testing.T) {
 		}
 	}
 }
+
+// TestFilterStriptagsUnclosedComments ensures unclosed HTML comments are stripped
+// as plain tags without rescanning the rest of the value for each of them.
+func TestFilterStriptagsUnclosedComments(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"unclosed after closed", `<!-- a > b -->x<!-- c > d`, `x d`},
+		{"unclosed after closed with quote", `<!-- it's > b -->x<!-- c > d`, `x d`},
+		{"quoted gt in unclosed", `x<!-- "a>b" >y`, `xy`},
+		{"closing marker inside earlier tag", `<a title="-->">x<!-- c > d`, `x d`},
+		{"closing marker overlaps opening", `it's <!--> a <!---> b <!-- > c`, `it's  a  b  c`},
+		{"many unclosed", strings.Repeat("<!-- >", 32000) + "x", "x"},
+		{"many unclosed with quote", "'" + strings.Repeat("<!-- >", 4000) + "x", "'x"},
+		{"many unclosed after closed with quote", "<!-- ' -->" + strings.Repeat("<!-- >", 4000) + "x", "x"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			start := time.Now()
+			got, err := filterStriptags(AsValue(tc.in), nil)
+			elapsed := time.Since(start)
+			if err != nil {
+				t.Fatalf("filterStriptags: %v", err)
+			}
+			if got.String() != tc.want {
+				t.Errorf("got %.80q, want %q", got.String(), tc.want)
+			}
+			if elapsed > 250*time.Millisecond {
+				t.Errorf("striptags took %v (> 250ms); quadratic comment scan", elapsed)
+			}
+		})
+	}
+}

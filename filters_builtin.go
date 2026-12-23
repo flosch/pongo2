@@ -166,18 +166,41 @@ func withInputSafety(in *Value, s string) *Value {
 	return AsValue(s)
 }
 
-// stripTagsIteratively applies tag-stripping regex patterns iteratively until convergence.
+// stripQuotedTagsOnce strips all reStriptags matches in a single pass, dropping
+// the comment branch once no "-->" remains so unclosed comments are not rescanned.
+func stripQuotedTagsOnce(s string) string {
+	var b strings.Builder
+	re := reStriptags
+	lastClose := strings.LastIndex(s, "-->")
+	i := 0
+	for {
+		if i+len("<!--") > lastClose {
+			re = reStriptagsNoComment
+		}
+		loc := re.FindStringIndex(s[i:])
+		if loc == nil {
+			break
+		}
+		b.WriteString(s[i : i+loc[0]])
+		i += loc[1]
+	}
+	if i == 0 {
+		return s
+	}
+	b.WriteString(s[i:])
+	return b.String()
+}
+
+// stripTagsIteratively applies stripQuotedTagsOnce iteratively until convergence.
 // This handles obfuscated tags like "<sc<script>ript>" which become "<script>" after first pass.
 // Returns an error if stripping doesn't converge within maxIterations.
-func stripTagsIteratively(s string, patterns []*regexp.Regexp, maxIterations int, filterName string) (string, error) {
+func stripTagsIteratively(s string, maxIterations int, filterName string) (string, error) {
 	for i := range maxIterations {
 		if strings.IndexByte(s, '<') < 0 {
 			return strings.TrimSpace(s), nil
 		}
 		prev := s
-		for _, re := range patterns {
-			s = re.ReplaceAllString(s, "")
-		}
+		s = stripQuotedTagsOnce(s)
 		if s == prev {
 			return strings.TrimSpace(s), nil
 		}
@@ -203,13 +226,14 @@ func stripSimpleTagsOnce(s string) string {
 	var b strings.Builder
 	last := 0
 	i := 0
+	commentsClose := true // false once no "-->" remains in the tail
 	for i < len(s) {
 		rel := strings.IndexByte(s[i:], '<')
 		if rel < 0 {
 			break
 		}
 		start := i + rel
-		if strings.HasPrefix(s[start:], "<!--") {
+		if commentsClose && strings.HasPrefix(s[start:], "<!--") {
 			if end := findHTMLCommentEnd(s, start); end >= 0 {
 				if last == 0 {
 					b.Grow(len(s))
@@ -219,6 +243,7 @@ func stripSimpleTagsOnce(s string) string {
 				i = last
 				continue
 			}
+			commentsClose = false
 		}
 		if start+1 < len(s) && isTagStartByte(s[start+1]) {
 			endRel := strings.IndexByte(s[start+2:], '>')
@@ -2747,7 +2772,9 @@ func stringformatArg(in *Value) any {
 //
 // - > : closing angle bracket
 var reStriptags = regexp.MustCompile(`<!--(?:>|->|[\s\S]*?-->)|<[a-zA-Z!/?\[](?:"[^"]*"|'[^']*'|[^>])*>`)
-var striptagsPatterns = []*regexp.Regexp{reStriptags}
+
+// reStriptagsNoComment is reStriptags without the comment branch.
+var reStriptagsNoComment = regexp.MustCompile(`<[a-zA-Z!/?\[](?:"[^"]*"|'[^']*'|[^>])*>`)
 
 // filterStriptags strips all HTML/XML tags from the value, returning plain text.
 // Null bytes are removed from the input, and the result is trimmed of leading/trailing whitespace.
@@ -2781,7 +2808,7 @@ func filterStriptagsCore(s string) (string, bool, error) {
 		result, err := stripAllTagsSimpleIteratively(s, 50, "filter:striptags")
 		return result, false, err
 	}
-	result, err := stripTagsIteratively(s, striptagsPatterns, 50, "filter:striptags")
+	result, err := stripTagsIteratively(s, 50, "filter:striptags")
 	return result, false, err
 }
 
