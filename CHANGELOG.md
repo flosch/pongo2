@@ -38,6 +38,7 @@
 - **`pongo2 fix` (performance)**: Process templates with many findings, set variables, macros or long lines in about linear instead of quadratic time.
 - **`json_script` filter DoS**: Reject data that contains itself several times at once instead of following every path through it.
 - **Methods of nil pointers**: Render nothing instead of panicking when a template calls a method promoted from an embedded struct through a nil pointer.
+- **Shared `*Error` values**: Add the location to a copy of an `*Error` returned by a filter, tag or function instead of changing it, which was a data race and reported the location of the first failure for all later ones. `errors.Is` still finds the original.
 
 ### Bug Fixes
 
