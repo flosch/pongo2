@@ -376,6 +376,14 @@ func TestExitStatus(t *testing.T) {
 		{name: "no arguments", wantCode: 2},
 		{name: "unknown flag", args: []string{"-nope", "t"}, wantCode: 2},
 		{
+			name:     "control characters in names",
+			files:    map[string]string{"t": `{% include "` + "\x1b[2K" + `" %}`},
+			args:     []string{"t"},
+			wantCode: 1,
+			wantErr:  "␛[2K",
+			secret:   "\x1b",
+		},
+		{
 			name:     "empty root",
 			files:    map[string]string{"t": "x"},
 			args:     []string{"-root", "", "t"},

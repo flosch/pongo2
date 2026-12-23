@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/flosch/pongo2/cmd/pongo2/internal/fix"
+
 	"github.com/flosch/pongo2/v8"
 )
 
@@ -84,7 +86,7 @@ func exitCode(err error, stderr io.Writer) int {
 	case errors.Is(err, errChangesNeeded):
 		return 3
 	default:
-		_, _ = fmt.Fprintln(stderr, "pongo2:", err)
+		_, _ = fmt.Fprintln(fix.VisibleWriter(stderr), "pongo2:", err)
 		return 1
 	}
 }
@@ -92,6 +94,7 @@ func exitCode(err error, stderr io.Writer) int {
 // run dispatches subcommands by literal args[0] before flag parsing and runs
 // template render mode for all other invocations.
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	stderr = fix.VisibleWriter(stderr)
 	if len(args) > 0 {
 		switch args[0] {
 		case "fix":

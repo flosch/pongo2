@@ -341,9 +341,8 @@ func runFixStdin(eng *fix.Engine, plan fixPlan, stdin io.Reader, stdout, stderr 
 	writeDiagnostics(stderr, "stdin", res)
 
 	if plan.showDiff && res.Changed {
-		diff := fix.UnifiedDiff("stdin", res.Original, res.Rewritten)
-		if _, err := io.WriteString(stdout, diff); err != nil {
-			return fmt.Errorf("write diff: %w", err)
+		if err := writeDiff("stdin", res, stdout); err != nil {
+			return err
 		}
 	}
 
@@ -411,9 +410,8 @@ func runFixFiles(eng *fix.Engine, plan fixPlan, stdout, stderr io.Writer) error 
 		writeDiagnostics(stderr, target.path, res)
 
 		if plan.showDiff && res.Changed {
-			diff := fix.UnifiedDiff(target.path, res.Original, res.Rewritten)
-			if _, err := io.WriteString(stdout, diff); err != nil {
-				return fmt.Errorf("write diff for %s: %w", target.path, err)
+			if err := writeDiff(target.path, res, stdout); err != nil {
+				return err
 			}
 		}
 
@@ -451,6 +449,18 @@ func runFixFiles(eng *fix.Engine, plan fixPlan, stdout, stderr io.Writer) error 
 	}
 
 	return finishFixFiles(plan, processedFiles, changedFiles, needsChanges, aborted, stderr)
+}
+
+// writeDiff writes the changes to the file at path as a diff to stdout, without
+// control characters if it is a terminal.
+func writeDiff(path string, res fix.Result, stdout io.Writer) error {
+	if isTerminal(stdout) {
+		stdout = fix.VisibleWriter(stdout)
+	}
+	if _, err := io.WriteString(stdout, fix.UnifiedDiff(path, res.Original, res.Rewritten)); err != nil {
+		return fmt.Errorf("write diff for %s: %w", path, err)
+	}
+	return nil
 }
 
 func finishFixFiles(
@@ -732,10 +742,10 @@ func splitCSV(values []string) []string {
 	return out
 }
 
-// isTerminal reports whether r is an interactive terminal; the null device is a
-// character device as well but never answers a prompt.
-func isTerminal(r io.Reader) bool {
-	f, ok := r.(*os.File)
+// isTerminal reports whether stream is an interactive terminal; the null device
+// is a character device as well but never answers a prompt.
+func isTerminal(stream any) bool {
+	f, ok := stream.(*os.File)
 	if !ok {
 		return false
 	}
