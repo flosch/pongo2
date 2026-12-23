@@ -2,6 +2,7 @@
 package pongo2
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"strings"
@@ -212,6 +213,13 @@ type lexer struct {
 	// trimNextHTML trims leading whitespace on the next non-verbatim HTML token
 	// (set by {%- verbatim -%} / {% endverbatim -%}).
 	trimNextHTML bool
+
+	// htmlTok is the latest HTML token while text split by comments or empty
+	// verbatim blocks is still being merged into it through htmlBuf.
+	htmlTok *Token
+
+	// htmlBuf collects the merged text of htmlTok, so that merging stays linear.
+	htmlBuf []byte
 }
 
 // String returns a human-readable representation of the token for debugging.
@@ -271,6 +279,7 @@ func lex(name string, input string) ([]*Token, error) {
 		startcol:  1,
 	}
 	l.run()
+	l.flushHTML()
 	if l.errored {
 		errtoken := l.tokens[len(l.tokens)-1]
 		return nil, &Error{
@@ -313,7 +322,7 @@ func (l *lexer) emit(t TokenType) {
 		if len(l.tokens) > 0 {
 			prev := l.tokens[len(l.tokens)-1]
 			if prev.Typ == TokenHTML && !prev.verbatim {
-				prev.Val += val
+				l.mergeHTML(prev, val)
 				l.start = l.pos
 				l.startline = l.line
 				l.startcol = l.col
@@ -324,6 +333,7 @@ func (l *lexer) emit(t TokenType) {
 		l.trimNextHTML = false
 	}
 
+	l.flushHTML()
 	tok := &Token{
 		Filename: l.name,
 		Typ:      t,
@@ -347,6 +357,23 @@ func (l *lexer) emit(t TokenType) {
 	l.start = l.pos
 	l.startline = l.line
 	l.startcol = l.col
+}
+
+// mergeHTML appends val to the HTML token tok, the last token emitted.
+func (l *lexer) mergeHTML(tok *Token, val string) {
+	if l.htmlTok == nil {
+		l.htmlTok = tok
+		l.htmlBuf = append(l.htmlBuf[:0], tok.Val...)
+	}
+	l.htmlBuf = append(l.htmlBuf, val...)
+}
+
+// flushHTML stores the text merged by mergeHTML in its token.
+func (l *lexer) flushHTML() {
+	if l.htmlTok != nil {
+		l.htmlTok.Val = string(l.htmlBuf)
+		l.htmlTok = nil
+	}
 }
 
 // next advances the lexer by one rune and returns it.
@@ -530,7 +557,9 @@ func (l *lexer) processVerbatimTag() bool {
 	if w, trimLeft, _, ok := matchVerbatimTag(l.input[l.pos:], "verbatim"); ok {
 		l.emitRemainingHTML()
 		if trimLeft && len(l.tokens) > 0 {
-			if prev := l.tokens[len(l.tokens)-1]; prev.Typ == TokenHTML && !prev.verbatim {
+			if prev := l.tokens[len(l.tokens)-1]; l.htmlTok != nil {
+				l.htmlBuf = bytes.TrimRight(l.htmlBuf, tokenSpaceChars)
+			} else if prev.Typ == TokenHTML && !prev.verbatim {
 				prev.Val = strings.TrimRight(prev.Val, tokenSpaceChars)
 			}
 		}

@@ -3,6 +3,7 @@ package pongo2
 import (
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -101,4 +102,31 @@ func TestLexerErrorsAndTokenString(t *testing.T) {
 			t.Errorf("Token.String() produced invalid UTF-8: %q", got)
 		}
 	})
+}
+
+// TestLexerMergesSplitHTML ensures text split by comments and empty verbatim
+// blocks is merged into one token in linear time, also with whitespace trimming.
+func TestLexerMergesSplitHTML(t *testing.T) {
+	for _, tt := range []struct{ name, unit, want string }{
+		{"comments", "a{##}", "a"},
+		{"empty verbatim blocks", "a{% verbatim %}{% endverbatim %}", "a"},
+		{"trimmed verbatim blocks", "a {%- verbatim %}{% endverbatim -%} ", "a"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			const n = 100000
+			input := strings.Repeat(tt.unit, n)
+			start := time.Now()
+			tokens, err := lex("<string>", input)
+			elapsed := time.Since(start)
+			if err != nil {
+				t.Fatalf("lex: %v", err)
+			}
+			if len(tokens) != 1 || tokens[0].Val != strings.Repeat(tt.want, n) {
+				t.Errorf("got %d tokens, want the merged text in one", len(tokens))
+			}
+			if elapsed > 250*time.Millisecond {
+				t.Errorf("lexing took %v (> 250ms); quadratic merge", elapsed)
+			}
+		})
+	}
 }
