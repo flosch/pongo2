@@ -693,24 +693,32 @@ func (set *TemplateSet) parseTemplateFile(filename, resolvedName string, loader 
 	return set.parseTemplateFileFor(filename, resolvedName, loader, fd, loadedBy, false)
 }
 
+// parseTemplateFileFor behaves like parseTemplateFile; extendsParent marks the
+// parent of an {% extends %} tag.
 func (set *TemplateSet) parseTemplateFileFor(filename, resolvedName string, loader TemplateLoader, fd io.Reader, loadedBy *Template, extendsParent bool) (*Template, error) {
-	return set.parseTemplateFileWithLimit(filename, resolvedName, loader, fd, loadedBy, 0, extendsParent)
+	return set.compileTemplateFile(filename, fd, loadedBy.loadingRender(), templateSource{name: resolvedName, loadedBy: loadedBy, extendsParent: extendsParent, loader: loader})
 }
 
-// parseTemplateFileWithLimit behaves like parseTemplateFile but rejects sources
-// exceeding maxBytes (when maxBytes > 0) before buffering the entire reader.
-func (set *TemplateSet) parseTemplateFileWithLimit(filename, resolvedName string, loader TemplateLoader, fd io.Reader, loadedBy *Template, maxBytes int, extendsParent bool) (*Template, error) {
-	reader := fd
-	if maxBytes > 0 {
-		limit := int64(maxBytes)
-		if limit < math.MaxInt64 {
-			limit++
+// parseTemplateFileInRender behaves like parseTemplateFile but counts the
+// template and all templates it loads against the limits of the render ctx.
+func (set *TemplateSet) parseTemplateFileInRender(filename, resolvedName string, loader TemplateLoader, fd io.Reader, ctx *ExecutionContext) (*Template, error) {
+	return set.compileTemplateFile(filename, fd, ctx, templateSource{name: resolvedName, loader: loader})
+}
+
+// compileTemplateFile reads and closes fd and compiles it as the source ts,
+// within the parse budget of the render ctx if it is not nil.
+func (set *TemplateSet) compileTemplateFile(filename string, fd io.Reader, ctx *ExecutionContext, ts templateSource) (*Template, error) {
+	maxBytes := 0
+	if ctx != nil {
+		var err error
+		if maxBytes, err = ctx.parseBudget(); err != nil {
+			_ = closeTemplateFile(fd) // the exceeded limit is the error to report
+			return nil, err
 		}
-		reader = io.LimitReader(fd, limit)
 	}
-	buf, err := io.ReadAll(reader)
-	if closeErr := closeTemplateFile(fd); closeErr != nil && err == nil {
-		err = closeErr
+	buf, err := readTemplateFile(fd, maxBytes)
+	if err == nil && maxBytes > 0 && len(buf) > maxBytes {
+		err = fmt.Errorf("render limit exceeded: template source larger than %d bytes", maxBytes)
 	}
 	if err != nil {
 		return nil, &Error{
@@ -719,15 +727,26 @@ func (set *TemplateSet) parseTemplateFileWithLimit(filename, resolvedName string
 			OrigError: err,
 		}
 	}
-	if maxBytes > 0 && len(buf) > maxBytes {
-		return nil, &Error{
-			Filename:  filename,
-			Sender:    "fromfile",
-			OrigError: fmt.Errorf("render limit exceeded: template source larger than %d bytes", maxBytes),
-		}
+	if ctx != nil {
+		ctx.render.lazyParsedBytes += len(buf)
 	}
+	ts.src = buf
+	ts.render = ctx
+	return newTemplate(set, ts)
+}
 
-	return newTemplate(set, templateSource{name: resolvedName, src: buf, loadedBy: loadedBy, extendsParent: extendsParent, loader: loader})
+// readTemplateFile reads and closes fd, stopping one byte after maxBytes (0
+// for no limit).
+func readTemplateFile(fd io.Reader, maxBytes int) ([]byte, error) {
+	reader := fd
+	if maxBytes > 0 && maxBytes < math.MaxInt {
+		reader = io.LimitReader(fd, int64(maxBytes)+1)
+	}
+	buf, err := io.ReadAll(reader)
+	if closeErr := closeTemplateFile(fd); closeErr != nil && err == nil {
+		err = closeErr
+	}
+	return buf, err
 }
 
 // closeTemplateFile closes fd if the loader returned an io.Closer.

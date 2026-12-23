@@ -7,6 +7,7 @@
 - **`striptags` filter DoS**: Stop searching for `-->` once none remains in the value, eliminating the quadratic CPU usage on many unclosed `<!-- >` comments introduced in v8.1.0.
 - **Lexer DoS**: Merge text split by `{# #}` comments and empty `{% verbatim %}` blocks in linear time, eliminating quadratic CPU and memory usage on templates that repeat them.
 - **Recursive include DoS**: Parse templates that include one of their ancestors once instead of once per path, eliminating the exponential parse time introduced in v8.1.0.
+- **Render limits**: Count work that `SetLimits` missed against `MaxSteps`: applied filters and operators, list items, call arguments and macro defaults, string indexes, `include … with` pairs, and the template-defined variables copied for each `include`, parsed `ssi` and imported macro call. Templates loaded by a dynamically included template now count against the parse budget as well. Renders close to their `MaxSteps` may need a higher limit.
 - **Named arguments and string indexes**: Look up named macro arguments in constant time and index strings without copying them, eliminating quadratic CPU and memory usage.
 
 ### Bug Fixes

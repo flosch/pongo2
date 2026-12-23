@@ -2,8 +2,6 @@ package pongo2
 
 import (
 	"fmt"
-	"io"
-	"math"
 )
 
 // tagSSINode represents the {% ssi %} tag.
@@ -49,16 +47,12 @@ func (node *tagSSINode) Execute(ctx *ExecutionContext, writer TemplateWriter) er
 
 		// Execute the template within the current context, skipping parent
 		// macros whose names match exported macros of the included template.
-		includeCtx := make(Context, len(ctx.Public)+len(ctx.Private))
-		includeCtx.Update(ctx.Public)
-		for k, v := range ctx.Private {
-			if _, isMacro := v.(macroFunc); isMacro && hasExportedMacro(node.template, k) {
-				continue
-			}
-			includeCtx[k] = v
+		includeCtx, err := ctx.copyVariablesFor(node.template)
+		if err != nil {
+			return err
 		}
 
-		err := node.template.executeInRenderWithAutoescape(includeCtx, writer, ctx.render, ctx.Autoescape)
+		err = node.template.executeInRenderWithAutoescape(includeCtx, writer, ctx.render, ctx.Autoescape)
 		if err != nil {
 			return err
 		}
@@ -105,20 +99,23 @@ func tagSSIParser(doc *Parser, start *Token, arguments *Parser) (INodeTag, error
 			OrigError: err,
 		}, doc.template, fileToken)
 	}
-	reader := fd
 	maxBytes := doc.template.set.getLimits().MaxOutputBytes
-	if maxBytes > 0 {
-		limit := int64(maxBytes)
-		if limit < math.MaxInt64 {
-			limit++
+	render := doc.template.loadingRender()
+	if render != nil {
+		budget, err := render.parseBudget()
+		if err != nil {
+			_ = closeTemplateFile(fd) // the exceeded limit is the error to report
+			return nil, updateErrorToken(err, doc.template, fileToken)
 		}
-		reader = io.LimitReader(fd, limit)
+		if maxBytes > 0 {
+			maxBytes = min(maxBytes, budget)
+		} else {
+			maxBytes = budget
+		}
 	}
-	buf, err := io.ReadAll(reader)
-	if closer, ok := fd.(io.Closer); ok {
-		if closeErr := closer.Close(); closeErr != nil && err == nil {
-			err = closeErr
-		}
+	buf, err := readTemplateFile(fd, maxBytes)
+	if err == nil && maxBytes > 0 && len(buf) > maxBytes {
+		err = fmt.Errorf("render limit exceeded: more than %d bytes of output", maxBytes)
 	}
 	if err != nil {
 		return nil, updateErrorToken(&Error{
@@ -126,11 +123,8 @@ func tagSSIParser(doc *Parser, start *Token, arguments *Parser) (INodeTag, error
 			OrigError: err,
 		}, doc.template, fileToken)
 	}
-	if maxBytes > 0 && len(buf) > maxBytes {
-		return nil, updateErrorToken(&Error{
-			Sender:    "tag:ssi",
-			OrigError: fmt.Errorf("render limit exceeded: more than %d bytes of output", maxBytes),
-		}, doc.template, fileToken)
+	if render != nil {
+		render.render.lazyParsedBytes += len(buf)
 	}
 	SSINode.content = string(buf)
 	return SSINode, nil

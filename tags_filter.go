@@ -65,6 +65,9 @@ type tagFilterNode struct {
 // Execute renders the block content, then applies the filter chain to the
 // result. Each filter transforms the output of the previous one.
 func (node *tagFilterNode) Execute(ctx *ExecutionContext, writer TemplateWriter) error {
+	if err := ctx.countSteps(len(node.filterChain)); err != nil {
+		return err
+	}
 	temp := bytes.NewBuffer(make([]byte, 0, 1024)) // 1 KiB size
 
 	err := node.bodyWrapper.Execute(ctx, temp)

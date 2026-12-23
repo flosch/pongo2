@@ -399,6 +399,9 @@ func (vr *variableResolver) resolveVal(ctx *ExecutionContext) (Value, error) {
 
 // resolveArrayDefinition handles in-template array definitions like [a, b, c].
 func (vr *variableResolver) resolveArrayDefinition(ctx *ExecutionContext) (*Value, error) {
+	if err := ctx.countSteps(len(vr.parts)); err != nil {
+		return nil, err
+	}
 	items := make([]*Value, 0, len(vr.parts))
 	for _, part := range vr.parts {
 		item, err := evalValue(part.subscript, ctx)
@@ -724,7 +727,7 @@ func (vr *variableResolver) resolvePartByType(
 ) (reflect.Value, bool, error) {
 	switch part.typ {
 	case varTypeInt:
-		return vr.resolveIntIndex(current, part)
+		return vr.resolveIntIndex(ctx, current, part)
 	case varTypeIdent:
 		return vr.resolveIdentifier(current, part)
 	case varTypeSubscript:
@@ -735,10 +738,10 @@ func (vr *variableResolver) resolvePartByType(
 }
 
 // resolveIntIndex resolves an integer index access on a slice/array/string.
-func (vr *variableResolver) resolveIntIndex(current reflect.Value, part *variablePart) (reflect.Value, bool, error) {
+func (vr *variableResolver) resolveIntIndex(ctx *ExecutionContext, current reflect.Value, part *variablePart) (reflect.Value, bool, error) {
 	switch current.Kind() {
 	case reflect.String:
-		return resolveStringIndex(current.String(), part.i)
+		return resolveStringIndex(ctx, current.String(), part.i)
 	case reflect.Array, reflect.Slice:
 		if part.i >= 0 && current.Len() > part.i {
 			return current.Index(part.i), false, nil
@@ -752,7 +755,10 @@ func (vr *variableResolver) resolveIntIndex(current reflect.Value, part *variabl
 
 // resolveStringIndex resolves an index access on a string to the character
 // (rune) at the index, like Django.
-func resolveStringIndex(s string, i int) (reflect.Value, bool, error) {
+func resolveStringIndex(ctx *ExecutionContext, s string, i int) (reflect.Value, bool, error) {
+	if err := ctx.countSteps(1); err != nil {
+		return reflect.Value{}, false, err
+	}
 	r, ok := runeAt(s, i)
 	if !ok {
 		return reflect.Value{}, true, nil
@@ -809,7 +815,7 @@ func (vr *variableResolver) resolveSubscript(
 
 	switch current.Kind() {
 	case reflect.String:
-		return resolveStringIndex(current.String(), sv.Integer())
+		return resolveStringIndex(ctx, current.String(), sv.Integer())
 	case reflect.Array, reflect.Slice:
 		si := sv.Integer()
 		if si >= 0 && current.Len() > si {
@@ -844,6 +850,9 @@ func (vr *variableResolver) handleFunctionCall(
 	}
 	if current.IsNil() {
 		return reflect.Value{}, false, nil
+	}
+	if err := ctx.countSteps(len(part.callingArgs) + len(part.namedArgs)); err != nil {
+		return reflect.Value{}, false, err
 	}
 
 	if methodKind == methodNone && current.CanInterface() {
@@ -1164,6 +1173,9 @@ func (v *nodeFilteredVariable) Evaluate(ctx *ExecutionContext) (*Value, error) {
 }
 
 func (v *nodeFilteredVariable) evaluateVal(ctx *ExecutionContext) (Value, error) {
+	if err := ctx.countSteps(len(v.filterChain)); err != nil {
+		return Value{}, err
+	}
 	val, err := evalValue(v.resolver, ctx)
 	if err != nil {
 		return Value{}, err
@@ -1180,6 +1192,9 @@ func (v *nodeFilteredVariable) evaluateVal(ctx *ExecutionContext) (Value, error)
 }
 
 func (v *nodeFilteredVariable) writeTo(ctx *ExecutionContext, writer TemplateWriter) error {
+	if err := ctx.countSteps(len(v.filterChain)); err != nil {
+		return err
+	}
 	val, err := evalValue(v.resolver, ctx)
 	if err != nil {
 		return err
