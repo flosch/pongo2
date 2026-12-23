@@ -1737,3 +1737,27 @@ func TestCycleVariableIsValue(t *testing.T) {
 		}
 	}
 }
+
+// TestExportedMacroAcrossIncludes verifies that an exported macro doesn't clash
+// with the same macro of a template that includes it indirectly.
+func TestExportedMacroAcrossIncludes(t *testing.T) {
+	set := NewSet("macros", NewFSLoader(fstest.MapFS{
+		"main.html":  {Data: []byte(`{% macro m() export %}main{% endmacro %}{{ m() }},{% include "b.html" %},{{ m() }}`)},
+		"b.html":     {Data: []byte(`{{ m() }},{% include "c.html" %},{{ m() }}`)},
+		"c.html":     {Data: []byte(`{% macro m() export %}c{% endmacro %}{{ m() }}`)},
+		"clash.html": {Data: []byte(`{% include "c.html" with m=1 %}`)},
+	}))
+	tpl, err := set.FromFile("main.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := tpl.Execute(nil); err != nil || got != "main,main,c,main,main" {
+		t.Errorf("Execute() = %q, %v", got, err)
+	}
+	if tpl, err = set.FromFile("clash.html"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tpl.Execute(nil); err == nil || !strings.Contains(err.Error(), "clashes with macro") {
+		t.Errorf("a variable named like a macro must still clash, got %v", err)
+	}
+}
