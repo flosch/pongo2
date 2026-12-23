@@ -217,6 +217,10 @@ type lexer struct {
 	trimNextHTML           bool
 	trimNextAcrossComments bool
 	trimNextNewline        bool
+
+	// rightTrimmed is the number of leading tokens whose trailing whitespace a
+	// {%- verbatim %} has already trimmed, so that they aren't scanned again.
+	rightTrimmed int
 }
 
 // String returns a human-readable representation of the token for debugging.
@@ -520,7 +524,7 @@ func (l *lexer) processVerbatimTag() bool {
 	} else {
 		l.trimNextAcrossComments = false
 		if left == '-' {
-			for i := len(l.tokens) - 1; i >= 0; i-- {
+			for i := len(l.tokens) - 1; i >= l.rightTrimmed; i-- {
 				prev := l.tokens[i]
 				if prev.Typ != TokenHTML || prev.verbatim {
 					break
@@ -530,6 +534,7 @@ func (l *lexer) processVerbatimTag() bool {
 					break
 				}
 			}
+			l.rightTrimmed = len(l.tokens)
 		}
 	}
 	l.inVerbatim = !l.inVerbatim

@@ -1,8 +1,10 @@
 package pongo2
 
 import (
+	"math"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -101,4 +103,45 @@ func TestLexerErrorsAndTokenString(t *testing.T) {
 			t.Errorf("Token.String() produced invalid UTF-8: %q", got)
 		}
 	})
+}
+
+// TestLexerSplitHTML ensures text split by comments and empty verbatim blocks
+// is lexed in linear time and kept complete, also with whitespace trimming.
+func TestLexerSplitHTML(t *testing.T) {
+	for _, tt := range []struct{ name, unit, want string }{
+		{"comments", "a{##}", "a"},
+		{"empty verbatim blocks", "a{% verbatim %}{% endverbatim %}", "a"},
+		{"trimmed verbatim blocks", "a {%- verbatim %}{% endverbatim -%} ", "a"},
+		{"trimmed whitespace", " {%- verbatim %}{% endverbatim %}", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			// lexTime returns the shortest of three times to lex n units.
+			lexTime := func(n int) time.Duration {
+				input := strings.Repeat(tt.unit, n)
+				best := time.Duration(math.MaxInt64)
+				for range 3 {
+					start := time.Now()
+					tokens, err := lex("<string>", input)
+					best = min(best, time.Since(start))
+					if err != nil {
+						t.Fatalf("lex: %v", err)
+					}
+					var got strings.Builder
+					for _, tok := range tokens {
+						got.WriteString(tok.Val)
+					}
+					if got.String() != strings.Repeat(tt.want, n) {
+						t.Fatalf("got %d bytes of text, want %d", got.Len(), len(tt.want)*n)
+					}
+				}
+				return best
+			}
+			// 16 times the input takes about 16 times as long, or 256 times
+			// if quadratic, which is seconds; shorter times vary with the load.
+			small, large := lexTime(2500), lexTime(40000)
+			if large > 500*time.Millisecond && large > 100*small {
+				t.Errorf("lexing 16 times the input took %v instead of %v; quadratic", large, 16*small)
+			}
+		})
+	}
 }
