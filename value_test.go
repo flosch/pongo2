@@ -204,6 +204,12 @@ func TestValueContains(t *testing.T) {
 		if str.Contains(AsValue("xyz")) {
 			t.Error("Contains should return false for non-substring")
 		}
+		if str.Contains(AsValue(nil)) || str.Contains(AsValue((*string)(nil))) {
+			t.Error("Contains should return false for nil in a string")
+		}
+		if !str.Contains(AsValue("")) {
+			t.Error("Contains should return true for the empty string")
+		}
 	})
 
 	t.Run("slice contains", func(t *testing.T) {
