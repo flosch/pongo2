@@ -67,6 +67,7 @@
 // # Exit status
 //
 // The command exits with status 0 on success (including -h, help, -list-rules,
-// and clean interactive quit), 1 on operational errors, 2 on invalid CLI usage,
+// and clean interactive quit), 1 on operational errors (including input that
+// ends before every prompt is answered), 2 on invalid CLI usage,
 // and 3 when "pongo2 fix -check" finds templates that need changes.
 package main

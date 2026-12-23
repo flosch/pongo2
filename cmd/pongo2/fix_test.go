@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -848,15 +849,16 @@ func TestFixInteractiveCLI(t *testing.T) {
 		}
 	})
 
-	t.Run("quit and EOF mid-file keep saved File 1, leave File 2 untouched, and exit 0", func(t *testing.T) {
+	t.Run("quit and EOF mid-file keep saved File 1, leave File 2 untouched", func(t *testing.T) {
 		const (
 			file1Orig = "{{ a|safe|upper }}\n"
 			file2Orig = "{#- auto -#}\n{{ b|safe|upper }}\n{{ c|safe|upper }}\n"
 		)
 		tests := []struct {
-			name    string
-			stdin   string
-			wantMsg string
+			name     string
+			stdin    string
+			wantMsg  string
+			wantCode int
 		}{
 			{
 				name:    "quit on second prompt of File 2",
@@ -867,6 +869,8 @@ func TestFixInteractiveCLI(t *testing.T) {
 				name:    "EOF on second prompt of File 2",
 				stdin:   "1\n1\n",
 				wantMsg: "EOF on input; stopping review.",
+				// Nobody decided to stop, so scripts must see the incomplete run.
+				wantCode: 1,
 			},
 		}
 		for _, tt := range tests {
@@ -878,8 +882,8 @@ func TestFixInteractiveCLI(t *testing.T) {
 				}
 				dir, _, stderr, err := runInDir(t, files, tt.stdin, "fix", "-mode=ask", "-w", "1.html", "2.html", "3.html")
 				var exitErrBuf bytes.Buffer
-				if code := exitCode(err, &exitErrBuf); code != 0 {
-					t.Fatalf("exitCode = %d, want 0 (err=%v, stderr:\n%s)", code, err, stderr)
+				if code := exitCode(err, &exitErrBuf); code != tt.wantCode {
+					t.Fatalf("exitCode = %d, want %d (err=%v, stderr:\n%s)", code, tt.wantCode, err, stderr)
 				}
 				if got1 := readFileText(t, filepath.Join(dir, "1.html")); got1 != "{{ a|upper|safe }}\n" {
 					t.Errorf("1.html = %q, want saved rewrite", got1)
@@ -915,6 +919,23 @@ func TestFixNonTTYSafety(t *testing.T) {
 			if !strings.Contains(msg, want) {
 				t.Errorf("error = %q, want substring %q", msg, want)
 			}
+		}
+	})
+
+	t.Run("null device is not a terminal", func(t *testing.T) {
+		null, err := os.Open(os.DevNull)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = null.Close() })
+		path := filepath.Join(t.TempDir(), "a.html")
+		if err := os.WriteFile(path, []byte("{{ x|safe|upper }}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err = run([]string{"fix", "-w", path}, null, io.Discard, io.Discard)
+		var exitStderr bytes.Buffer
+		if code := exitCode(err, &exitStderr); code != 1 || !strings.Contains(exitStderr.String(), "-mode=compat") {
+			t.Errorf("exitCode = %d, stderr = %q; want 1 with a hint to pass -mode", code, exitStderr.String())
 		}
 	})
 

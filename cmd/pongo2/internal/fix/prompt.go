@@ -104,8 +104,9 @@ type PromptFunc func(filename string, doc *syntax.Document, finding Finding) (De
 // stream (typically stderr) and reads line-oriented choices from an input stream.
 // It buffers reads internally so sequential Prompt calls do not drop piped lines.
 type TerminalPrompter struct {
-	reader *bufio.Reader
-	out    io.Writer
+	reader     *bufio.Reader
+	out        io.Writer
+	inputEnded bool
 }
 
 // NewTerminalPrompter creates a [TerminalPrompter] reading answers from in and
@@ -129,6 +130,11 @@ func (p *TerminalPrompter) writeln(args ...any) error {
 		return fmt.Errorf("write prompt: %w", err)
 	}
 	return nil
+}
+
+// InputEnded reports whether a prompt stayed unanswered because the input ended.
+func (p *TerminalPrompter) InputEnded() bool {
+	return p.inputEnded
 }
 
 // Prompt displays the location, source snippet with rune-accurate carets,
@@ -249,7 +255,9 @@ func (p *TerminalPrompter) readAnswer() (string, bool, error) {
 	return strings.ToLower(strings.TrimSpace(line)), false, nil
 }
 
+// quitOnEOF stops the review because the input ended.
 func (p *TerminalPrompter) quitOnEOF() (Decision, error) {
+	p.inputEnded = true
 	if err := p.writeln("\nEOF on input; stopping review."); err != nil {
 		return Decision{}, err
 	}
