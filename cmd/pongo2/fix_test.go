@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -902,6 +903,50 @@ func TestFixInteractiveCLI(t *testing.T) {
 			})
 		}
 	})
+}
+
+// editingReader answers a prompt after changing a file, like a user who saves
+// the template in an editor while the prompt is open.
+type editingReader struct {
+	path, content, answer string
+}
+
+// Read writes the file and returns the answer.
+func (r *editingReader) Read(p []byte) (int, error) {
+	if r.answer == "" {
+		return 0, io.EOF
+	}
+	if err := os.WriteFile(r.path, []byte(r.content), 0o600); err != nil {
+		return 0, fmt.Errorf("edit template: %w", err)
+	}
+	n := copy(p, r.answer)
+	r.answer = r.answer[n:]
+	return n, nil
+}
+
+// TestFixKeepsConcurrentEdits verifies that -w doesn't overwrite a file that was
+// saved while its prompt was open.
+func TestFixKeepsConcurrentEdits(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.html")
+	if err := os.WriteFile(path, []byte("{{ a|safe|upper }}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const edited = "{{ a|safe|upper }} edited"
+	stdin := &editingReader{path: path, content: edited, answer: "1\n"}
+	err := run([]string{"fix", "-mode=ask", "-w", path}, stdin, io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "was changed while it was being fixed") {
+		t.Errorf("err = %v, want a report of the changed file", err)
+	}
+	if got := readFileText(t, path); got != edited {
+		t.Errorf("content = %q, want %q", got, edited)
+	}
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Errorf("directory entries = %v, want only a.html", entries)
+	}
 }
 
 // TestFixNonTTYSafety verifies that omitting -mode on non-TTY stdin fails fast

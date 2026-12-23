@@ -427,7 +427,7 @@ func runFixFiles(eng *fix.Engine, plan fixPlan, stdout, stderr io.Writer) error 
 			}
 		case plan.writeInPlace:
 			if res.Changed {
-				if err := writeFileAtomic(target.path, res.Rewritten); err != nil {
+				if err := writeFileAtomic(target.path, src, res.Rewritten); err != nil {
 					return err
 				}
 				changedFiles++
@@ -641,7 +641,9 @@ func writeFindingList(stderr io.Writer, label string, lines *syntax.LineIndex, k
 	}
 }
 
-func writeFileAtomic(path string, data []byte) error {
+// writeFileAtomic replaces the content of path with data unless the file no
+// longer contains orig.
+func writeFileAtomic(path string, orig, data []byte) error {
 	fi, err := os.Lstat(path)
 	if err != nil {
 		return fmt.Errorf("stat %s: %w", path, err)
@@ -676,6 +678,13 @@ func writeFileAtomic(path string, data []byte) error {
 	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close temp file for %s: %w", path, err)
+	}
+	current, err := os.ReadFile(path) //nolint:gosec // the user asked to rewrite this file
+	if err != nil {
+		return fmt.Errorf("read %s: %w", path, err)
+	}
+	if !bytes.Equal(current, orig) {
+		return fmt.Errorf("%s was changed while it was being fixed; run the command again", path)
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
 		return fmt.Errorf("replace %s: %w", path, err)

@@ -36,6 +36,7 @@
 ### Bug Fixes
 
 - **`in` operator**: Evaluate `undefined in "text"` to false; a missing variable was treated as the empty string, which every string contains.
+- **`pongo2 fix -w` lost edits**: Refuse to overwrite a template that was saved while its prompt was open instead of discarding that change.
 - **`pongo2 fix` exit status**: Exit with status 1 instead of 0 if the input ends before every prompt is answered, and don't treat `/dev/null` as a terminal, so that cron and CI jobs notice incomplete runs.
 - **`pongo2 fix` (argument lists)**: Keep every variable in front of a parenthesized `{% firstof %}`, `{% cycle %}` or similar argument from being parsed as a call, and rewrite `|add` on signed values without moving the sign.
 - **`pongo2 fix` (`autoescape-propagation`)**: Report macro calls and `block.Super` only where v6 really ignored the enclosing `{% autoescape %}` tag, i.e. with a loop, `{% with %}` or macro in between, instead of changing output that is the same in both versions.
