@@ -24,36 +24,53 @@ type Error struct {
 	Token     *Token
 	Sender    string
 	OrigError error
+
+	origin *Error // the error without the location information added later
 }
 
-// updateFromTokenIfNeeded updates the error with template and token information
-// if they haven't been set yet. This helps provide better error location context.
+// updateFromTokenIfNeeded returns the error with the template and token
+// information that hasn't been set yet, which helps to find its location. It
+// leaves e unchanged, which may be shared by several renders.
 func (e *Error) updateFromTokenIfNeeded(template *Template, t *Token) *Error {
+	updated, changed := *e, false
 	if e.Template == nil && template != nil {
 		if e.Filename == "" || template.name == "" || e.Filename == template.name {
-			e.Template = template
+			updated.Template, changed = template, true
 		}
 	}
 
 	if e.Filename == "" {
 		if t != nil && t.Filename != "" {
-			e.Filename = t.Filename
+			updated.Filename, changed = t.Filename, true
 		} else if template != nil && template.name != "" {
-			e.Filename = template.name
+			updated.Filename, changed = template.name, true
 		}
 	}
 
 	if e.Token == nil && t != nil {
-		if e.Filename == "" || t.Filename == "" || e.Filename == t.Filename {
-			e.Token = t
+		if updated.Filename == "" || t.Filename == "" || updated.Filename == t.Filename {
+			updated.Token, changed = t, true
 			if e.Line <= 0 {
-				e.Line = t.Line
-				e.Column = t.Col
+				updated.Line = t.Line
+				updated.Column = t.Col
 			}
 		}
 	}
 
-	return e
+	if !changed {
+		return e
+	}
+	if updated.origin == nil {
+		updated.origin = e
+	}
+	return &updated
+}
+
+// Is reports whether target is the error that e was created from by adding
+// location information, for use with [errors.Is].
+func (e *Error) Is(target error) bool {
+	t, ok := target.(*Error)
+	return ok && e != nil && e.origin != nil && e.origin == t
 }
 
 // updateErrorToken is a helper that updates token info on a *Error if the error

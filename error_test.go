@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"testing/iotest"
@@ -405,4 +406,37 @@ func TestErrorUnwrapPreservedInVariableAndFilterTag(t *testing.T) {
 			t.Errorf("builtin filter tag Error() double-wrapped: %q", err.Error())
 		}
 	})
+}
+
+// TestSharedErrorIsNotChanged verifies that an *Error a filter returns again
+// and again gets the location of each failure without being changed itself.
+func TestSharedErrorIsNotChanged(t *testing.T) {
+	shared := &Error{Sender: "filter:shared", OrigError: errors.New("no luck")}
+	want := *shared
+	set := NewSet("shared-error", MustNewLocalFileSystemLoader(""))
+	if err := set.RegisterFilter("shared", func(*Value, *Value) (*Value, error) { return nil, shared }); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for line := 1; line <= 8; line++ {
+		wg.Go(func() {
+			tpl, err := set.FromString(strings.Repeat("\n", line-1) + "{{ 1|shared }}")
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_, err = tpl.Execute(nil)
+			var e *Error
+			if !errors.As(err, &e) || e.Line != line {
+				t.Errorf("error = %v, want line %d", err, line)
+			}
+			if !errors.Is(err, shared) || errors.Is(err, &Error{}) {
+				t.Errorf("errors.Is doesn't identify %v", err)
+			}
+		})
+	}
+	wg.Wait()
+	if *shared != want {
+		t.Errorf("shared error was changed to %+v", shared)
+	}
 }
