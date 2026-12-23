@@ -1194,3 +1194,41 @@ func TestCustomEscapeNilReturnDoesNotPanic(t *testing.T) {
 		})
 	}
 }
+
+// TestIntegerArithmeticBeyondInt verifies exact results for unsigned integers
+// that an int can't hold.
+func TestIntegerArithmeticBeyondInt(t *testing.T) {
+	ctx := Context{"big": uint64(math.MaxUint64), "half": uint64(1) << 63, "small": uint8(200), "min": math.MinInt}
+	for src, want := range map[string]string{
+		"{{ big - 1 }}":       "18446744073709551614",
+		"{{ half + 1 }}":      "9223372036854775809",
+		"{{ 1 + half }}":      "9223372036854775809",
+		"{{ half + min }}":    "0",
+		"{{ half - half }}":   "0",
+		"{{ big / 10 }}":      "1844674407370955161",
+		"{{ big % 10 }}":      "5",
+		"{{ 7 % big }}":       "7",
+		"{{ half / -1 }}":     "-9223372036854775808",
+		"{{ -half }}":         "-9223372036854775808",
+		"{{ half * 1 }}":      "9223372036854775808",
+		"{{ big + 1 > big }}": "False", // both are the same float
+		"{{ small + 100 }}":   "300",
+		"{{ -small }}":        "-200",
+		"{{ 7 / 2 * -3 }}":    "-9",
+	} {
+		tpl, err := FromString(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := tpl.Execute(ctx); err != nil || got != want {
+			t.Errorf("%s = %q (%v), want %q", src, got, err, want)
+		}
+	}
+	tpl, err := FromString("{{ big / 0 }}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tpl.Execute(ctx); err == nil {
+		t.Error("big / 0 must fail")
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"math"
+	"math/big"
 	"reflect"
 )
 
@@ -372,7 +373,7 @@ func (expr *unaryExpression) evaluateVal(ctx *ExecutionContext) (Value, error) {
 	case result.IsFloat():
 		return Value{val: reflect.ValueOf(-result.Float())}, nil
 	case result.IsInteger():
-		return *asIntValue(-result.Integer()), nil
+		return integerOp('-', asIntValue(0), &result), nil
 	default:
 		return Value{}, ctx.Error("Operation between a number and a non-(float/integer) is not possible", expr.GetPositionToken())
 	}
@@ -417,20 +418,77 @@ func (expr *simpleExpression) evaluateVal(ctx *ExecutionContext) (Value, error) 
 				return Value{val: reflect.ValueOf(result.Float() + t2.Float())}, nil
 			}
 			// Result will be an integer
-			return *asIntValue(result.Integer() + t2.Integer()), nil
+			return integerOp('+', &result, &t2), nil
 		case opAddMinus:
 			if result.IsFloat() || t2.IsFloat() {
 				// Result will be a float
 				return Value{val: reflect.ValueOf(result.Float() - t2.Float())}, nil
 			}
 			// Result will be an integer
-			return *asIntValue(result.Integer() - t2.Integer()), nil
+			return integerOp('-', &result, &t2), nil
 		default:
 			return Value{}, ctx.Error("Unimplemented", expr.GetPositionToken())
 		}
 	}
 
 	return result, nil
+}
+
+// integerOp returns a op b for integers; only operands beyond the range of int
+// are calculated exactly, others wrap around like in Go.
+func integerOp(op byte, a, b *Value) Value {
+	exact := false
+	operand := func(v *Value) *big.Int {
+		if rv := v.getResolvedValue(); isUnsignedKind(rv.Kind()) && rv.Uint() > math.MaxInt {
+			exact = true
+			return new(big.Int).SetUint64(rv.Uint())
+		}
+		return nil
+	}
+	x, y := operand(a), operand(b)
+	if !exact {
+		i, j := a.Integer(), b.Integer()
+		switch op {
+		case '+':
+			i += j
+		case '-':
+			i -= j
+		case '*':
+			i *= j
+		case '/':
+			i /= j
+		default:
+			i %= j
+		}
+		return *asIntValue(i)
+	}
+	if x == nil {
+		x = big.NewInt(int64(a.Integer()))
+	}
+	if y == nil {
+		y = big.NewInt(int64(b.Integer()))
+	}
+	switch op {
+	case '+':
+		x.Add(x, y)
+	case '-':
+		x.Sub(x, y)
+	case '*':
+		x.Mul(x, y)
+	case '/':
+		x.Quo(x, y)
+	default:
+		x.Rem(x, y)
+	}
+	switch {
+	case x.IsInt64() && int64(int(x.Int64())) == x.Int64():
+		return *asIntValue(int(x.Int64()))
+	case x.IsUint64():
+		return Value{val: reflect.ValueOf(x.Uint64())}
+	default:
+		f, _ := new(big.Float).SetInt(x).Float64()
+		return Value{val: reflect.ValueOf(f)}
+	}
 }
 
 func (expr *term) Evaluate(ctx *ExecutionContext) (*Value, error) {
@@ -461,7 +519,7 @@ func (expr *term) evaluateVal(ctx *ExecutionContext) (Value, error) {
 				return Value{val: reflect.ValueOf(f1.Float() * f2.Float())}, nil
 			}
 			// Result will be int
-			return *asIntValue(f1.Integer() * f2.Integer()), nil
+			return integerOp('*', &f1, &f2), nil
 		case opMulDiv:
 			if f1.IsFloat() || f2.IsFloat() {
 				// Result will be float
@@ -472,11 +530,10 @@ func (expr *term) evaluateVal(ctx *ExecutionContext) (Value, error) {
 				return Value{val: reflect.ValueOf(f1.Float() / divisor)}, nil
 			}
 			// Result will be int
-			divisor := f2.Integer()
-			if divisor == 0 {
+			if f2.Integer() == 0 {
 				return Value{}, ctx.Error("integer divide by zero", expr.factor2.GetPositionToken())
 			}
-			return *asIntValue(f1.Integer() / divisor), nil
+			return integerOp('/', &f1, &f2), nil
 		case opMulMod:
 			if f1.IsFloat() || f2.IsFloat() {
 				divisor := f2.Float()
@@ -486,11 +543,10 @@ func (expr *term) evaluateVal(ctx *ExecutionContext) (Value, error) {
 				return Value{val: reflect.ValueOf(math.Mod(f1.Float(), divisor))}, nil
 			}
 			// Result will be int
-			divisor := f2.Integer()
-			if divisor == 0 {
+			if f2.Integer() == 0 {
 				return Value{}, ctx.Error("integer divide by zero", expr.factor2.GetPositionToken())
 			}
-			return *asIntValue(f1.Integer() % divisor), nil
+			return integerOp('%', &f1, &f2), nil
 		default:
 			return Value{}, ctx.Error("unimplemented", expr.opToken)
 		}
