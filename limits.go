@@ -56,6 +56,7 @@ type renderState struct {
 	cycleState      map[*tagCycleNode]int
 	ifchangedState  map[*tagIfchangedNode]*ifchangedState
 	lazyIncludes    map[string]*Template
+	shared          Context // the Shared context of all templates of the render
 }
 
 // newRenderState returns the state for a render of tpl with the variables public.

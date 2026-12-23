@@ -114,6 +114,10 @@ type ExecutionContext struct {
 	// return it to a sync.Pool while a retained macro may still reference it.
 	retained bool
 
+	// nested marks the root context of an included template, whose Shared
+	// belongs to the template that started the render.
+	nested bool
+
 	// Preallocated scratch storage for number formatting.
 	numBuf [32]byte
 }
@@ -178,6 +182,15 @@ func acquireRootExecutionContext(tpl *Template, public Context, render *renderSt
 		ctx.renderVal = newRenderState(tpl, public)
 		ctx.render = &ctx.renderVal
 	}
+	if ctx.render.shared == nil {
+		if ctx.Shared == nil {
+			ctx.Shared = make(Context)
+		}
+		ctx.render.shared = ctx.Shared
+	} else {
+		ctx.Shared = ctx.render.shared
+		ctx.nested = true
+	}
 	return ctx
 }
 
@@ -190,8 +203,9 @@ func releaseRootExecutionContext(ctx *ExecutionContext) {
 	} else {
 		clear(ctx.Private)
 	}
-	if len(ctx.Shared) > 64 {
-		ctx.Shared = make(Context)
+	if ctx.nested || len(ctx.Shared) > 64 {
+		ctx.Shared = nil // The including template may still use it.
+		ctx.nested = false
 	} else {
 		clear(ctx.Shared)
 	}

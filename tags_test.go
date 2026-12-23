@@ -3,6 +3,7 @@ package pongo2
 import (
 	"errors"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -1846,5 +1847,44 @@ func TestBlockInImportedMacro(t *testing.T) {
 		if got, err := tpl.Execute(nil); err != nil || got != want {
 			t.Errorf("%s = %q (%v), want %q", name, got, err, want)
 		}
+	}
+}
+
+// sharedCounterNode is a tag that counts its executions in ctx.Shared.
+type sharedCounterNode struct{}
+
+// Execute increments the counter and writes it.
+func (sharedCounterNode) Execute(ctx *ExecutionContext, w TemplateWriter) error {
+	n, _ := ctx.Shared["n"].(int)
+	ctx.Shared["n"] = n + 1
+	_, err := w.WriteString(strconv.Itoa(n + 1))
+	return err
+}
+
+// TestSharedContextAcrossIncludes verifies that ctx.Shared is shared by all
+// templates of a render, but not by several renders.
+func TestSharedContextAcrossIncludes(t *testing.T) {
+	set := NewSet("shared", NewFSLoader(fstest.MapFS{
+		"main.html":  {Data: []byte(`{% cnt %}{% include "two.html" %}{% cnt %}{% include name only %}{% ssi "two.html" parsed %}{% cnt %}`)},
+		"two.html":   {Data: []byte(`[{% cnt %}{% cnt %}]`)},
+		"block.html": {Data: []byte(`{% block a %}{% cnt %}{% include "two.html" %}{% endblock %}{% block b %}{% cnt %}{% endblock %}`)},
+	}))
+	if err := set.RegisterTag("cnt", func(*Parser, *Token, *Parser) (INodeTag, error) { return sharedCounterNode{}, nil }); err != nil {
+		t.Fatal(err)
+	}
+	tpl, err := set.FromFile("main.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if got, err := tpl.Execute(Context{"name": "two.html"}); err != nil || got != "1[23]4[56][78]9" {
+			t.Errorf("Execute() = %q, %v", got, err)
+		}
+	}
+	if tpl, err = set.FromFile("block.html"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := tpl.ExecuteBlocks(nil, []string{"a", "b"}); err != nil || got["a"] != "1[23]" || got["b"] != "4" {
+		t.Errorf("ExecuteBlocks() = %q, %v", got, err)
 	}
 }
