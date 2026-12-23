@@ -404,6 +404,6 @@ pongo2 fix -mode=v8 - < old.html > new.html
 | Status | Meaning |
 | --- | --- |
 | 0 | Success (`pongo2` rendered the template, `pongo2 fix` succeeded or quit cleanly, `-list-rules`, or `-h`/`help`). |
-| 1 | An operational error occurred; it is printed to stderr as `pongo2: …`. |
+| 1 | An operational error occurred, or the input ended before every `pongo2 fix` prompt was answered; it is printed to stderr as `pongo2: …`. |
 | 2 | The arguments are invalid; the help is printed to stderr. |
 | 3 | `pongo2 fix -check` found templates that need fixes or unresolved prompts. |

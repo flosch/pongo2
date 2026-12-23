@@ -89,6 +89,7 @@ type fixPlan struct {
 	showDiff     bool
 	checkOnly    bool
 	ext          extFilter
+	inputEnded   func() bool // reports whether a prompt stayed unanswered at the end of stdin
 }
 
 type fixTarget struct {
@@ -179,8 +180,11 @@ func runFix(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	}
 
 	var prompt fix.PromptFunc
+	plan.inputEnded = func() bool { return false }
 	if mode == fix.ModeAsk && !plan.isStdin && (given["mode"] || isTerminal(stdin)) {
-		prompt = fix.NewTerminalPrompter(stdin, stderr).Prompt
+		prompter := fix.NewTerminalPrompter(stdin, stderr)
+		prompt = prompter.Prompt
+		plan.inputEnded = prompter.InputEnded
 	}
 
 	eng, err := fix.NewEngine(reg, opts, mode, prompt)
@@ -463,6 +467,9 @@ func finishFixFiles(
 		} else {
 			_, _ = fmt.Fprintln(stderr, "aborted: no files modified")
 		}
+		if plan.inputEnded() {
+			return errors.New("input ended before all findings were resolved; pass -mode=compat, -mode=v8, or -mode=safe to run without prompts")
+		}
 		return nil
 	}
 	if plan.checkOnly {
@@ -716,13 +723,19 @@ func splitCSV(values []string) []string {
 	return out
 }
 
+// isTerminal reports whether r is an interactive terminal; the null device is a
+// character device as well but never answers a prompt.
 func isTerminal(r io.Reader) bool {
 	f, ok := r.(*os.File)
 	if !ok {
 		return false
 	}
 	fi, err := f.Stat()
-	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+	if err != nil || fi.Mode()&os.ModeCharDevice == 0 {
+		return false
+	}
+	null, err := os.Stat(os.DevNull)
+	return err != nil || !os.SameFile(fi, null)
 }
 
 func usageError(fs *flag.FlagSet, msg string) error {
