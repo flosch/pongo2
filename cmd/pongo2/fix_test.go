@@ -2,10 +2,12 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -586,6 +588,70 @@ func TestFixBinaryAndUTF8Guard(t *testing.T) {
 	}
 	if _, _, err := runIn(t, nil, "abc\xffdef", "fix", "-"); err == nil || !strings.Contains(err.Error(), "UTF-8") {
 		t.Errorf("invalid UTF-8 stdin err = %v, want UTF-8 error", err)
+	}
+}
+
+// TestFixReadOnlyGuard verifies that -w leaves read-only files alone and
+// continues with the other files.
+func TestFixReadOnlyGuard(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can write read-only files")
+	}
+	t.Chdir(t.TempDir())
+	const src, want = "{{ a and b or c }}", "{{ (a and b) or c }}"
+	for _, name := range []string{"a.html", "b.html"} {
+		if err := os.WriteFile(name, []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile("same.html", []byte("{{ ok }}"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod("a.html", 0o400); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	err := run([]string{"fix", "-w", "-mode=v8", "a.html", "b.html", "same.html"}, strings.NewReader(""), &stdout, &stderr)
+	if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), "read-only file: open a.html") || strings.Contains(err.Error(), "same.html") {
+		t.Errorf("run(fix -w) err = %v, want a refusal for a.html only", err)
+	}
+	for name, wantSrc := range map[string]string{"a.html": src, "b.html": want} {
+		if got, err := os.ReadFile(filepath.Clean(name)); err != nil || string(got) != wantSrc {
+			t.Errorf("%s = %q (%v), want %q", name, got, err, wantSrc)
+		}
+	}
+}
+
+// TestFixReportsHardLinks verifies that -w mentions hard links that keep the old
+// content.
+func TestFixReportsHardLinks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the number of links is unknown")
+	}
+	t.Chdir(t.TempDir())
+	const src, want = "{{ a and b or c }}", "{{ (a and b) or c }}"
+	for _, name := range []string{"a.html", "single.html"} {
+		if err := os.WriteFile(name, []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Link("a.html", "link.txt"); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	if err := run([]string{"fix", "-w", "-mode=v8", "a.html", "single.html"}, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	const note = "other hard links to this file keep the old content"
+	if out := stderr.String(); !strings.Contains(out, "a.html: "+note) || strings.Count(out, note) != 1 {
+		t.Errorf("stderr = %q, want one note for a.html", out)
+	}
+	for name, wantSrc := range map[string]string{"a.html": want, "link.txt": src} {
+		if got, err := os.ReadFile(filepath.Clean(name)); err != nil || string(got) != wantSrc {
+			t.Errorf("%s = %q (%v), want %q", name, got, err, wantSrc)
+		}
 	}
 }
 

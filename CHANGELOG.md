@@ -31,6 +31,7 @@
 - **`pongo2 fix` (nested findings)**: Resolve findings nested more than five levels deep, and report a file whose findings can't all be resolved instead of stopping silently.
 - **`pongo2 fix` (several files)**: Continue with the other files if one can't be read, parsed or written, and exit with status 1 at the end.
 - **`pongo2 fix` (empty tags)**: Remove the whitespace that empty `{% filter %}` and `{% firstof %}` tags and unreachable branches trimmed together with them, so that the output stays the same, and do so for tags with `-` markers without a prompt.
+- **`pongo2 fix -w` (read-only files, hard links)**: Refuse to replace read-only files, and report if other hard links to a rewritten file keep the old content.
 - **`pongo2 fix` (`join`)**: Report `|join` where v6 used its raw text, i.e. in `{% cycle %}`, comparisons and in front of filters like `|upper`, `|slice` or `|length`, and offer edits that keep the v6 output, also for `{% firstof %}`.
 - **`escapeseq` filter**: Stop overestimating the size of escaped apostrophes against `MaxValueBytes`.
 - **`linenumbers` filter**: Keep safe input safe with `MaxValueBytes` set; it was escaped again.
