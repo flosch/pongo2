@@ -139,14 +139,40 @@ func detectFormat(name string) (string, error) {
 // merge copies src into dst; maps present in both are merged key by key.
 func merge(dst, src map[string]any) {
 	for k, v := range src {
-		if sm, ok := v.(map[string]any); ok {
-			if dm, ok := dst[k].(map[string]any); ok {
-				merge(dm, sm)
-				continue
-			}
-		}
-		dst[k] = v
+		dst[k] = mergeValue(dst[k], v)
 	}
+}
+
+// mergeValue returns src, merged into dst if both are maps.
+func mergeValue(dst, src any) any {
+	switch dm := dst.(type) {
+	case map[string]any:
+		switch sm := src.(type) {
+		case map[string]any:
+			merge(dm, sm)
+			return dm
+		case map[any]any:
+			m := make(map[any]any, len(dm)+len(sm))
+			for k, v := range dm {
+				m[k] = v
+			}
+			return mergeValue(m, sm)
+		}
+	case map[any]any: // YAML mappings with keys such as numbers
+		switch sm := src.(type) {
+		case map[string]any:
+			for k, v := range sm {
+				dm[k] = mergeValue(dm[k], v)
+			}
+			return dm
+		case map[any]any:
+			for k, v := range sm {
+				dm[k] = mergeValue(dm[k], v)
+			}
+			return dm
+		}
+	}
+	return src
 }
 
 // isValidTopLevelKey reports whether s uses only pongo2 context identifier
@@ -181,18 +207,35 @@ func applyDefines(data map[string]any, defines []string) error {
 		if !isValidTopLevelKey(path[0]) {
 			return errors.New("-D: invalid key name")
 		}
-		m := data
-		for _, p := range path[:len(path)-1] {
-			next, ok := m[p].(map[string]any)
-			if !ok {
-				next = map[string]any{}
-				m[p] = next
-			}
-			m = next
-		}
-		m[path[len(path)-1]] = value
+		data[path[0]] = define(data[path[0]], path[1:], value)
 	}
 	return nil
+}
+
+// define returns v with value stored at the given path of nested map keys.
+func define(v any, path []string, value string) any {
+	if len(path) == 0 {
+		return value
+	}
+	switch m := v.(type) {
+	case map[string]any:
+		m[path[0]] = define(m[path[0]], path[1:], value)
+		return m
+	case map[any]any:
+		key := any(path[0])
+		if _, ok := m[key]; !ok {
+			for k := range m {
+				if fmt.Sprint(k) == path[0] {
+					key = k
+					break
+				}
+			}
+		}
+		m[key] = define(m[key], path[1:], value)
+		return m
+	default:
+		return map[string]any{path[0]: define(nil, path[1:], value)}
+	}
 }
 
 // toMap returns v as a map; nil, the value of empty documents, becomes an empty map.
