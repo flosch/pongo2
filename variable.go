@@ -478,8 +478,8 @@ func safeFieldByIndex(v reflect.Value, index []int) reflect.Value {
 }
 
 // typeHasEmbeddedMethod reports whether struct (or *struct) type t has an
-// anonymous pointer field whose element declares method name, or an anonymous
-// interface field declaring method name, directly or through nested embedded structs.
+// anonymous struct or pointer field whose type declares method name, or an
+// anonymous interface field declaring method name, directly or through nested embedded structs.
 func typeHasEmbeddedMethod(t reflect.Type, name string, depth int) bool {
 	if depth >= maxDerefDepth {
 		return false
@@ -509,6 +509,9 @@ func typeHasEmbeddedMethod(t reflect.Type, name string, depth int) bool {
 				return true
 			}
 		case reflect.Struct:
+			if _, ok := reflect.PointerTo(ft).MethodByName(name); ok {
+				return true
+			}
 			if typeHasEmbeddedMethod(ft, name, depth+1) {
 				return true
 			}
@@ -516,6 +519,11 @@ func typeHasEmbeddedMethod(t reflect.Type, name string, depth int) bool {
 		}
 	}
 	return false
+}
+
+// isNilPointer reports whether v is a nil pointer.
+func isNilPointer(v reflect.Value) bool {
+	return v.Kind() == reflect.Pointer && v.IsNil()
 }
 
 // hasNilEmbeddedMethod reports whether struct (or *struct) value v currently
@@ -585,7 +593,7 @@ func resolveCachedIdent(current reflect.Value, name string, c *identLookupCache)
 			return reflect.Value{}, methodNone, true
 		}
 		kind := methodBound
-		if c.hasAnonMethod && hasNilEmbeddedMethod(current, name, 0) {
+		if c.hasAnonMethod && (isNilPointer(current) || hasNilEmbeddedMethod(current, name, 0)) {
 			kind = methodGuardNilEmbed
 		}
 		return current.Method(c.methodIndex), kind, false
@@ -649,7 +657,7 @@ func (vr *variableResolver) resolveNextPart(
 					return reflect.Value{}, methodNone, true, nil
 				}
 				kind := methodBound
-				if hasAnonMethod && hasNilEmbeddedMethod(current, part.s, 0) {
+				if hasAnonMethod && (isNilPointer(current) || hasNilEmbeddedMethod(current, part.s, 0)) {
 					kind = methodGuardNilEmbed
 				}
 				return current.Method(m.Index), kind, false, nil

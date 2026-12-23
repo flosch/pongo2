@@ -1163,3 +1163,48 @@ func TestSubscriptNeedsIndex(t *testing.T) {
 		}
 	}
 }
+
+// promotedInner has a method that needs a non-nil receiver.
+type promotedInner struct{ N string }
+
+// Name returns the field, so it panics for a nil receiver.
+func (p *promotedInner) Name() string { return p.N }
+
+// promotedOuter embeds a struct by value behind another field.
+type promotedOuter struct {
+	A int
+	promotedInner
+}
+
+// promotedOverride handles a nil receiver itself.
+type promotedOverride struct{ promotedOuter }
+
+// Name returns a name for nil as well.
+func (p *promotedOverride) Name() string {
+	if p == nil {
+		return "nobody"
+	}
+	return p.N
+}
+
+// TestPromotedMethodOfNilPointer verifies that calling a method promoted from
+// an embedded struct through a nil pointer renders nothing instead of panicking.
+func TestPromotedMethodOfNilPointer(t *testing.T) {
+	tpl, err := FromString("[{{ o.Name }}{{ o.Name() }}]")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		o    any
+		want string
+	}{
+		{(*promotedOuter)(nil), "[]"},
+		{&promotedOuter{promotedInner: promotedInner{"x"}}, "[xx]"},
+		{(*promotedOuter)(nil), "[]"}, // with the method in the lookup cache
+		{(*promotedOverride)(nil), "[nobodynobody]"},
+	} {
+		if got, err := tpl.Execute(Context{"o": tt.o}); err != nil || got != tt.want {
+			t.Errorf("%T: got %q (%v), want %q", tt.o, got, err, tt.want)
+		}
+	}
+}
