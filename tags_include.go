@@ -195,11 +195,6 @@ func (node *tagIncludeNode) parseStatic(doc *Parser, filenameToken *Token) (bool
 	// an {% extends %} parent whose .child link will be mutated by its child.
 	if ancestor := doc.template.findLoading(includedFilename); ancestor != nil && !ancestor.extendsParent {
 		node.tpl = ancestor
-		if ancestor != doc.template {
-			for cur := doc.template; cur != nil && cur != ancestor; cur = cur.loadedBy {
-				cur.boundToLoading = true
-			}
-		}
 		if err := closeTemplateFile(fd); err != nil {
 			return false, updateErrorToken(&Error{
 				Filename:  includedFilename,
@@ -244,7 +239,7 @@ func (node *tagIncludeNode) parseStatic(doc *Parser, filenameToken *Token) (bool
 	if err != nil {
 		return false, updateErrorToken(err, doc.template, filenameToken)
 	}
-	if doc.template.compile != nil && !includedTpl.boundToLoading {
+	if doc.template.compile != nil {
 		doc.template.compile.parsed[includedFilename] = includedTpl
 	}
 	node.tpl = includedTpl
