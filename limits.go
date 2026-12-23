@@ -14,7 +14,9 @@ import (
 // Limits bounds the resources one render of a template may use, so that
 // untrusted templates cannot exhaust memory or CPU. A zero field means no limit.
 type Limits struct {
-	// MaxSteps is the most nodes and loop iterations one render may execute.
+	// MaxSteps is the most steps one render may execute: nodes, loop
+	// iterations, applied filters and operators, list items, call arguments
+	// and variables copied into a new scope.
 	MaxSteps int
 
 	// MaxOutputBytes is the most bytes one render may write; what a macro,
@@ -47,7 +49,8 @@ func (set *TemplateSet) SetLimits(limits Limits) error {
 type renderState struct {
 	limits          Limits
 	depth           int // nesting depth of macro calls and includes
-	steps           int // nodes and loop iterations executed
+	steps           int // steps executed
+	publicSize      int // number of variables not defined by templates
 	output          int // bytes written
 	lazyParsedBytes int // bytes read by dynamic {% include %} parses
 	cycleState      map[*tagCycleNode]int
@@ -55,12 +58,17 @@ type renderState struct {
 	lazyIncludes    map[string]*Template
 }
 
+// newRenderState returns the state for a render of tpl with the variables public.
+func newRenderState(tpl *Template, public Context) renderState {
+	return renderState{limits: tpl.set.getLimits(), publicSize: len(public)}
+}
+
 // limitError returns the error for an exceeded render limit.
 func (ctx *ExecutionContext) limitError(format string, limit int, token *Token) error {
 	return ctx.Error("render limit exceeded: "+fmt.Sprintf(format, limit), token)
 }
 
-// countSteps counts n nodes or loop iterations against the render's step limit.
+// countSteps counts n steps against the render's step limit.
 func (ctx *ExecutionContext) countSteps(n int) error {
 	r := ctx.render
 	if r.limits.MaxSteps > 0 {
@@ -76,6 +84,19 @@ func (ctx *ExecutionContext) countSteps(n int) error {
 // stepLimitError reports that the render ran more steps than allowed.
 func (ctx *ExecutionContext) stepLimitError() error {
 	return ctx.limitError("more than %d steps", ctx.render.limits.MaxSteps, nil)
+}
+
+// parseBudget returns how many bytes of dynamically included templates the
+// render may still parse (0 for no limit), or an error if none are left.
+func (ctx *ExecutionContext) parseBudget() (int, error) {
+	limit := max(ctx.render.limits.MaxOutputBytes, ctx.render.limits.MaxValueBytes)
+	if limit == 0 {
+		return 0, nil
+	}
+	if ctx.render.lazyParsedBytes >= limit {
+		return 0, ctx.limitError("more than %d bytes of dynamically parsed templates", limit, nil)
+	}
+	return limit - ctx.render.lazyParsedBytes, nil
 }
 
 // countOutput counts n written bytes against the render's output limit.

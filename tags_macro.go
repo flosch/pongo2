@@ -180,6 +180,9 @@ func (node *tagMacroNode) call(callCtx, defCtx *ExecutionContext, scope macroSco
 
 	// An imported macro can call the other macros of its template, like in
 	// Jinja2; arguments still win over them.
+	if err := callCtx.countSteps(len(scope)); err != nil {
+		return valueSafeEmpty, err
+	}
 	for name, fn := range scope {
 		macroCtx.Private[name] = fn
 	}
@@ -210,6 +213,11 @@ func (node *tagMacroNode) bindArgs(macroCtx *ExecutionContext, args []*Value, na
 	if len(args) > len(node.argsOrder) {
 		return macroCtx.Error(fmt.Sprintf("Macro '%s' called with too many arguments (%d instead of %d).",
 			node.name, len(args), len(node.argsOrder)), node.position)
+	}
+
+	// The caller has counted the arguments it passes, but not the defaults.
+	if err := macroCtx.countSteps(max(0, len(node.argsOrder)-len(args)-len(named))); err != nil {
+		return err
 	}
 
 	vars := macroCtx.Private

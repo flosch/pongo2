@@ -51,27 +51,43 @@ type tagIncludeNode struct {
 	ifExists          bool
 }
 
-// buildIncludeContext constructs the context passed to includedTpl.
-// When !only, parent Public and Private variables are copied, excluding parent
-// macros whose names match exported macros of includedTpl (so self-includes and
-// import+include of the same library do not trigger spurious macro clashes).
-func (node *tagIncludeNode) buildIncludeContext(ctx *ExecutionContext, includedTpl *Template) (Context, error) {
-	capHint := len(node.withPairs)
-	if !node.only {
-		capHint += len(ctx.Public) + len(ctx.Private)
+// copyVariablesFor copies the Public and Private variables of ctx for the
+// template tpl it renders, excluding macros whose names match exported macros
+// of tpl (so self-includes and import+include of the same library do not
+// trigger spurious macro clashes) and the built-in block and pongo2.
+func (ctx *ExecutionContext) copyVariablesFor(tpl *Template) (Context, error) {
+	// Only variables defined by templates count, as in new scopes.
+	defined := max(0, len(ctx.Public)-ctx.render.publicSize) + max(0, len(ctx.Private)-1)
+	if err := ctx.countSteps(defined); err != nil {
+		return nil, err
 	}
-	includeCtx := make(Context, capHint)
+	vars := make(Context, len(ctx.Public)+len(ctx.Private))
+	vars.Update(ctx.Public)
+	for k, v := range ctx.Private {
+		if k == "block" || k == "pongo2" {
+			continue
+		}
+		if _, isMacro := v.(macroFunc); isMacro && hasExportedMacro(tpl, k) {
+			continue
+		}
+		vars[k] = v
+	}
+	return vars, nil
+}
 
-	if !node.only {
-		includeCtx.Update(ctx.Public)
-		for k, v := range ctx.Private {
-			if k == "block" || k == "pongo2" {
-				continue
-			}
-			if _, isMacro := v.(macroFunc); isMacro && hasExportedMacro(includedTpl, k) {
-				continue
-			}
-			includeCtx[k] = v
+// buildIncludeContext returns the variables passed to includedTpl: those of
+// ctx, unless "only" is set, and the with pairs.
+func (node *tagIncludeNode) buildIncludeContext(ctx *ExecutionContext, includedTpl *Template) (Context, error) {
+	if err := ctx.countSteps(len(node.withPairs)); err != nil {
+		return nil, err
+	}
+	var includeCtx Context
+	if node.only {
+		includeCtx = make(Context, len(node.withPairs))
+	} else {
+		var err error
+		if includeCtx, err = ctx.copyVariablesFor(includedTpl); err != nil {
+			return nil, err
 		}
 	}
 
@@ -130,25 +146,10 @@ func (node *tagIncludeNode) Execute(ctx *ExecutionContext, writer TemplateWriter
 				}
 				return openErr
 			}
-			var maxBytes int
-			if byteBudget := max(ctx.render.limits.MaxOutputBytes, ctx.render.limits.MaxValueBytes); byteBudget > 0 {
-				rem := byteBudget - ctx.render.lazyParsedBytes
-				if rem <= 0 {
-					_ = closeTemplateFile(fd)
-					return ctx.limitError("more than %d bytes of dynamically parsed templates", byteBudget, nil)
-				}
-				maxBytes = rem
-			}
 			var parseErr error
-			includedTpl, parseErr = set.parseTemplateFileWithLimit(set.errorFilename(node.base, name), resolvedName, loader, fd, nil, maxBytes, false)
+			includedTpl, parseErr = set.parseTemplateFileInRender(set.errorFilename(node.base, name), resolvedName, loader, fd, ctx)
 			if parseErr != nil {
 				return parseErr
-			}
-			ctx.render.lazyParsedBytes += includedTpl.size
-			if ctx.render.limits.MaxSteps > 0 && len(includedTpl.tokens) > 0 {
-				if err := ctx.countSteps(len(includedTpl.tokens)); err != nil {
-					return err
-				}
 			}
 			if ctx.render.lazyIncludes == nil {
 				ctx.render.lazyIncludes = make(map[string]*Template)

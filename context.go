@@ -158,7 +158,7 @@ func newExecutionContext(tpl *Template, ctx Context) *ExecutionContext {
 		Autoescape: tpl.set.getAutoescape(),
 	}
 	ec.root = ec
-	ec.renderVal = renderState{limits: tpl.set.getLimits()}
+	ec.renderVal = newRenderState(tpl, ctx)
 	ec.render = &ec.renderVal
 	return ec
 }
@@ -175,7 +175,7 @@ func acquireRootExecutionContext(tpl *Template, public Context, render *renderSt
 	if render != nil {
 		ctx.render = render
 	} else {
-		ctx.renderVal = renderState{limits: tpl.set.getLimits()}
+		ctx.renderVal = newRenderState(tpl, public)
 		ctx.render = &ctx.renderVal
 	}
 	return ctx

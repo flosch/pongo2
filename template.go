@@ -48,6 +48,7 @@ type compileState struct {
 	ssiContent map[string]string    // deduplicated plaintext {% ssi %} contents
 	ssiBytes   int                  // cumulative plaintext {% ssi %} bytes read
 	srcBytes   int                  // cumulative template source bytes read
+	render     *ExecutionContext    // render whose limits the compilation counts against, if any
 }
 
 // Template represents a parsed pongo2 template ready for execution.
@@ -186,6 +187,16 @@ type templateSource struct {
 	loadedBy      *Template      // template whose parsing loads this one, if any
 	extendsParent bool           // true when loaded as an {% extends %} parent
 	loader        TemplateLoader // loader that opened this template, if any
+
+	render *ExecutionContext // render that loads this template, if any
+}
+
+// loadingRender returns the render that loads tpl while it is parsed, if any.
+func (tpl *Template) loadingRender() *ExecutionContext {
+	if tpl == nil || tpl.compile == nil {
+		return nil
+	}
+	return tpl.compile.render
 }
 
 // loadDepth returns the number of templates in the active loadedBy chain.
@@ -237,6 +248,7 @@ func newTemplate(set *TemplateSet, ts templateSource) (*Template, error) {
 	cs := &compileState{
 		parsed:   make(map[string]*Template),
 		srcBytes: len(strTpl),
+		render:   ts.render,
 	}
 	if ts.loadedBy != nil && ts.loadedBy.compile != nil {
 		cs = ts.loadedBy.compile
@@ -277,6 +289,13 @@ func newTemplate(set *TemplateSet, ts templateSource) (*Template, error) {
 		return nil, err
 	}
 	t.tokens = tokens
+	if cs.render != nil {
+		if err := cs.render.countSteps(len(tokens)); err != nil {
+			t.loadedBy = nil
+			t.compile = nil
+			return nil, err
+		}
+	}
 
 	// Parse it; the loading chain and compile state are only needed while parsing.
 	err = t.parse()
@@ -712,6 +731,7 @@ func (tpl *Template) ExecuteBlocks(context Context, blocks []string) (map[string
 					if err != nil {
 						return nil, err
 					}
+					ctx.render.publicSize = len(ctx.Public)
 					// No template runs as a whole, so register the macros
 					// and imports of the entire chain once for all blocks.
 					if err = tpl.registerDefinitions(ctx, nil); err != nil {

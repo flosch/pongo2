@@ -390,7 +390,7 @@ A few bytes of template can ask for gigabytes of memory or hours of CPU time, fo
 ```go
 set := pongo2.NewSet("user-content", loader)
 err := set.SetLimits(pongo2.Limits{
-    MaxSteps:       100_000,  // nodes and loop iterations executed
+    MaxSteps:       100_000,  // nodes, loop iterations, filters etc. executed
     MaxOutputBytes: 1 << 20,  // bytes written
     MaxValueBytes:  64 << 10, // size of each string or list a template creates
 })
@@ -398,7 +398,7 @@ err := set.SetLimits(pongo2.Limits{
 
 A zero field means no limit; by default nothing is limited. A render that exceeds a limit stops with an error like `render limit exceeded: more than 100000 steps`. The limits apply to the whole render, including included templates, parsed `ssi` files and macro calls:
 
-- **MaxSteps** counts every node executed (text, variables, tags) and every loop iteration.
+- **MaxSteps** counts every node executed (text, variables, tags), every loop iteration, every filter and operator applied, every list item and call argument, and every template-defined variable copied into a new scope (such as by `with`, `for`, `include` or a macro call). Templates included by a dynamic name also count every token when they are parsed, including the templates they load in turn.
 - **MaxOutputBytes** counts every byte written once, including what `include`, `spaceless` or `ifchanged` render into a buffer before passing it on. What a macro, `block.Super` or the `{% filter %}` tag renders counts again when its result is printed.
 - **MaxValueBytes** caps every string a filter or the `+` operator creates (`join` is checked before it builds its result) and every list a list literal (`[a, b]`) or `range` creates, counting one byte per item plus the bytes of its strings, nested lists included.
 

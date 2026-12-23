@@ -211,6 +211,9 @@ func (expr *Expression) evaluateVal(ctx *ExecutionContext) (Value, error) {
 		return Value{}, err
 	}
 	if expr.expr2 != nil {
+		if err := ctx.countSteps(1); err != nil {
+			return Value{}, err
+		}
 		switch expr.op {
 		case opLogicAnd:
 			if !v1.IsTrue() {
@@ -246,6 +249,9 @@ func (expr *relationalExpression) evaluateVal(ctx *ExecutionContext) (Value, err
 		return prev, nil
 	}
 	for _, link := range expr.links {
+		if err := ctx.countSteps(1); err != nil {
+			return Value{}, err
+		}
 		next, err := evalValue(link.rhs, ctx)
 		if err != nil {
 			return Value{}, err
@@ -387,6 +393,9 @@ func (expr *simpleExpression) evaluateVal(ctx *ExecutionContext) (Value, error) 
 	}
 
 	if expr.term2 != nil {
+		if err := ctx.countSteps(1); err != nil {
+			return Value{}, err
+		}
 		t2, err := evalValue(expr.term2, ctx)
 		if err != nil {
 			return Value{}, err
@@ -438,6 +447,9 @@ func (expr *term) evaluateVal(ctx *ExecutionContext) (Value, error) {
 		return Value{}, err
 	}
 	if expr.factor2 != nil {
+		if err := ctx.countSteps(1); err != nil {
+			return Value{}, err
+		}
 		f2, err := evalValue(expr.factor2, ctx)
 		if err != nil {
 			return Value{}, err
@@ -500,6 +512,9 @@ func (expr *power) evaluateVal(ctx *ExecutionContext) (Value, error) {
 		return Value{}, err
 	}
 	if expr.power2 != nil {
+		if err := ctx.countSteps(1); err != nil {
+			return Value{}, err
+		}
 		p2, err := evalValue(expr.power2, ctx)
 		if err != nil {
 			return Value{}, err

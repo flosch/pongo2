@@ -1086,6 +1086,136 @@ func TestLimitsRegisterDefinitionsChargesMaxSteps(t *testing.T) {
 	})
 }
 
+// TestStepsCountExpressionsAndCopies ensures the work of expressions, call
+// arguments and scope copies counts as documented, and exactly once.
+func TestStepsCountExpressionsAndCopies(t *testing.T) {
+	fsys := fstest.MapFS{
+		"x.html":   {Data: []byte(`x`)},
+		"lib.html": {Data: []byte(`{% macro a() export %}a{% endmacro %}{% macro m() export %}{% if 0 %}{{ a() }}{{ m }}{% endif %}m{% endmacro %}`)},
+	}
+	for _, tc := range []struct {
+		name, src string
+		steps     int
+	}{
+		{"variable", `{{ s }}`, 1},
+		{"filters", `{{ s|lower|upper|lower }}`, 1 + 3},
+		{"filters in expression", `{{ (s|lower|upper) == s }}`, 1 + 2 + 1},
+		{"filter tag", `{% filter lower|upper %}x{% endfilter %}`, 1 + 2 + 1},
+		{"operators", `{{ 1 + 2 * 3 ^ 1 - 1 }}`, 1 + 4},
+		{"comparisons", `{{ 1 < 2 and 2 < 3 }}`, 1 + 3},
+		{"list items", `{{ [1, [2, 3]]|length }}`, 1 + 1 + 4},
+		{"string index", `{{ s[1] }}{{ s.1 }}`, 2 + 2},
+		{"function arguments", `{{ f(1, 2) }}`, 1 + 2},
+		{"macro arguments", `{% macro m(a, b, c=3) %}{% endmacro %}{{ m(1, b=2) }}`, 2 + 2 + 1 + 1 + 1}, // arguments, default, call and scope with m
+		// Two nodes, one import, two definitions, the call and its scope with
+		// m, the two definitions again, and the two nodes of the body.
+		{"imported macro scope", `{% import "lib.html" m %}{{ m() }}`, 2 + 1 + 2 + 1 + 1 + 2 + 2},
+		{"include", `{% include "x.html" %}`, 1 + 1},
+		{"include with pairs", `{% include "x.html" with a=1 b=2 only %}`, 1 + 2 + 1},
+		{"include copies", `{% set a = 1 %}{% set b = 2 %}{% include "x.html" %}`, 3 + 2 + 1},
+		{"ssi copies", `{% set a = 1 %}{% set b = 2 %}{% ssi "x.html" parsed %}`, 3 + 2 + 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := pongo2.Context{"s": "ab", "f": func(a, _ int) int { return a }, "unused": 1}
+			for _, limit := range []int{tc.steps, tc.steps - 1} {
+				limits := pongo2.Limits{MaxSteps: limit}
+				if limit == 0 {
+					continue // would mean no limit
+				}
+				tpl, err := limitedSet(t, fsys, limits).FromString(tc.src)
+				if err != nil {
+					t.Fatalf("parse: %v", err)
+				}
+				_, err = tpl.Execute(ctx)
+				if limit == tc.steps && err != nil {
+					t.Errorf("%d steps: %v", limit, err)
+				}
+				if limit < tc.steps && (err == nil || !strings.Contains(err.Error(), "render limit exceeded")) {
+					t.Errorf("%d steps: error = %v, want a render limit error", limit, err)
+				}
+			}
+		})
+	}
+
+	t.Run("variables an outer include defined", func(t *testing.T) {
+		var pairs strings.Builder
+		for i := range 400 {
+			pairs.WriteString(" a" + strconv.Itoa(i) + "=1")
+		}
+		fsys := fstest.MapFS{
+			"x.html":     {Data: []byte(`x`)},
+			"outer.html": {Data: []byte(`{% for i in "` + strings.Repeat("i", 100) + `" %}{% include "x.html" %}{% endfor %}`)},
+		}
+		tpl, err := limitedSet(t, fsys, pongo2.Limits{MaxSteps: 5000}).FromString(`{% include "outer.html" with` + pairs.String() + ` %}`)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if _, err := tpl.Execute(nil); err == nil || !strings.Contains(err.Error(), "render limit exceeded") {
+			t.Errorf("error = %v, want a render limit error", err)
+		}
+	})
+
+	t.Run("variables of the application are free", func(t *testing.T) {
+		ctx := pongo2.Context{}
+		for i := range 1000 {
+			ctx["v"+strconv.Itoa(i)] = i
+		}
+		fsys := fstest.MapFS{
+			"x.html":    {Data: []byte(`{% block b %}x{% endblock %}`)},
+			"main.html": {Data: []byte(`{% block a %}{% include "x.html" %}{% endblock %}`)},
+		}
+		tpl, err := limitedSet(t, fsys, pongo2.Limits{MaxSteps: 20}).FromFile("main.html")
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if out, err := tpl.Execute(ctx); err != nil || out != "x" {
+			t.Errorf("Execute = %q, %v; want x", out, err)
+		}
+		if out, err := tpl.ExecuteBlocks(ctx, []string{"a"}); err != nil || out["a"] != "x" {
+			t.Errorf("ExecuteBlocks = %q, %v; want x", out, err)
+		}
+	})
+}
+
+// TestDynamicIncludeCountsSubTemplates ensures templates that a dynamically
+// included template loads in turn count against the parse budget.
+func TestDynamicIncludeCountsSubTemplates(t *testing.T) {
+	big := &fstest.MapFile{Data: []byte(strings.Repeat("{# comment #}x{{ 1 }}", 200))}
+	for _, tag := range []string{`{% include "big.html" %}`, `{% extends "big.html" %}`, `{% ssi "big.html" parsed %}`, `{% ssi "big.html" %}`} {
+		t.Run(tag, func(t *testing.T) {
+			fsys := fstest.MapFS{"small.html": {Data: []byte(tag)}, "big.html": big}
+			for _, tc := range []struct {
+				limits pongo2.Limits
+				ok     bool
+			}{
+				{pongo2.Limits{MaxOutputBytes: 2000}, false},
+				{pongo2.Limits{MaxValueBytes: 2000}, false},
+				{pongo2.Limits{MaxOutputBytes: 1 << 20, MaxValueBytes: 1 << 20, MaxSteps: 1 << 20}, true},
+			} {
+				tpl, err := limitedSet(t, fsys, tc.limits).FromString(`{% include name %}`)
+				if err != nil {
+					t.Fatalf("parse: %v", err)
+				}
+				_, err = tpl.Execute(pongo2.Context{"name": "small.html"})
+				if tc.ok != (err == nil) || !tc.ok && !strings.Contains(err.Error(), "render limit exceeded") {
+					t.Errorf("%+v: error = %v, want success %t", tc.limits, err, tc.ok)
+				}
+			}
+		})
+	}
+
+	t.Run("tokens count as steps", func(t *testing.T) {
+		fsys := fstest.MapFS{"small.html": {Data: []byte(`{% if 0 %}{% include "big.html" %}{% endif %}`)}, "big.html": big}
+		tpl, err := limitedSet(t, fsys, pongo2.Limits{MaxSteps: 500}).FromString(`{% include name %}`)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if _, err := tpl.Execute(pongo2.Context{"name": "small.html"}); err == nil || !strings.Contains(err.Error(), "render limit exceeded") {
+			t.Errorf("error = %v, want a render limit error", err)
+		}
+	})
+}
+
 // TestManyNamedArguments ensures calls with many named arguments are parsed
 // and bound in linear time.
 func TestManyNamedArguments(t *testing.T) {
