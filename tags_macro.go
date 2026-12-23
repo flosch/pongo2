@@ -73,7 +73,7 @@ func (node *tagMacroNode) Execute(ctx *ExecutionContext, writer TemplateWriter) 
 	if ctx == ctx.root && ctx.overriddenDefs[node.name] {
 		return nil
 	}
-	ctx.Private[node.name] = node.boundFunc(ctx, nil)
+	ctx.Private[node.name] = node.boundFunc(ctx, ctx.template, nil)
 	return nil
 }
 
@@ -112,7 +112,7 @@ func newMacroScope(ctx *ExecutionContext, tpl *Template, seen map[*Template]macr
 		switch def := def.(type) {
 		case *tagMacroNode:
 			if tpl.referenced[def.name] {
-				scope[def.name] = def.boundFunc(ctx, scope)
+				scope[def.name] = def.boundFunc(ctx, tpl, scope)
 			}
 		case *tagImportNode:
 			if len(def.macros) > 0 {
@@ -134,19 +134,20 @@ func newMacroScope(ctx *ExecutionContext, tpl *Template, seen map[*Template]macr
 					}
 					resolved = true
 				}
-				scope[name] = macro.boundFunc(ctx, nested)
+				scope[name] = macro.boundFunc(ctx, def.source, nested)
 			}
 		}
 	}
 	return scope, nil
 }
 
-// boundFunc returns a callable that runs the macro in a child of defCtx in
-// which the names of scope are defined, honoring the call site's autoescape.
-func (node *tagMacroNode) boundFunc(defCtx *ExecutionContext, scope macroScope) macroFunc {
+// boundFunc returns a callable that runs the macro as part of tpl, the template
+// defining it, in a child of defCtx in which the names of scope are defined,
+// honoring the call site's autoescape.
+func (node *tagMacroNode) boundFunc(defCtx *ExecutionContext, tpl *Template, scope macroScope) macroFunc {
 	defCtx.retained = true
 	return func(callCtx *ExecutionContext, args []*Value, named []namedValue) (*Value, error) {
-		return node.callNested(callCtx, defCtx, scope, args, named)
+		return node.callNested(callCtx, defCtx, tpl, scope, args, named)
 	}
 }
 
@@ -154,7 +155,7 @@ func (node *tagMacroNode) boundFunc(defCtx *ExecutionContext, scope macroScope) 
 // calls and includes nest deeper than maxRenderDepth. The names of scope, the
 // definitions of the template an imported macro comes from, are available in
 // its body.
-func (node *tagMacroNode) callNested(callCtx, defCtx *ExecutionContext, scope macroScope, args []*Value, named []namedValue) (*Value, error) {
+func (node *tagMacroNode) callNested(callCtx, defCtx *ExecutionContext, tpl *Template, scope macroScope, args []*Value, named []namedValue) (*Value, error) {
 	if err := callCtx.countSteps(1); err != nil {
 		return nil, err
 	}
@@ -163,13 +164,13 @@ func (node *tagMacroNode) callNested(callCtx, defCtx *ExecutionContext, scope ma
 	if !ok {
 		return nil, callCtx.Error(fmt.Sprintf("maximum recursive macro call depth reached (max is %v)", maxRenderDepth), node.position)
 	}
-	return node.call(callCtx, defCtx, scope, args, named)
+	return node.call(callCtx, defCtx, tpl, scope, args, named)
 }
 
 // call executes the macro body with the provided arguments and the names of
 // scope and returns the rendered output (marked safe only when autoescaping
 // was active during rendering). It creates an isolated context for execution.
-func (node *tagMacroNode) call(callCtx, defCtx *ExecutionContext, scope macroScope, args []*Value, named []namedValue) (*Value, error) {
+func (node *tagMacroNode) call(callCtx, defCtx *ExecutionContext, tpl *Template, scope macroScope, args []*Value, named []namedValue) (*Value, error) {
 	// Make a context for the macro execution bound to callCtx's active render
 	// state and inheriting template, Public, and Private from defCtx.
 	macroCtx, err := acquireMacroExecutionContext(callCtx, defCtx)
@@ -177,6 +178,7 @@ func (node *tagMacroNode) call(callCtx, defCtx *ExecutionContext, scope macroSco
 		return valueSafeEmpty, updateErrorToken(err, callCtx.template, node.position)
 	}
 	defer releaseChildExecutionContext(macroCtx)
+	macroCtx.template = tpl // the blocks of an imported macro belong to its template
 
 	// An imported macro can call the other macros of its template, like in
 	// Jinja2; arguments still win over them.

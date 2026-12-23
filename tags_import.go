@@ -58,7 +58,7 @@ func (node *tagImportNode) Execute(ctx *ExecutionContext, writer TemplateWriter)
 		if ctx == ctx.root && ctx.overriddenDefs[name] {
 			continue
 		}
-		ctx.Private[name] = macro.boundFunc(ctx, scope)
+		ctx.Private[name] = macro.boundFunc(ctx, node.source, scope)
 	}
 	return nil
 }
