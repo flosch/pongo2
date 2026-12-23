@@ -1,7 +1,5 @@
 package syntax
 
-import "maps"
-
 // EscapeSource identifies how [WalkContext.Autoescape] was determined at the
 // current AST position.
 type EscapeSource uint8
@@ -64,7 +62,8 @@ type WalkContext struct {
 	// InMacro is true while traversing inside a {% macro %} definition.
 	InMacro bool
 	// BoundVars tracks variable names locally bound in the current lexical scope by
-	// for, set, with, macro, import, cycle-as, or widthratio-as. Treat as read-only.
+	// for, set, with, macro, import, cycle-as, or widthratio-as. Treat as read-only;
+	// it changes after the visit.
 	BoundVars map[string]bool
 }
 
@@ -102,6 +101,7 @@ func Walk(
 
 type walker struct {
 	ctx       WalkContext
+	bound     []string // names in ctx.BoundVars in the order they were bound
 	visitNode func(WalkContext, *Node)
 	visitExpr func(WalkContext, *Expr)
 }
@@ -117,36 +117,38 @@ func (w *walker) snapshot() WalkContext {
 	return snap
 }
 
+// bindInScope binds names until the enclosing scope ends.
 func (w *walker) bindInScope(names ...string) {
-	if len(names) == 0 {
-		return
-	}
-	next := make(map[string]bool, len(w.ctx.BoundVars)+len(names))
-	maps.Copy(next, w.ctx.BoundVars)
 	for _, name := range names {
-		if name != "" {
-			next[name] = true
+		if name == "" || w.ctx.BoundVars[name] {
+			continue
 		}
+		if w.ctx.BoundVars == nil {
+			w.ctx.BoundVars = make(map[string]bool)
+		}
+		w.ctx.BoundVars[name] = true
+		w.bound = append(w.bound, name)
 	}
-	w.ctx.BoundVars = next
+}
+
+// endScope unbinds all names bound since w.bound had the length mark.
+func (w *walker) endScope(mark int) {
+	for _, name := range w.bound[mark:] {
+		delete(w.ctx.BoundVars, name)
+	}
+	w.bound = w.bound[:mark]
 }
 
 func (w *walker) walkNodes(nodes []*Node, isolateScope bool) {
-	savedBound := w.ctx.BoundVars
-	if isolateScope && len(savedBound) > 0 {
-		w.ctx.BoundVars = maps.Clone(savedBound)
-	}
-	defer func() {
-		if isolateScope {
-			w.ctx.BoundVars = savedBound
-		}
-	}()
-
+	mark := len(w.bound)
 	for _, node := range nodes {
 		if node == nil {
 			continue
 		}
 		w.walkNode(node)
+	}
+	if isolateScope {
+		w.endScope(mark)
 	}
 }
 
@@ -307,7 +309,7 @@ func (w *walker) walkForTag(t *ForTag) {
 	// Iterable evaluates in the outer scope before loop variables are bound.
 	w.walkTagExpr(TagFor, false, false, t.Iter)
 
-	savedBound := w.ctx.BoundVars
+	mark := len(w.bound)
 	valName := ""
 	if t.ValTok != nil {
 		valName = t.ValTok.Val
@@ -316,7 +318,7 @@ func (w *walker) walkForTag(t *ForTag) {
 	w.ctx.LoopDepth++
 	w.walkBody(t.Body, true)
 	w.ctx.LoopDepth--
-	w.ctx.BoundVars = savedBound
+	w.endScope(mark)
 
 	if len(t.EmptyBody) > 0 {
 		// {% empty %} executes in the outer loop depth without loop variables bound.
@@ -366,10 +368,10 @@ func (w *walker) walkWithTag(t *WithTag) {
 		names = append(names, t.Pairs[i].NameTok.Val)
 	}
 
-	savedBound := w.ctx.BoundVars
+	mark := len(w.bound)
 	w.bindInScope(names...)
 	w.walkBody(t.Body, true)
-	w.ctx.BoundVars = savedBound
+	w.endScope(mark)
 }
 
 func (w *walker) walkMacroTag(t *MacroTag) {
@@ -377,7 +379,7 @@ func (w *walker) walkMacroTag(t *MacroTag) {
 		return
 	}
 
-	savedBound := w.ctx.BoundVars
+	mark := len(w.bound)
 	savedInMacro := w.ctx.InMacro
 	savedLoopDepth := w.ctx.LoopDepth
 
@@ -398,7 +400,7 @@ func (w *walker) walkMacroTag(t *MacroTag) {
 
 	w.ctx.InMacro = savedInMacro
 	w.ctx.LoopDepth = savedLoopDepth
-	w.ctx.BoundVars = savedBound
+	w.endScope(mark)
 	w.bindInScope(t.NameTok.Val)
 }
 

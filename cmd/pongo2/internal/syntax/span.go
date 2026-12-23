@@ -63,8 +63,17 @@ func (p Pos) String() string {
 type LineIndex struct {
 	src        []byte
 	lineStarts []int
+	runes      []runeMark // one mark per runeMarkBytes
 	hasBOM     bool
 	lineEnding string
+}
+
+// runeMarkBytes is the distance of the marks that count runes on long lines.
+const runeMarkBytes = 1024
+
+// runeMark is the number of runes in front of an offset.
+type runeMark struct {
+	offset, count int
 }
 
 // NewLineIndex builds a LineIndex in a single linear pass over src.
@@ -78,17 +87,27 @@ func NewLineIndex(src []byte) *LineIndex {
 	}
 
 	seenNewline := false
-	for i, b := range src {
+	for i, count := 0, 0; i < len(src); count++ {
+		if i >= len(idx.runes)*runeMarkBytes {
+			idx.runes = append(idx.runes, runeMark{offset: i, count: count})
+		}
+		b, start := src[i], i
+		if b < utf8.RuneSelf {
+			i++
+		} else {
+			_, size := utf8.DecodeRune(src[i:])
+			i += size
+		}
 		if b != '\n' {
 			continue
 		}
 		if !seenNewline {
 			seenNewline = true
-			if i > 0 && src[i-1] == '\r' {
+			if start > 0 && src[start-1] == '\r' {
 				idx.lineEnding = "\r\n"
 			}
 		}
-		idx.lineStarts = append(idx.lineStarts, i+1)
+		idx.lineStarts = append(idx.lineStarts, i)
 	}
 
 	return idx
@@ -124,8 +143,20 @@ func (li *LineIndex) Pos(offset int) Pos {
 		lineStart = len(utf8BOM)
 	}
 
-	col := utf8.RuneCount(li.src[lineStart:offset]) + 1
+	col := li.runesBefore(offset) - li.runesBefore(lineStart) + 1
 	return Pos{Line: lineIdx + 1, Col: col}
+}
+
+// runesBefore returns the number of runes in front of offset.
+func (li *LineIndex) runesBefore(offset int) int {
+	i := min(offset/runeMarkBytes, len(li.runes)-1)
+	if i > 0 && li.runes[i].offset > offset {
+		i--
+	}
+	if i < 0 {
+		return 0
+	}
+	return li.runes[i].count + utf8.RuneCount(li.src[li.runes[i].offset:offset])
 }
 
 // LineCount returns the number of lines in the source.
