@@ -29,6 +29,7 @@
 - **`pongo2 fix` (several files)**: Continue with the other files if one can't be read, parsed or written, and exit with status 1 at the end.
 - **`escapeseq` filter**: Stop overestimating the size of escaped apostrophes against `MaxValueBytes`.
 - **`linenumbers` filter**: Keep safe input safe with `MaxValueBytes` set; it was escaped again.
+- **Subscripts**: Evaluate `list[x]` and `string[x]` to nothing if `x` is undefined or not a number; it returned the first item.
 
 ## v8.1.0
 
