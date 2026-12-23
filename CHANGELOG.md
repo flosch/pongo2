@@ -31,6 +31,7 @@
 - **`escapeseq` filter**: Stop overestimating the size of escaped apostrophes against `MaxValueBytes`.
 - **`linenumbers` filter**: Keep safe input safe with `MaxValueBytes` set; it was escaped again.
 - **Subscripts**: Evaluate `list[x]` and `string[x]` to nothing if `x` is undefined or not a number; it returned the first item.
+- **Large unsigned integers**: Calculate with `uint64` values beyond the range of `int` exactly instead of clamping them, so that `n % 10` or `n - 1` are correct.
 
 ## v8.1.0
 
