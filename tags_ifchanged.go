@@ -2,12 +2,13 @@ package pongo2
 
 import (
 	"bytes"
+	"crypto/sha256"
 )
 
 // ifchangedState holds the per-execution mutable state for an {% ifchanged %} tag.
 type ifchangedState struct {
 	lastValues     []*Value
-	lastContent    []byte
+	lastContent    [sha256.Size]byte // checksum of the rendered content
 	hasLastContent bool
 }
 
@@ -101,11 +102,11 @@ func (node *tagIfchangedNode) Execute(ctx *ExecutionContext, writer TemplateWrit
 
 		bufBytes := buf.Bytes()
 
-		changed := !state.hasLastContent || !bytes.Equal(state.lastContent, bufBytes)
-		if changed {
-			state.hasLastContent = true
-			state.lastContent = append(state.lastContent[:0], bufBytes...)
-		}
+		// Keep a checksum only, as nested tags would each hold a copy of the content.
+		content := sha256.Sum256(bufBytes)
+		changed := !state.hasLastContent || state.lastContent != content
+		state.hasLastContent = true
+		state.lastContent = content
 
 		if changed {
 			// Rendered content changed, output it
