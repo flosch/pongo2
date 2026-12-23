@@ -19,7 +19,7 @@ func escapeRules() []Rule {
 			ID:       "safe-container-traversal",
 			Category: escapeCategory,
 			Severity: SeverityPrompt,
-			Summary:  "|safe no longer applies to non-strings or survives container attribute/index traversal in v8",
+			Summary:  "|safe no longer applies to non-string literals in v8",
 			Check:    checkSafeContainerTraversal,
 		},
 		{
@@ -56,6 +56,13 @@ func escapeRules() []Rule {
 			Severity: SeverityPrompt,
 			Summary:  "|escape and |e now return safe values and no longer double-escape under autoescape",
 			Check:    checkEscapeDoubleEscape,
+		},
+		{
+			ID:       "safe-binding",
+			Category: escapeCategory,
+			Severity: SeverityPrompt,
+			Summary:  "|safe on set, with, include and macro argument values now applies when they are rendered",
+			Check:    checkSafeBinding,
 		},
 		{
 			ID:       "safe-not-last",
@@ -278,6 +285,19 @@ func isNonStringLiteral(e *syntax.Expr) bool {
 	}
 }
 
+func exprHasFilterNamed(e *syntax.Expr, name string) bool {
+	e = syntax.UnwrapParens(e)
+	if e == nil || e.Kind != syntax.ExprFiltered {
+		return false
+	}
+	for i := range e.Filters {
+		if e.Filters[i].Name == name {
+			return true
+		}
+	}
+	return false
+}
+
 func isHTMLAwareFilter(name string) bool {
 	switch name {
 	case "linebreaks", "linebreaksbr", "urlize", "urlizetrunc",
@@ -296,19 +316,6 @@ func isExprEffectivelySafe(e *syntax.Expr) bool {
 	return evalFilterChainSafety(e.Base, e.Filters).safe
 }
 
-func exprHasFilterNamed(e *syntax.Expr, name string) bool {
-	e = syntax.UnwrapParens(e)
-	if e == nil || e.Kind != syntax.ExprFiltered {
-		return false
-	}
-	for i := range e.Filters {
-		if e.Filters[i].Name == name {
-			return true
-		}
-	}
-	return false
-}
-
 // ---------------------------------------------------------------------------
 // Rule 1: safe-not-last (FILT-01)
 // ---------------------------------------------------------------------------
@@ -318,6 +325,10 @@ func checkSafeNotLast(doc *syntax.Document, opts Options) []Finding {
 	syntax.Walk(doc, syntax.WalkOptions{Autoescape: opts.Autoescape}, nil,
 		func(wctx syntax.WalkContext, expr *syntax.Expr) {
 			if !wctx.Autoescape || expr.Kind != syntax.ExprFiltered || len(expr.Filters) < 2 {
+				return
+			}
+			// Elsewhere |safe had no effect in v6; see checkSafeBinding.
+			if role := roleOf(wctx, expr); role != roleOutput && role != roleRaw && role != roleOperand {
 				return
 			}
 			// If the chain already ends with |safe, nothing to move.
@@ -343,7 +354,7 @@ func checkSafeNotLast(doc *syntax.Document, opts Options) []Finding {
 			}
 
 			finalState := evalFilterChainSafety(expr.Base, expr.Filters)
-			if finalState.safe {
+			if finalState.safe && !joinsUnsafeItems(expr.Filters[lastSafeIdx+1:]) {
 				return
 			}
 
@@ -475,21 +486,10 @@ func firstSafeDroppingFilter(filters []syntax.FilterCall, safeIdx int) string {
 // Rule 2: safe-container-traversal (VAR-04)
 // ---------------------------------------------------------------------------
 
-type containerUse struct {
-	varExpr    *syntax.Expr
-	parentFilt *syntax.Expr // enclosing ExprFiltered when varExpr == parentFilt.Base
-	ownerTag   *syntax.TagNode
-	writable   bool
-	alreadyOk  bool
-}
-
 func checkSafeContainerTraversal(doc *syntax.Document, opts Options) []Finding {
 	var findings []Finding
 
-	// Case A: {% set u = expr|safe %} or {% with u = expr|safe %} followed by u.field / u[key].
-	collectContainerTraversalNodes(doc.Nodes, opts.Autoescape, &findings)
-
-	// Case B: |safe applied directly to a non-string literal (1|safe, 3.5|safe, true|safe, [...]|safe).
+	// |safe applied directly to a non-string literal (1|safe, 3.5|safe, true|safe, [...]|safe).
 	syntax.Walk(doc, syntax.WalkOptions{Autoescape: opts.Autoescape}, nil,
 		func(wctx syntax.WalkContext, expr *syntax.Expr) {
 			if !wctx.Autoescape || expr.Kind != syntax.ExprFiltered || len(expr.Filters) == 0 {
@@ -565,60 +565,6 @@ func buildNonStringLiteralSafeFinding(expr *syntax.Expr, base *syntax.Expr, safe
 	}
 }
 
-func collectContainerTraversalNodes(nodes []*syntax.Node, autoescape bool, findings *[]Finding) {
-	for i, node := range nodes {
-		if node == nil || node.Kind != syntax.NodeTag || node.Tag == nil {
-			continue
-		}
-		collectContainerTraversalTag(node, nodes[i+1:], autoescape, findings)
-	}
-}
-
-func collectContainerTraversalTag(node *syntax.Node, siblings []*syntax.Node, autoescape bool, findings *[]Finding) {
-	tag := node.Tag
-	if autoescape {
-		collectSafeBindingsOnTag(node, tag, siblings, findings)
-	}
-	if tag.Kind == syntax.TagAutoescape {
-		if tag.Autoescape != nil {
-			collectContainerTraversalNodes(tag.Autoescape.Body, tag.Autoescape.Mode == "on", findings)
-		}
-		return
-	}
-	for _, body := range tagChildNodeLists(tag) {
-		collectContainerTraversalNodes(body, autoescape, findings)
-	}
-}
-
-func collectSafeBindingsOnTag(node *syntax.Node, tag *syntax.TagNode, siblings []*syntax.Node, findings *[]Finding) {
-	switch tag.Kind {
-	case syntax.TagSet:
-		if tag.Set == nil {
-			return
-		}
-		if safeFCs, bindExpr, ok := findSafeFiltersInChain(tag.Set.Value); ok {
-			uses := findTraversedUses(tag.Set.VarTok.Val, siblings, true)
-			if f, ok := buildContainerTraversalFinding(tag.Set.VarTok.Val, node.Span, bindExpr, safeFCs, uses); ok {
-				*findings = append(*findings, f)
-			}
-		}
-	case syntax.TagWith:
-		if tag.With == nil {
-			return
-		}
-		for p := range tag.With.Pairs {
-			pair := &tag.With.Pairs[p]
-			if safeFCs, bindExpr, ok := findSafeFiltersInChain(pair.Value); ok {
-				uses := findTraversedUses(pair.NameTok.Val, tag.With.Body, true)
-				if f, ok := buildContainerTraversalFinding(pair.NameTok.Val, pair.Span, bindExpr, safeFCs, uses); ok {
-					*findings = append(*findings, f)
-				}
-			}
-		}
-	default:
-	}
-}
-
 func tagChildNodeLists(tag *syntax.TagNode) [][]*syntax.Node {
 	switch tag.Kind {
 	case syntax.TagWith:
@@ -669,391 +615,8 @@ func tagChildNodeLists(tag *syntax.TagNode) [][]*syntax.Node {
 	return nil
 }
 
-func findSafeFiltersInChain(e *syntax.Expr) ([]syntax.FilterCall, *syntax.Expr, bool) {
-	e = syntax.UnwrapParens(e)
-	if e == nil || e.Kind != syntax.ExprFiltered || len(e.Filters) == 0 {
-		return nil, nil, false
-	}
-	var safeFCs []syntax.FilterCall
-	for i := range e.Filters {
-		if e.Filters[i].Name != "safe" {
-			continue
-		}
-		// Non-string literals directly with |safe are handled by Case B.
-		if i == 0 && isNonStringLiteral(e.Base) {
-			return nil, nil, false
-		}
-		safeFCs = append(safeFCs, e.Filters[i])
-	}
-	if len(safeFCs) == 0 {
-		return nil, nil, false
-	}
-	return safeFCs, e, true
-}
-
-func findTraversedUses(varName string, scopeNodes []*syntax.Node, autoescape bool) []containerUse {
-	var uses []containerUse
-	scanNodesForTraversedUses(varName, scopeNodes, autoescape, &uses)
-	return uses
-}
-
-func scanNodesForTraversedUses(varName string, nodes []*syntax.Node, autoescape bool, uses *[]containerUse) {
-	for _, node := range nodes {
-		if node == nil {
-			continue
-		}
-		switch node.Kind {
-		case syntax.NodeText, syntax.NodeComment, syntax.NodeVerbatim, syntax.NodeCommentBlock:
-		case syntax.NodeVariable:
-			if node.Variable != nil && autoescape {
-				scanExprForTraversedUses(varName, node.Variable.Expr, nil, nil, false, false, uses)
-			}
-		case syntax.NodeTag:
-			if node.Tag == nil {
-				continue
-			}
-			if scanTagForTraversedUses(varName, node.Tag, autoescape, uses) {
-				// Reassigned via {% set varName = ... %}; stop scanning remaining siblings.
-				return
-			}
-		default:
-		}
-	}
-}
-
 // scanTagForTraversedUses scans tag expressions and bodies, returning true if
 // varName was reassigned in the current sibling scope (via {% set %}).
-func scanTagForTraversedUses(varName string, tag *syntax.TagNode, autoescape bool, uses *[]containerUse) bool {
-	if autoescape {
-		scanTagHeaderForTraversedUses(varName, tag, uses)
-	}
-	if tag.Kind == syntax.TagSet {
-		return tag.Set != nil && tag.Set.VarTok.Val == varName
-	}
-	scanTagBodiesForTraversedUses(varName, tag, autoescape, uses)
-	return false
-}
-
-func scanTagHeaderForTraversedUses(varName string, tag *syntax.TagNode, uses *[]containerUse) {
-	switch tag.Kind {
-	case syntax.TagSet:
-		if tag.Set != nil {
-			scanExprForTraversedUses(varName, tag.Set.Value, nil, tag, false, false, uses)
-		}
-	case syntax.TagWith:
-		if tag.With != nil {
-			scanNamedExprsForTraversedUses(varName, tag.With.Pairs, tag, uses)
-		}
-	case syntax.TagIf:
-		if tag.If != nil {
-			for i := range tag.If.Branches {
-				scanExprForTraversedUses(varName, tag.If.Branches[i].Cond, nil, tag, true, false, uses)
-			}
-		}
-	case syntax.TagFor:
-		if tag.For != nil {
-			scanExprForTraversedUses(varName, tag.For.Iter, nil, tag, false, false, uses)
-		}
-	case syntax.TagFilter:
-		if tag.Filter != nil {
-			for i := range tag.Filter.Filters {
-				scanExprForTraversedUses(varName, tag.Filter.Filters[i].Arg, nil, tag, false, true, uses)
-			}
-		}
-	case syntax.TagIfEqual, syntax.TagIfNotEqual:
-		if tag.IfEqual != nil {
-			scanExprForTraversedUses(varName, tag.IfEqual.Left, nil, tag, false, false, uses)
-			scanExprForTraversedUses(varName, tag.IfEqual.Right, nil, tag, false, false, uses)
-		}
-	case syntax.TagIfChanged:
-		if tag.IfChanged != nil {
-			scanExprSliceForTraversedUses(varName, tag.IfChanged.Watched, tag, uses)
-		}
-	case syntax.TagFirstof:
-		if tag.Firstof != nil {
-			scanExprSliceForTraversedUses(varName, tag.Firstof.Args, tag, uses)
-		}
-	case syntax.TagCycle:
-		if tag.Cycle != nil {
-			scanExprSliceForTraversedUses(varName, tag.Cycle.Args, tag, uses)
-		}
-	case syntax.TagInclude:
-		if tag.Include != nil {
-			scanExprForTraversedUses(varName, tag.Include.Filename, nil, tag, false, false, uses)
-			scanNamedExprsForTraversedUses(varName, tag.Include.WithPairs, tag, uses)
-		}
-	case syntax.TagWidthRatio:
-		if tag.WidthRatio != nil {
-			scanExprForTraversedUses(varName, tag.WidthRatio.Current, nil, tag, false, false, uses)
-			scanExprForTraversedUses(varName, tag.WidthRatio.Max, nil, tag, false, false, uses)
-			scanExprForTraversedUses(varName, tag.WidthRatio.Width, nil, tag, false, false, uses)
-		}
-	case syntax.TagAutoescape, syntax.TagSpaceless, syntax.TagBlock, syntax.TagMacro,
-		syntax.TagImport, syntax.TagExtends, syntax.TagSSI, syntax.TagLorem,
-		syntax.TagNow, syntax.TagTemplateTag, syntax.TagUnknown:
-	default:
-	}
-}
-
-func scanNamedExprsForTraversedUses(varName string, pairs []syntax.NamedExpr, ownerTag *syntax.TagNode, uses *[]containerUse) {
-	for i := range pairs {
-		scanExprForTraversedUses(varName, pairs[i].Value, nil, ownerTag, false, false, uses)
-	}
-}
-
-func scanExprSliceForTraversedUses(varName string, exprs []*syntax.Expr, ownerTag *syntax.TagNode, uses *[]containerUse) {
-	for _, e := range exprs {
-		scanExprForTraversedUses(varName, e, nil, ownerTag, false, false, uses)
-	}
-}
-
-func scanTagBodiesForTraversedUses(varName string, tag *syntax.TagNode, autoescape bool, uses *[]containerUse) {
-	switch tag.Kind {
-	case syntax.TagWith:
-		if tag.With != nil && !namedExprsBind(tag.With.Pairs, varName) {
-			scanNodesForTraversedUses(varName, tag.With.Body, autoescape, uses)
-		}
-	case syntax.TagAutoescape:
-		if tag.Autoescape != nil {
-			scanNodesForTraversedUses(varName, tag.Autoescape.Body, tag.Autoescape.Mode == "on", uses)
-		}
-	case syntax.TagFor:
-		if tag.For != nil {
-			shadowed := tag.For.KeyTok.Val == varName || (tag.For.ValTok != nil && tag.For.ValTok.Val == varName)
-			if !shadowed {
-				scanNodesForTraversedUses(varName, tag.For.Body, autoescape, uses)
-			}
-			scanNodesForTraversedUses(varName, tag.For.EmptyBody, autoescape, uses)
-		}
-	case syntax.TagMacro:
-		// Macro bodies execute in their own isolated parameter scope.
-	case syntax.TagIf, syntax.TagFilter, syntax.TagSpaceless, syntax.TagBlock,
-		syntax.TagIfEqual, syntax.TagIfNotEqual, syntax.TagIfChanged:
-		for _, body := range tagChildNodeLists(tag) {
-			scanNodesForTraversedUses(varName, body, autoescape, uses)
-		}
-	case syntax.TagSet, syntax.TagImport, syntax.TagInclude, syntax.TagExtends,
-		syntax.TagFirstof, syntax.TagCycle, syntax.TagWidthRatio, syntax.TagSSI,
-		syntax.TagLorem, syntax.TagNow, syntax.TagTemplateTag, syntax.TagUnknown:
-	default:
-	}
-}
-
-func namedExprsBind(pairs []syntax.NamedExpr, varName string) bool {
-	for i := range pairs {
-		if pairs[i].NameTok.Val == varName {
-			return true
-		}
-	}
-	return false
-}
-
-func scanExprForTraversedUses(
-	varName string,
-	expr *syntax.Expr,
-	parentFilt *syntax.Expr,
-	ownerTag *syntax.TagNode,
-	inCondition bool,
-	inFilterArg bool,
-	uses *[]containerUse,
-) {
-	if expr == nil {
-		return
-	}
-	switch expr.Kind {
-	case syntax.ExprVar:
-		if expr.Ident.Val == varName && hasContainerTraversalPart(expr.Parts) {
-			alreadyOk := parentFilt != nil && isExprEffectivelySafe(parentFilt)
-			*uses = append(*uses, containerUse{
-				varExpr:    expr,
-				parentFilt: parentFilt,
-				ownerTag:   ownerTag,
-				writable:   !inCondition && !inFilterArg,
-				alreadyOk:  alreadyOk,
-			})
-		}
-		for i := range expr.Parts {
-			part := &expr.Parts[i]
-			switch part.Kind {
-			case syntax.VarPartSubscript:
-				// Subscript indices are lookup keys, not rendered HTML outputs.
-				scanExprForTraversedUses(varName, part.Subscript, nil, ownerTag, true, false, uses)
-			case syntax.VarPartCall:
-				for _, arg := range part.Args {
-					scanExprForTraversedUses(varName, arg, nil, ownerTag, false, false, uses)
-				}
-				for j := range part.NamedArgs {
-					scanExprForTraversedUses(varName, part.NamedArgs[j].Value, nil, ownerTag, false, false, uses)
-				}
-			case syntax.VarPartField, syntax.VarPartIndex:
-			default:
-			}
-		}
-	case syntax.ExprFiltered:
-		scanExprForTraversedUses(varName, expr.Base, expr, ownerTag, false, inFilterArg, uses)
-		for i := range expr.Filters {
-			if expr.Filters[i].Arg != nil {
-				scanExprForTraversedUses(varName, expr.Filters[i].Arg, nil, ownerTag, false, true, uses)
-			}
-		}
-	case syntax.ExprLogicChain:
-		for _, term := range expr.Terms {
-			scanExprForTraversedUses(varName, term, nil, ownerTag, inCondition, inFilterArg, uses)
-		}
-	case syntax.ExprNot:
-		scanExprForTraversedUses(varName, expr.Inner, nil, ownerTag, inCondition, inFilterArg, uses)
-	case syntax.ExprParen:
-		scanExprForTraversedUses(varName, expr.Inner, nil, ownerTag, inCondition, inFilterArg, uses)
-	case syntax.ExprRelChain:
-		scanExprForTraversedUses(varName, expr.Left, nil, ownerTag, false, inFilterArg, uses)
-		for i := range expr.Links {
-			scanExprForTraversedUses(varName, expr.Links[i].Right, nil, ownerTag, false, inFilterArg, uses)
-		}
-	case syntax.ExprBinary:
-		scanExprForTraversedUses(varName, expr.Left, nil, ownerTag, false, inFilterArg, uses)
-		scanExprForTraversedUses(varName, expr.Right, nil, ownerTag, false, inFilterArg, uses)
-	case syntax.ExprUnary:
-		scanExprForTraversedUses(varName, expr.Inner, nil, ownerTag, false, inFilterArg, uses)
-	case syntax.ExprList:
-		for _, elem := range expr.Elems {
-			scanExprForTraversedUses(varName, elem, nil, ownerTag, false, inFilterArg, uses)
-		}
-	case syntax.ExprString, syntax.ExprInt, syntax.ExprFloat, syntax.ExprBool:
-	default:
-	}
-}
-
-func hasContainerTraversalPart(parts []syntax.VarPart) bool {
-	for i := range parts {
-		switch parts[i].Kind {
-		case syntax.VarPartField, syntax.VarPartIndex, syntax.VarPartSubscript:
-			return true
-		case syntax.VarPartCall:
-		default:
-		}
-	}
-	return false
-}
-
-func buildContainerTraversalFinding(
-	varName string,
-	findingSpan syntax.Span,
-	bindExpr *syntax.Expr,
-	safeFCs []syntax.FilterCall,
-	uses []containerUse,
-) (Finding, bool) {
-	if len(uses) == 0 {
-		return Finding{}, false
-	}
-
-	removeSafeEdits := make([]Edit, 0, len(safeFCs))
-	for _, safeFC := range safeFCs {
-		removeSafeEdits = append(removeSafeEdits, Edit{
-			Span:    safeFC.Span,
-			NewText: "",
-			Scope:   bindExpr.Span,
-			Side:    SideReplace,
-			Layer:   LayerExpr,
-		})
-	}
-
-	hasWritable := false
-	compatEdits := make([]Edit, 0, len(removeSafeEdits)+len(uses)*2)
-	compatEdits = append(compatEdits, removeSafeEdits...)
-	for _, u := range uses {
-		if !u.writable {
-			continue
-		}
-		hasWritable = true
-		if u.alreadyOk {
-			continue
-		}
-		compatEdits = append(compatEdits, leafSafeEdits(u)...)
-	}
-
-	if !hasWritable {
-		return Finding{
-			RuleID:   "safe-container-traversal",
-			Category: escapeCategory,
-			Severity: SeverityWarn,
-			Span:     findingSpan,
-			Summary:  fmt.Sprintf("|safe on container %q no longer propagates through field or subscript access in v8.", varName),
-			LongHelp: "In pongo2 v8, |safe only marks strings and fmt.Stringer values safe, and field/index traversal resets safety. Remove |safe from the container binding and mark individual trusted leaf string outputs |safe where rendered.",
-		}, true
-	}
-
-	return Finding{
-		RuleID:   "safe-container-traversal",
-		Category: escapeCategory,
-		Severity: SeverityPrompt,
-		Span:     findingSpan,
-		Summary:  fmt.Sprintf("|safe on %q no longer survives attribute or subscript traversal in v8; leaf accesses will be HTML-escaped.", varName),
-		LongHelp: "In pongo2 v6, marking a container with |safe propagated safety through .field and [key] accesses. In v8, |safe ignores structs, maps, and slices and traversal resets the safe flag. Move |safe to trusted leaf string outputs or drop it to adopt autoescaping.",
-		Choices: []Choice{
-			{
-				Key:         ChoiceCompat,
-				Label:       fmt.Sprintf("Move |safe from %q binding to traversed leaf accesses (keep v6 raw HTML)", varName),
-				Description: "Removes |safe from the container binding and appends |safe to each rendered field/subscript access.",
-				Edits:       compatEdits,
-			},
-			{
-				Key:         ChoiceV8,
-				Label:       fmt.Sprintf("Remove ineffective |safe from %q binding (HTML-escape leaf accesses in v8)", varName),
-				Description: "Drops |safe from the binding so traversed leaf values are autoescaped.",
-				Edits:       removeSafeEdits,
-			},
-		},
-	}, true
-}
-
-func leafSafeEdits(u containerUse) []Edit {
-	target := u.varExpr
-	wrapAddParens := false
-	if u.parentFilt != nil {
-		// Check whether adding |safe directly after varExpr stays safe through parentFilt.Filters.
-		state := filterSafetyState{safe: true}
-		for _, fc := range u.parentFilt.Filters {
-			state = stepFilterSafety(state, fc, false)
-		}
-		if !state.safe {
-			target = u.parentFilt
-			if len(u.parentFilt.Filters) > 0 && u.parentFilt.Filters[len(u.parentFilt.Filters)-1].Name == "add" {
-				wrapAddParens = true
-			}
-		}
-	}
-	if wrapAddParens {
-		edits := make([]Edit, 0, 4)
-		edits = append(edits, guardPrevTagArgEdits(u.ownerTag, target.Span.Start)...)
-		edits = append(edits,
-			Edit{
-				Span:    syntax.Span{Start: target.Span.Start, End: target.Span.Start},
-				NewText: "(",
-				Scope:   target.Span,
-				Side:    SideOpen,
-				Layer:   LayerExpr,
-				Order:   1,
-			},
-			Edit{
-				Span:    syntax.Span{Start: target.Span.End, End: target.Span.End},
-				NewText: ")|safe",
-				Scope:   target.Span,
-				Side:    SideClose,
-				Layer:   LayerExpr,
-				Order:   1,
-			},
-		)
-		return edits
-	}
-	return []Edit{{
-		Span:    syntax.Span{Start: target.Span.End, End: target.Span.End},
-		NewText: "|safe",
-		Scope:   target.Span,
-		Side:    SideClose,
-		Layer:   LayerExpr,
-	}}
-}
-
 // ---------------------------------------------------------------------------
 // Rule 3: join-autoescape (FILT-02)
 // ---------------------------------------------------------------------------
@@ -1071,6 +634,11 @@ func checkJoinAutoescape(doc *syntax.Document, opts Options) []Finding {
 
 			joinIdx, safeIdx, betweenDropsSafe, ok := findJoinFollowedBySafe(expr.Filters)
 			if !ok {
+				return
+			}
+			bound := roleOf(wctx, expr) == roleBound
+			if bound && (wctx.InTag != syntax.TagSet || !exprMayContainHTML(expr.Filters[joinIdx].Arg)) {
+				findings = append(findings, buildJoinBoundFinding(expr))
 				return
 			}
 			joinFC := expr.Filters[joinIdx]
@@ -1111,7 +679,12 @@ func checkJoinAutoescape(doc *syntax.Document, opts Options) []Finding {
 					docIdents = collectDocIdents(doc)
 				}
 				sepVar := allocTempSepName(enclosing, wctx.BoundVars, docIdents, usedPerNode)
-				findings = append(findings, buildJoinSetNodeFinding(enclosing, expr, joinFC, safeFC, rawArg, sepVar, hasSafeseq, betweenDropsSafe))
+				f := buildJoinSetNodeFinding(enclosing, expr, joinFC, safeFC, rawArg, sepVar, hasSafeseq, betweenDropsSafe)
+				if bound {
+					// Raw output would not be compatible: v6 escaped the variable.
+					f.Choices[1] = buildJoinBoundFinding(expr).Choices[0]
+				}
+				findings = append(findings, f)
 			default:
 				findings = append(findings, Finding{
 					RuleID:   "join-autoescape",
@@ -1125,6 +698,30 @@ func checkJoinAutoescape(doc *syntax.Document, opts Options) []Finding {
 		},
 	)
 	return findings
+}
+
+// buildJoinBoundFinding builds the finding for a |join whose value is stored
+// in a variable or passed to a macro, where |safe had no effect in v6.
+func buildJoinBoundFinding(expr *syntax.Expr) Finding {
+	return Finding{
+		RuleID:   "join-autoescape",
+		Category: escapeCategory,
+		Severity: SeverityPrompt,
+		Span:     expr.Span,
+		Summary:  "|join now HTML-escapes its separator and items, and |safe on the stored value applies when it is rendered.",
+		LongHelp: "In pongo2 v6, |safe on a value stored in a variable had no effect: the joined string was HTML-escaped when it was rendered. In v8, |join escapes the separator and the items itself and returns a safe string, so the output stays the same without |safe. To render the separator as HTML, bind it to a safe variable, e.g. {% set sep = \"<br>\"|safe %}, and join with it.",
+		Choices: []Choice{{
+			Key:         ChoiceCompat,
+			Label:       "Remove |safe, which had no effect here in v6 (keep the output HTML-escaped)",
+			Description: "Renders separator and items HTML-escaped as in v6.",
+			Edits:       removeSafeEdits(expr, 0),
+		}, {
+			Key:         ChoiceV8,
+			Label:       "Remove |safe (|join escapes and returns safe HTML in v8)",
+			Description: "Has the same effect in v8.",
+			Edits:       removeSafeEdits(expr, 0),
+		}},
+	}
 }
 
 func findJoinFollowedBySafe(filters []syntax.FilterCall) (joinIdx, safeIdx int, betweenDropsSafe, ok bool) {
@@ -1662,6 +1259,7 @@ func checkLinebreaksAutoescape(doc *syntax.Document, opts Options) []Finding {
 			if expr.Kind != syntax.ExprFiltered {
 				return
 			}
+			role := roleOf(wctx, expr)
 			for i := range expr.Filters {
 				fc := expr.Filters[i]
 				if fc.Name != "linebreaks" && fc.Name != "linebreaksbr" {
@@ -1675,6 +1273,7 @@ func checkLinebreaksAutoescape(doc *syntax.Document, opts Options) []Finding {
 				}
 				if f, ok := buildHTMLGeneratingFilterPrompt(
 					"linebreaks-autoescape",
+					role,
 					expr,
 					i,
 					"<p>/<br />",
@@ -1721,6 +1320,7 @@ func checkURLizeAutoescape(doc *syntax.Document, opts Options) []Finding {
 			if expr.Kind != syntax.ExprFiltered {
 				return
 			}
+			role := roleOf(wctx, expr)
 			for i := range expr.Filters {
 				fc := expr.Filters[i]
 				if fc.Name != "urlize" && fc.Name != "urlizetrunc" {
@@ -1732,6 +1332,7 @@ func checkURLizeAutoescape(doc *syntax.Document, opts Options) []Finding {
 				}
 				if f, ok := buildHTMLGeneratingFilterPrompt(
 					"urlize-autoescape",
+					role,
 					expr,
 					i,
 					"<a>",
@@ -1760,15 +1361,52 @@ func urlizeBehaviorWarning(fc syntax.FilterCall) Finding {
 	}
 }
 
+// hasEscapingFilter reports whether a filter escapes its input or, like
+// |linebreaks and |urlize, adds markup.
+func hasEscapingFilter(filters []syntax.FilterCall) bool {
+	for _, fc := range filters {
+		switch fc.Name {
+		case "escape", "e", "linebreaks", "linebreaksbr", "urlize", "urlizetrunc":
+			return true
+		}
+	}
+	return false
+}
+
+// joinsUnsafeItems reports whether |join escapes the items of a list, which
+// |safe doesn't mark safe in v8.
+func joinsUnsafeItems(filters []syntax.FilterCall) bool {
+	for i, fc := range filters {
+		if fc.Name == "join" {
+			return i == 0 || filters[i-1].Name != "safeseq"
+		}
+	}
+	return false
+}
+
+// escapesLast reports whether |escape or |e is the last filter besides |safe.
+func escapesLast(filters []syntax.FilterCall) bool {
+	for i := len(filters) - 1; i >= 0; i-- {
+		if name := filters[i].Name; name != "safe" {
+			return name == "escape" || name == "e"
+		}
+	}
+	return false
+}
+
 // buildHTMLGeneratingFilterPrompt builds the shared Prompt finding for
 // linebreaks/linebreaksbr and urlize/urlizetrunc filter calls under autoescape ON.
 func buildHTMLGeneratingFilterPrompt(
 	ruleID string,
+	role exprRole,
 	expr *syntax.Expr,
 	idx int,
 	tagsDesc string,
 	longHelp string,
 ) (Finding, bool) {
+	if role != roleOutput {
+		return buildHTMLFilterValuePrompt(ruleID, role, expr, idx, tagsDesc, longHelp)
+	}
 	fc := expr.Filters[idx]
 	safeBefore := evalFilterChainSafety(expr.Base, expr.Filters[:idx]).safe
 
@@ -1784,8 +1422,8 @@ func buildHTMLGeneratingFilterPrompt(
 		return buildHTMLFilterWithSafePrompt(ruleID, expr, idx, safeIdx, safeBefore, tagsDesc, longHelp)
 	}
 
-	// Bare |linebreaks / |urlize without |safe before or after and not followed by |escape / |e.
-	if safeBefore {
+	// Bare |linebreaks / |urlize: v6 escaped the result once at the output.
+	if hasSafeFilterAfter(expr.Filters, -1) || containsSafe(expr.Base) {
 		return Finding{}, false
 	}
 	if idx+1 < len(expr.Filters) {
@@ -1794,13 +1432,29 @@ func buildHTMLGeneratingFilterPrompt(
 			return Finding{}, false
 		}
 	}
-	// If a downstream filter already drops safety (e.g. |linebreaks|upper),
-	// the output is already escaped in v8; appending |escape would double-escape.
-	if idx+1 < len(expr.Filters) && !evalFilterChainSafety(expr.Base, expr.Filters).safe {
+	var compatEdits []Edit
+	if !safeBefore {
+		compatEdits = append(compatEdits, Edit{
+			Span:    syntax.Span{Start: fc.PipeSpan.Start, End: fc.PipeSpan.Start},
+			NewText: "|safe",
+			Scope:   syntax.Span{Start: expr.Span.Start, End: fc.PipeSpan.Start},
+			Side:    SideClose,
+			Layer:   LayerExpr,
+		})
+	}
+	if safeMaySurvive(expr.Filters[idx+1:]) {
+		compatEdits = append(compatEdits, Edit{
+			Span:    syntax.Span{Start: expr.Span.End, End: expr.Span.End},
+			NewText: "|escape",
+			Scope:   expr.Span,
+			Side:    SideClose,
+			Layer:   LayerExpr,
+		})
+	}
+	if len(compatEdits) == 0 {
 		return Finding{}, false
 	}
 
-	afterScope := syntax.Span{Start: expr.Span.Start, End: fc.Span.End}
 	return Finding{
 		RuleID:   ruleID,
 		Category: escapeCategory,
@@ -1816,17 +1470,9 @@ func buildHTMLGeneratingFilterPrompt(
 			},
 			{
 				Key:         ChoiceCompat,
-				Label:       fmt.Sprintf("Append |escape after |%s (reproduces v6 escaped markup output)", fc.Name),
-				Description: fmt.Sprintf("Appends |escape right after |%s so generated %s tags are HTML-escaped as in v6.", fc.Name, tagsDesc),
-				Edits: []Edit{
-					{
-						Span:    syntax.Span{Start: fc.Span.End, End: fc.Span.End},
-						NewText: "|escape",
-						Scope:   afterScope,
-						Side:    SideClose,
-						Layer:   LayerExpr,
-					},
-				},
+				Label:       fmt.Sprintf("Escape the result of |%s instead of its input (reproduces v6 escaped markup output)", fc.Name),
+				Description: fmt.Sprintf("Keeps the input of |%s as it is and HTML-escapes the result, including the generated %s tags, once as in v6.", fc.Name, tagsDesc),
+				Edits:       compatEdits,
 			},
 		},
 	}, true
@@ -1967,6 +1613,10 @@ func checkTruncateHTMLAutoescape(doc *syntax.Document, opts Options) []Finding {
 					continue
 				}
 
+				if !v6ResultSafe(expr.Filters) {
+					continue // a later filter dropped the safe flag in v6 as well
+				}
+
 				preScope := syntax.Span{Start: expr.Span.Start, End: fc.PipeSpan.Start}
 				afterDropsSafe := !evalSubChainSafety(expr.Filters[i+1:])
 				compatEdits := []Edit{
@@ -2050,6 +1700,24 @@ func checkEscapeDoubleEscape(doc *syntax.Document, opts Options) []Finding {
 				return
 			}
 
+			role := roleOf(wctx, expr)
+			if role == roleBound {
+				if evalFilterChainSafety(expr.Base, expr.Filters).safe && escapesLast(expr.Filters) {
+					findings = append(findings, Finding{
+						RuleID:   "escape-double-escape",
+						Category: escapeCategory,
+						Severity: SeverityWarn,
+						Span:     expr.Span,
+						Summary:  "A variable holding an escaped value is no longer escaped again in v8 when it is rendered.",
+						LongHelp: "In pongo2 v6, {% set x = y|escape %}{{ x }} escaped y twice unless the output used {{ x|safe }}. In v8, |escape marks its result safe, so both render y escaped once.",
+					})
+				}
+				return
+			}
+			if role != roleOutput {
+				return
+			}
+
 			// Case A: |escape|safe or |e|safe (redundant trailing |safe).
 			for i := range len(expr.Filters) - 1 {
 				fc := expr.Filters[i]
@@ -2092,15 +1760,10 @@ func checkEscapeDoubleEscape(doc *syntax.Document, opts Options) []Finding {
 				return
 			}
 
-			// Case B: |escape or |e followed only by safety-preserving filters
-			// (v6 double-escaped under autoescape ON unless |safe appeared anywhere).
-			if wctx.InCondition {
+			// Case B: |escape or |e whose result may still be safe at the output
+			// (v6 escaped it again unless |safe appeared anywhere).
+			if containsSafe(expr) {
 				return
-			}
-			for i := range expr.Filters {
-				if expr.Filters[i].Name == "safe" {
-					return
-				}
 			}
 			escIdx := -1
 			for i := len(expr.Filters) - 1; i >= 0; i-- {
@@ -2109,21 +1772,17 @@ func checkEscapeDoubleEscape(doc *syntax.Document, opts Options) []Finding {
 					break
 				}
 			}
-			if escIdx < 0 || !evalSubChainSafety(expr.Filters[escIdx+1:]) {
+			if escIdx < 0 || !safeMaySurvive(expr.Filters[escIdx+1:]) {
 				return
 			}
 			escFC := expr.Filters[escIdx]
-			// Idempotency guard: never re-trigger on |escape|escape, |e|escape,
-			// or |linebreaks|escape / |urlize|escape produced by compat rewrites.
-			if escIdx > 0 {
-				prev := expr.Filters[escIdx-1].Name
-				if prev == "escape" || prev == "e" || prev == "linebreaks" ||
-					prev == "linebreaksbr" || prev == "urlize" || prev == "urlizetrunc" {
-					return
-				}
+			pos, filter := doubleEscapeEdit(expr, escIdx)
+			// Idempotency guard: never re-trigger on a trailing |escape that
+			// compat rewrites append.
+			if escIdx == len(expr.Filters)-1 && hasEscapingFilter(expr.Filters[:escIdx]) {
+				return
 			}
 
-			escScope := syntax.Span{Start: expr.Span.Start, End: escFC.Span.End}
 			findings = append(findings, Finding{
 				RuleID:   "escape-double-escape",
 				Category: escapeCategory,
@@ -2139,13 +1798,13 @@ func checkEscapeDoubleEscape(doc *syntax.Document, opts Options) []Finding {
 					},
 					{
 						Key:         ChoiceCompat,
-						Label:       fmt.Sprintf("Append |escape after |%s (reproduces v6 double-escaping)", escFC.Name),
-						Description: "Appends a second |escape filter to reproduce v6 double-escaped output.",
+						Label:       "Add " + filter + " (reproduces v6 double-escaping)",
+						Description: "Escapes the value a second time to reproduce v6 double-escaped output.",
 						Edits: []Edit{
 							{
-								Span:    syntax.Span{Start: escFC.Span.End, End: escFC.Span.End},
-								NewText: "|escape",
-								Scope:   escScope,
+								Span:    syntax.Span{Start: pos, End: pos},
+								NewText: filter,
+								Scope:   syntax.Span{Start: expr.Span.Start, End: pos},
 								Side:    SideClose,
 								Layer:   LayerExpr,
 							},
@@ -2156,6 +1815,18 @@ func checkEscapeDoubleEscape(doc *syntax.Document, opts Options) []Finding {
 		},
 	)
 	return findings
+}
+
+// doubleEscapeEdit returns where to insert which filter so that the output of
+// expr is escaped again after the |escape at escIdx.
+func doubleEscapeEdit(expr *syntax.Expr, escIdx int) (pos int, filter string) {
+	for _, fc := range expr.Filters[escIdx+1:] {
+		if fc.Name == "add" {
+			// Escaping the sum would escape the other operand twice as well.
+			return expr.Filters[escIdx].Span.End, `|stringformat:"%s"`
+		}
+	}
+	return expr.Span.End, "|escape"
 }
 
 // ---------------------------------------------------------------------------

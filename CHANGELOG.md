@@ -9,6 +9,7 @@
 - **Recursive include DoS**: Parse templates that include one of their ancestors once instead of once per path, eliminating the exponential parse time introduced in v8.1.0.
 - **Render limits**: Count work that `SetLimits` missed against `MaxSteps`: applied filters and operators, list items, call arguments and macro defaults, string indexes, `include … with` pairs, and the template-defined variables copied for each `include`, parsed `ssi` and imported macro call. Templates loaded by a dynamically included template now count against the parse budget as well. Renders close to their `MaxSteps` may need a higher limit.
 - **Named arguments and string indexes**: Look up named macro arguments in constant time and index strings without copying them, eliminating quadratic CPU and memory usage.
+- **`pongo2 fix` escaping**: Stop `-mode=compat` from turning escaped output into raw HTML. In v6, `|safe` on a value stored with `{% set %}` or `{% with %}` or passed to an include or macro had no effect; the new rule `safe-binding` and the rules for `join`, `linebreaks`, `urlize`, `truncate*_html` and `escape` now keep such values escaped instead of adding `|safe` where they are rendered.
 
 ### Bug Fixes
 

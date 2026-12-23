@@ -152,39 +152,97 @@ func TestEscapeRules_RewritesAndIdempotency(t *testing.T) {
 			autoescapeOn: false,
 		},
 
-		// Rule 2: safe-container-traversal (VAR-04)
+		// Rule: safe-binding (|safe had no effect outside of the output in v6)
 		{
-			name:         "safe-container-traversal set and field access",
+			name:         "safe-binding set",
+			input:        `{% set s = x|safe %}{{ s }}`,
+			wantCompat:   `{% set s = x %}{{ s }}`,
+			wantV8:       `{% set s = x|safe %}{{ s }}`,
+			wantRuleID:   "safe-binding",
+			autoescapeOn: true,
+		},
+		{
+			name:         "safe-binding set and field access",
 			input:        `{% set u = user|safe %}{{ u.Bio }}`,
-			wantCompat:   `{% set u = user %}{{ u.Bio|safe }}`,
-			wantV8:       `{% set u = user %}{{ u.Bio }}`,
-			wantRuleID:   "safe-container-traversal",
+			wantCompat:   `{% set u = user %}{{ u.Bio }}`,
+			wantV8:       `{% set u = user|safe %}{{ u.Bio }}`,
+			wantRuleID:   "safe-binding",
 			autoescapeOn: true,
 		},
 		{
-			name:         "safe-container-traversal set skips if condition and decorates multiple outputs",
-			input:        `{% set u = user|safe %}{% if u.Bio %}{{ u.Bio }} {{ u["Tag"] }}{% endif %}`,
-			wantCompat:   `{% set u = user %}{% if u.Bio %}{{ u.Bio|safe }} {{ u["Tag"]|safe }}{% endif %}`,
-			wantV8:       `{% set u = user %}{% if u.Bio %}{{ u.Bio }} {{ u["Tag"] }}{% endif %}`,
-			wantRuleID:   "safe-container-traversal",
+			name:         "safe-binding set with later condition",
+			input:        `{% set u = user|safe %}{% if u.Bio %}ok{% endif %}`,
+			wantCompat:   `{% set u = user %}{% if u.Bio %}ok{% endif %}`,
+			wantV8:       `{% set u = user|safe %}{% if u.Bio %}ok{% endif %}`,
+			wantRuleID:   "safe-binding",
 			autoescapeOn: true,
 		},
 		{
-			name:         "safe-container-traversal set stops after reassignment",
-			input:        `{% set u = user|safe %}{{ u.Bio }}{% set u = other %}{{ u.Bio }}`,
-			wantCompat:   `{% set u = user %}{{ u.Bio|safe }}{% set u = other %}{{ u.Bio }}`,
-			wantV8:       `{% set u = user %}{{ u.Bio }}{% set u = other %}{{ u.Bio }}`,
-			wantRuleID:   "safe-container-traversal",
+			name:         "safe-binding both with syntaxes",
+			input:        `{% with a=x|safe %}{{ a }}{% endwith %}{% with x|lower|safe as b %}{{ b }}{% endwith %}`,
+			wantCompat:   `{% with a=x %}{{ a }}{% endwith %}{% with x|lower as b %}{{ b }}{% endwith %}`,
+			wantV8:       `{% with a=x|safe %}{{ a }}{% endwith %}{% with x|lower|safe as b %}{{ b }}{% endwith %}`,
+			wantRuleID:   "safe-binding",
 			autoescapeOn: true,
 		},
 		{
-			name:         "safe-container-traversal with binding",
-			input:        `{% with u = user|safe %}{{ u.Bio }}{% endwith %}`,
-			wantCompat:   `{% with u = user %}{{ u.Bio|safe }}{% endwith %}`,
-			wantV8:       `{% with u = user %}{{ u.Bio }}{% endwith %}`,
-			wantRuleID:   "safe-container-traversal",
+			name:         "safe-binding include with",
+			input:        `{% include "a.html" with a=x|safe %}`,
+			wantCompat:   `{% include "a.html" with a=x %}`,
+			wantV8:       `{% include "a.html" with a=x|safe %}`,
+			wantRuleID:   "safe-binding",
 			autoescapeOn: true,
 		},
+		{
+			name:         "safe-binding macro argument and default",
+			input:        `{% macro m(a, b=x|safe) %}{{ a }}{{ b }}{% endmacro %}{{ m(x|safe) }}`,
+			wantCompat:   `{% macro m(a, b=x) %}{{ a }}{{ b }}{% endmacro %}{{ m(x) }}`,
+			wantV8:       `{% macro m(a, b=x|safe) %}{{ a }}{{ b }}{% endmacro %}{{ m(x|safe) }}`,
+			wantRuleID:   "safe-binding",
+			autoescapeOn: true,
+		},
+		{
+			name:         "safe-binding several safe filters",
+			input:        `{% set s = (x|safe)|safe|lower|safe %}{{ s }}`,
+			wantCompat:   `{% set s = (x)|lower %}{{ s }}`,
+			wantV8:       `{% set s = (x|safe)|safe|lower|safe %}{{ s }}`,
+			wantRuleID:   "safe-binding",
+			autoescapeOn: true,
+		},
+		{
+			name:         "join-autoescape in with and macro default",
+			input:        `{% with o=l|join:"<br>"|safe %}{{ o }}{% endwith %}{% macro m(x=l|join:"<br>"|safe) %}{{ x }}{% endmacro %}`,
+			wantCompat:   `{% with o=l|join:"<br>" %}{{ o }}{% endwith %}{% macro m(x=l|join:"<br>") %}{{ x }}{% endmacro %}`,
+			wantV8:       `{% with o=l|join:"<br>" %}{{ o }}{% endwith %}{% macro m(x=l|join:"<br>") %}{{ x }}{% endmacro %}`,
+			wantRuleID:   "join-autoescape",
+			autoescapeOn: true,
+		},
+		{
+			name:         "linebreaks-autoescape in set",
+			input:        `{% set o = x|linebreaks|safe %}{{ o }}`,
+			wantCompat:   `{% set o = x|safe|linebreaks|stringformat:"%s" %}{{ o }}`,
+			wantV8:       `{% set o = x|linebreaks %}{{ o }}`,
+			wantRuleID:   "linebreaks-autoescape",
+			autoescapeOn: true,
+		},
+		{
+			name:         "escape-double-escape before other filters",
+			input:        `{{ x|escape|default:y }} {{ x|escape|add:y|lower }}`,
+			wantCompat:   `{{ x|escape|default:y|escape }} {{ x|escape|stringformat:"%s"|add:y|lower }}`,
+			wantV8:       `{{ x|escape|default:y }} {{ x|escape|add:y|lower }}`,
+			wantRuleID:   "escape-double-escape",
+			autoescapeOn: true,
+		},
+		{
+			name:         "safe-not-last before join",
+			input:        `{{ l|safe|join:"&" }}`,
+			wantCompat:   `{% autoescape off %}{{ l|join:"&" }}{% endautoescape %}`,
+			wantV8:       `{{ l|join:"&" }}`,
+			wantRuleID:   "safe-not-last",
+			autoescapeOn: true,
+		},
+
+		// Rule 2: safe-container-traversal (VAR-04)
 		{
 			name:         "safe-container-traversal non-string int literal",
 			input:        `{{ 1|safe }}`,
@@ -247,7 +305,7 @@ func TestEscapeRules_RewritesAndIdempotency(t *testing.T) {
 		{
 			name:         "join-autoescape inside set tag",
 			input:        `{% set out = items|join:"<br>"|safe %}{{ out }}`,
-			wantCompat:   `{% set _sep = "<br>"|safe %}{% set out = items|safeseq|join:_sep %}{{ out }}`,
+			wantCompat:   `{% set out = items|join:"<br>" %}{{ out }}`,
 			wantV8:       `{% set _sep = "<br>"|safe %}{% set out = items|join:_sep %}{{ out }}`,
 			wantEscAll:   `{% set out = items|join:"<br>" %}{{ out }}`,
 			wantRuleID:   "join-autoescape",
@@ -256,7 +314,7 @@ func TestEscapeRules_RewritesAndIdempotency(t *testing.T) {
 		{
 			name:         "join-autoescape inside set tag avoids target var collision",
 			input:        `{% set _sep = items|join:"<br>"|safe %}{{ _sep }}`,
-			wantCompat:   `{% set _pongo2_sep = "<br>"|safe %}{% set _sep = items|safeseq|join:_pongo2_sep %}{{ _sep }}`,
+			wantCompat:   `{% set _sep = items|join:"<br>" %}{{ _sep }}`,
 			wantV8:       `{% set _pongo2_sep = "<br>"|safe %}{% set _sep = items|join:_pongo2_sep %}{{ _sep }}`,
 			wantRuleID:   "join-autoescape",
 			autoescapeOn: true,
@@ -290,7 +348,7 @@ func TestEscapeRules_RewritesAndIdempotency(t *testing.T) {
 		{
 			name:         "linebreaks-autoescape bare linebreaks",
 			input:        `{{ text|linebreaks }}`,
-			wantCompat:   `{{ text|linebreaks|escape }}`,
+			wantCompat:   `{{ text|safe|linebreaks|escape }}`,
 			wantV8:       `{{ text|linebreaks }}`,
 			wantRuleID:   "linebreaks-autoescape",
 			autoescapeOn: true,
@@ -298,7 +356,7 @@ func TestEscapeRules_RewritesAndIdempotency(t *testing.T) {
 		{
 			name:         "linebreaks-autoescape bare linebreaksbr",
 			input:        `{{ text|linebreaksbr }}`,
-			wantCompat:   `{{ text|linebreaksbr|escape }}`,
+			wantCompat:   `{{ text|safe|linebreaksbr|escape }}`,
 			wantV8:       `{{ text|linebreaksbr }}`,
 			wantRuleID:   "linebreaks-autoescape",
 			autoescapeOn: true,
@@ -332,7 +390,7 @@ func TestEscapeRules_RewritesAndIdempotency(t *testing.T) {
 		{
 			name:         "urlize-autoescape bare urlize",
 			input:        `{{ text|urlize }}`,
-			wantCompat:   `{{ text|urlize|escape }}`,
+			wantCompat:   `{{ text|safe|urlize|escape }}`,
 			wantV8:       `{{ text|urlize }}`,
 			wantRuleID:   "urlize-autoescape",
 			autoescapeOn: true,
@@ -340,7 +398,7 @@ func TestEscapeRules_RewritesAndIdempotency(t *testing.T) {
 		{
 			name:         "urlize-autoescape bare urlizetrunc",
 			input:        `{{ text|urlizetrunc:15 }}`,
-			wantCompat:   `{{ text|urlizetrunc:15|escape }}`,
+			wantCompat:   `{{ text|safe|urlizetrunc:15|escape }}`,
 			wantV8:       `{{ text|urlizetrunc:15 }}`,
 			wantRuleID:   "urlize-autoescape",
 			autoescapeOn: true,
@@ -592,8 +650,9 @@ func TestEscapeRules_ZeroFalsePositivesAndScopeExclusions(t *testing.T) {
 		{name: "safe|linebreaks already safe", input: `{{ x|safe|linebreaks }}`, autoescapeOn: true, expectNoWarnToo: false},
 		{name: "safe|urlize already safe", input: `{{ x|safe|urlize }}`, autoescapeOn: true, expectNoWarnToo: false},
 
-		// Container binding without traversal
-		{name: "set safe string not traversed", input: `{% set s = x|safe %}{{ s }}`, autoescapeOn: true, expectNoWarnToo: true},
+		// |safe on a value that isn't rendered as HTML
+		{name: "safe dropped before set", input: `{% set s = x|safe|upper %}{{ s }}`, autoescapeOn: true, expectNoWarnToo: true},
+		{name: "safe in condition", input: `{% if x|safe %}a{% endif %}`, autoescapeOn: true, expectNoWarnToo: true},
 
 		// Join without |safe
 		{name: "join without safe", input: `{{ items|join:"<br>" }}`, autoescapeOn: true, expectNoWarnToo: true},
@@ -688,7 +747,7 @@ func TestEscapeRules_ZeroFalsePositivesAndScopeExclusions(t *testing.T) {
 }
 
 // TestEscapeRules_WarningsAndUnwrappablePositions verifies advisory SeverityWarn
-// diagnostics for unwrappable join expressions, non-writable container traversals,
+// diagnostics for unwrappable join expressions, stored escaped values,
 // and non-escaping behavioral changes on linebreaks, urlize, and truncate*_html.
 func TestEscapeRules_WarningsAndUnwrappablePositions(t *testing.T) {
 	t.Parallel()
@@ -708,10 +767,10 @@ func TestEscapeRules_WarningsAndUnwrappablePositions(t *testing.T) {
 			wantPrompts: 0,
 		},
 		{
-			name:        "join-autoescape unwrappable in macro default",
-			input:       `{% macro m(x=items|join:"<br>"|safe) %}{{ x }}{% endmacro %}`,
-			wantRuleID:  "join-autoescape",
-			wantSubstr:  "cannot be automatically wrapped",
+			name:        "escape-double-escape in set",
+			input:       `{% set x = y|escape %}{{ x }}`,
+			wantRuleID:  "escape-double-escape",
+			wantSubstr:  "no longer escaped again",
 			wantPrompts: 0,
 		},
 		{
@@ -754,13 +813,6 @@ func TestEscapeRules_WarningsAndUnwrappablePositions(t *testing.T) {
 			input:       `{% filter truncatewords_html:3 %}<p>one two three four</p>{% endfilter %}`,
 			wantRuleID:  "truncate-html-autoescape",
 			wantSubstr:  "…",
-			wantPrompts: 0,
-		},
-		{
-			name:        "safe-container-traversal warns when traversed only in condition",
-			input:       `{% set u = user|safe %}{% if u.Bio %}ok{% endif %}`,
-			wantRuleID:  "safe-container-traversal",
-			wantSubstr:  "no longer propagates",
 			wantPrompts: 0,
 		},
 	}
@@ -910,10 +962,60 @@ func TestEscapeRules_LivePongo2V8Render(t *testing.T) {
 			wantV8Out:     `&lt;B&gt;HI&lt;/B&gt;`,
 		},
 		{
-			name:          "safe-container-traversal struct field",
+			name:          "safe-binding set",
+			input:         `{% set s = x|safe %}{{ s }}`,
+			ctx:           pongo2.Context{"x": "<i>"},
+			wantCompatOut: `&lt;i&gt;`,
+			wantV8Out:     `<i>`,
+		},
+		{
+			name:          "safe-binding with",
+			input:         `{% with s=x|safe %}{{ s }}{% endwith %}`,
+			ctx:           pongo2.Context{"x": "<i>"},
+			wantCompatOut: `&lt;i&gt;`,
+			wantV8Out:     `<i>`,
+		},
+		{
+			name:          "safe-binding include",
+			input:         `{% include "p.html" with s=x|safe %}`,
+			ctx:           pongo2.Context{"x": "<i>"},
+			extraFiles:    map[string]string{"p.html": `{{ s }}`},
+			wantCompatOut: `&lt;i&gt;`,
+			wantV8Out:     `<i>`,
+		},
+		{
+			name:          "safe-binding macro argument and default",
+			input:         `{% macro m(a, b=x|safe) %}{{ a }}{{ b }}{% endmacro %}{{ m(x|safe) }}`,
+			ctx:           pongo2.Context{"x": "<i>"},
+			wantCompatOut: `&lt;i&gt;&lt;i&gt;`,
+			wantV8Out:     `<i><i>`,
+		},
+		{
+			name:          "linebreaks-autoescape in set",
+			input:         `{% set o = x|linebreaks|safe %}{{ o }}`,
+			ctx:           pongo2.Context{"x": "<i>"},
+			wantCompatOut: `&lt;p&gt;&lt;i&gt;&lt;/p&gt;`,
+			wantV8Out:     `<p>&lt;i&gt;</p>`,
+		},
+		{
+			name:          "escape-double-escape before add",
+			input:         `{{ x|escape|add:y|lower }}`,
+			ctx:           pongo2.Context{"x": "<i>", "y": "<B>"},
+			wantCompatOut: `&amp;lt;i&amp;gt;&lt;b&gt;`,
+			wantV8Out:     `&amp;lt;i&amp;gt;&lt;b&gt;`,
+		},
+		{
+			name:          "safe-not-last before join",
+			input:         `{{ l|safe|join:"&" }}`,
+			ctx:           pongo2.Context{"l": []string{"<a>", "b"}},
+			wantCompatOut: `<a>&b`,
+			wantV8Out:     `&lt;a&gt;&amp;b`,
+		},
+		{
+			name:          "safe-binding struct field",
 			input:         `{% set u = user|safe %}{{ u.Bio }}`,
 			ctx:           pongo2.Context{"user": profile{Bio: "<b>bio</b>"}},
-			wantCompatOut: `<b>bio</b>`,
+			wantCompatOut: `&lt;b&gt;bio&lt;/b&gt;`,
 			wantV8Out:     `&lt;b&gt;bio&lt;/b&gt;`,
 		},
 		{
@@ -932,10 +1034,10 @@ func TestEscapeRules_LivePongo2V8Render(t *testing.T) {
 			wantEscAllOut: `&lt;b&gt;a&lt;/b&gt;&lt;br&gt;c&amp;d`,
 		},
 		{
-			name:          "join-autoescape html separator in set tag stays safe on later render",
+			name:          "join-autoescape html separator in set tag",
 			input:         `{% set out = items|join:"<br>"|safe %}{{ out }}`,
 			ctx:           pongo2.Context{"items": []string{"<b>a</b>", "c&d"}},
-			wantCompatOut: `<b>a</b><br>c&d`,
+			wantCompatOut: `&lt;b&gt;a&lt;/b&gt;&lt;br&gt;c&amp;d`,
 			wantV8Out:     `&lt;b&gt;a&lt;/b&gt;<br>c&amp;d`,
 			wantEscAllOut: `&lt;b&gt;a&lt;/b&gt;&lt;br&gt;c&amp;d`,
 		},
