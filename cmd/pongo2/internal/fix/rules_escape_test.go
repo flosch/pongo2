@@ -1201,8 +1201,10 @@ func TestHTMLFiltersStayEscapedInCompat(t *testing.T) {
 		`{{ a|urlize }}`:                        `{{ a|safe|urlize|escape }}`,
 		`{{ a|urlize|upper }}`:                  `{{ a|safe|urlize|stringformat:"%s"|upper }}`,
 		`{{ a|linebreaks|first }}`:              `{{ a|safe|linebreaks|stringformat:"%s"|first }}`,
-		`{{ a|urlize|force_escape|add:"<i>" }}`: `{{ a|safe|urlize|stringformat:"%s"|force_escape + "<i>" }}`,
+		`{{ a|urlize|force_escape|add:"<i>" }}`: `{{ (a|safe|urlize|stringformat:"%s"|force_escape + "<i>") }}`,
 		`{{ a|linebreaks|urlize|first }}`:       `{{ a|safe|linebreaks|urlize|stringformat:"%s"|first }}`,
+		`{{ a|urlize|linebreaks }}`:             `{{ a|safe|urlize|linebreaks|escape }}`,
+		`{{ a|escape|linebreaks|urlize }}`:      `{{ a|escape|linebreaks|urlize|escape }}`,
 		`{{ a|urlize + 1 }}`:                    `{{ a|safe|urlize|stringformat:"%s" + 1 }}`,
 		`{{ a|urlize|first + b }}`:              `{{ a|safe|urlize|stringformat:"%s"|first + b }}`,
 		`{% set q = a|urlize|default:"-" %}`:    `{% set q = a|safe|urlize|stringformat:"%s"|default:"-" %}`,
@@ -1230,6 +1232,65 @@ func TestHTMLFiltersStayEscapedInCompat(t *testing.T) {
 		}
 		if again, err := e.Process("t.html", res.Rewritten); err != nil || again.Changed {
 			t.Errorf("%s: a second run changes the result to %s (%v)", src, again.Rewritten, err)
+		}
+	}
+}
+
+// TestHTMLFilterChoicesAreSafeAlone verifies that the output stays escaped if
+// only one of the rules for several HTML-generating filters makes its edits.
+func TestHTMLFilterChoicesAreSafeAlone(t *testing.T) {
+	t.Parallel()
+	const evil = "<script>"
+	for _, src := range []string{
+		`{{ a|linebreaks|urlize }}`,
+		`{{ a|urlize|linebreaks }}`,
+		`{{ a|urlize|linebreaks|lower }}`,
+		`{{ a|linebreaks|urlize + "" }}`,
+		`{% set q = a|urlize|linebreaks %}{{ q }}`,
+		`{% set q = a|linebreaks|lower|urlize|default:"-" %}{{ q }}`,
+		`{% firstof a|linebreaksbr|urlizetrunc:50 %}`,
+	} {
+		for _, compatRule := range []string{"linebreaks-autoescape", "urlize-autoescape"} {
+			ask := func(_ string, _ *syntax.Document, f Finding) (Decision, error) {
+				key := ChoiceV8
+				if f.RuleID == compatRule {
+					key = ChoiceCompat
+				}
+				for _, c := range f.Choices {
+					if c.Key == key {
+						return Decision{Kind: DecisionApply, Choice: c}, nil
+					}
+				}
+				return Decision{Kind: DecisionSkip}, nil
+			}
+			for _, tt := range []struct {
+				name string
+				opts Options
+				mode Mode
+			}{
+				{"only rule", Options{Autoescape: true, OnlyRules: []string{compatRule}}, ModeCompat},
+				{"mixed answers", Options{Autoescape: true}, ModeAsk},
+			} {
+				eng, err := NewEngine(DefaultRegistry(), tt.opts, tt.mode, ask)
+				if err != nil {
+					t.Fatal(err)
+				}
+				res, err := eng.Process("t.html", []byte(src))
+				if err != nil {
+					t.Fatal(err)
+				}
+				tpl, err := pongo2.FromBytes(res.Rewritten)
+				if err != nil {
+					t.Fatal(err)
+				}
+				out, err := tpl.Execute(pongo2.Context{"a": evil})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(out, evil) {
+					t.Errorf("%s with %s of %s: %s renders %s", src, tt.name, compatRule, res.Rewritten, out)
+				}
+			}
 		}
 	}
 }

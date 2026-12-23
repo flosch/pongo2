@@ -1435,22 +1435,11 @@ func buildHTMLGeneratingFilterPrompt(
 			Scope:   syntax.Span{Start: expr.Span.Start, End: fc.PipeSpan.Start},
 			Side:    SideClose,
 			Layer:   LayerExpr,
+			// The rules for the other filters have to see this |safe.
+			GuardSpan: expr.Span,
 		})
 	}
-	switch {
-	case hasEscapingFilter(expr.Filters[idx+1:]):
-		// The last one of these filters decides about the output.
-	case idx+1 < len(expr.Filters):
-		compatEdits = append(compatEdits, dropSafeEdit(expr, idx))
-	default:
-		compatEdits = append(compatEdits, Edit{
-			Span:    syntax.Span{Start: expr.Span.End, End: expr.Span.End},
-			NewText: "|escape",
-			Scope:   expr.Span,
-			Side:    SideClose,
-			Layer:   LayerExpr,
-		})
-	}
+	compatEdits = append(compatEdits, escapeResultEdits(expr, idx, true)...)
 	if len(compatEdits) == 0 {
 		return Finding{}, false
 	}
