@@ -643,7 +643,8 @@ func (v *Value) Contains(other *Value) bool {
 		mapValue := baseValue.MapIndex(mapKey)
 		return mapValue.IsValid()
 	case reflect.String:
-		return strings.Contains(baseValue.String(), other.String())
+		// Nothing is not a substring, although it converts to "".
+		return !other.IsNil() && strings.Contains(baseValue.String(), other.String())
 
 	case reflect.Slice, reflect.Array:
 		for i := 0; i < baseValue.Len(); i++ {

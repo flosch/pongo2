@@ -7,6 +7,10 @@
 - **`striptags` filter DoS**: Stop searching for `-->` once none remains in the value, eliminating the quadratic CPU usage on many unclosed `<!-- >` comments introduced in v8.1.0.
 - **Lexer DoS**: Merge text split by `{# #}` comments and empty `{% verbatim %}` blocks in linear time, eliminating quadratic CPU and memory usage on templates that repeat them.
 
+### Bug Fixes
+
+- **`in` operator**: Evaluate `undefined in "text"` to false; a missing variable was treated as the empty string, which every string contains.
+
 ## v8.1.0
 
 pongo2 v8.1.0 adds the interactive `pongo2 fix` subcommand to upgrade v6 templates to v8, hardens security and resource limits for untrusted templates and CLI data loaders, and fixes many bugs while keeping the library API and template behavior backwards-compatible with v8.0.1.
