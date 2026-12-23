@@ -34,6 +34,7 @@
 - **`pongo2 fix` (empty tags)**: Remove the whitespace that empty `{% filter %}` and `{% firstof %}` tags and unreachable branches trimmed together with them, so that the output stays the same, and do so for tags with `-` markers without a prompt.
 - **`pongo2 fix -w` (read-only files, hard links)**: Refuse to replace read-only files, and report if other hard links to a rewritten file keep the old content.
 - **`pongo2 fix` (`join`)**: Report `|join` where v6 used its raw text, i.e. in `{% cycle %}`, comparisons and in front of filters like `|upper`, `|slice` or `|length`, and offer edits that keep the v6 output, also for `{% firstof %}`.
+- **`pongo2 fix` (expressions)**: Keep the v6 result of ordered comparisons with a boolean, which chained comparisons such as `a < b < c` turn into, and of `%` with computed floats, and warn about floats that now equal integers (`1.0 == 1`) and about `-a * b` with values that may not be numbers.
 - **`escapeseq` filter**: Stop overestimating the size of escaped apostrophes against `MaxValueBytes`.
 - **`linenumbers` filter**: Keep safe input safe with `MaxValueBytes` set; it was escaped again.
 - **Subscripts**: Evaluate `list[x]` and `string[x]` to nothing if `x` is undefined or not a number; it returned the first item.

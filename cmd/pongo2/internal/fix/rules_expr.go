@@ -89,6 +89,20 @@ func exprRules() []Rule {
 			Check:    checkDivModZeroFloat,
 		},
 		{
+			ID:       "float-int-equality",
+			Category: categoryExpr,
+			Severity: SeverityWarn,
+			Summary:  "Warn on comparing floats with ==, != or 'in' where v8 no longer distinguishes 1.0 from 1",
+			Check:    checkFloatIntEquality,
+		},
+		{
+			ID:       "unary-minus-product",
+			Category: categoryExpr,
+			Severity: SeverityWarn,
+			Summary:  "Warn on -a * b where v8 fails if 'a' isn't a number because it negates 'a' instead of the product",
+			Check:    checkUnaryMinusProduct,
+		},
+		{
 			ID:       "range-var-shadow",
 			Category: categoryExpr,
 			Severity: SeverityWarn,
@@ -421,6 +435,10 @@ func checkChainedComparison(doc *syntax.Document, opts Options) []Finding {
 				Start: expr.Links[k].Right.Span.Start,
 				End:   expr.Span.End,
 			}
+			closing := ")"
+			if isOrderedOp(expr.Links[k].OpTok.Val) {
+				closing = ")|integer" // v6 compared booleans as 0, v8 never does.
+			}
 			compatEdits = append(compatEdits,
 				Edit{
 					Span:      syntax.Span{Start: sub.Start, End: sub.Start},
@@ -432,7 +450,7 @@ func checkChainedComparison(doc *syntax.Document, opts Options) []Finding {
 				},
 				Edit{
 					Span:      syntax.Span{Start: sub.End, End: sub.End},
-					NewText:   ")",
+					NewText:   closing,
 					Scope:     sub,
 					Side:      SideClose,
 					Layer:     LayerExpr,
@@ -447,7 +465,7 @@ func checkChainedComparison(doc *syntax.Document, opts Options) []Finding {
 			Severity: SeverityPrompt,
 			Span:     expr.Span,
 			Summary:  "Chained comparisons changed from right-associative (a op (b op c)) in v6 to Python-style chaining in v8.",
-			LongHelp: "In v6, 'a < b < c' and 'a == b in c' parsed right-associatively as 'a < (b < c)' and 'a == (b in c)'. In v8, they evaluate as '(a < b) and (b < c)' and '(a == b) and (b in c)'.",
+			LongHelp: "In v6, 'a < b < c' and 'a == b in c' parsed right-associatively as 'a < (b < c)' and 'a == (b in c)'. In v8, they evaluate as '(a < b) and (b < c)' and '(a == b) and (b in c)'. As v6 counted booleans as 0 in ordered comparisons, 'a < (b < c)' has to become 'a < (b < c)|integer'.",
 			Choices: []Choice{
 				{
 					Key:         ChoiceCompat,
@@ -794,18 +812,19 @@ func checkOrderedStringComparison(doc *syntax.Document, opts Options) []Finding 
 			}
 			left := relLinkLeft(expr, i)
 			right := expr.Links[i].Right
-			if isStringLikeExpr(left) || isStringLikeExpr(right) {
+			if isStringLikeExpr(left) || isStringLikeExpr(right) || syntax.IsProvablyBool(left) || syntax.IsProvablyBool(right) {
 				promptLinks[i] = true
 				if isFloatLiteralOrDecimalString(left) || isFloatLiteralOrDecimalString(right) {
 					preferFloat = true
 				}
-				if !isNumericForCoercion(left) && !seenTargets[left] {
-					seenTargets[left] = true
-					coerceTargets = append(coerceTargets, left)
-				}
-				if !isNumericForCoercion(right) && !seenTargets[right] {
-					seenTargets[right] = true
-					coerceTargets = append(coerceTargets, right)
+				hasString := isStringLikeExpr(left) || isStringLikeExpr(right)
+				for _, operand := range []*syntax.Expr{left, right} {
+					// Next to a boolean, |integer would truncate floats.
+					if seenTargets[operand] || isNumericForCoercion(operand) || (!hasString && !syntax.IsProvablyBool(operand)) {
+						continue
+					}
+					seenTargets[operand] = true
+					coerceTargets = append(coerceTargets, operand)
 				}
 			}
 		}
@@ -863,8 +882,8 @@ func checkOrderedStringComparison(doc *syntax.Document, opts Options) []Finding 
 				Category: categoryExpr,
 				Severity: SeverityPrompt,
 				Span:     expr.Span,
-				Summary:  "Ordered comparisons (<, <=, >, >=) compare strings lexically and return false for string-vs-number in v8.",
-				LongHelp: "In v6, ordered comparisons coerced strings and nil to integers ('10' > '9' was true; '5' < 9 was true). In v8, two strings compare lexically ('10' > '9' is false) and mixed string/number comparisons always return false.",
+				Summary:  "Ordered comparisons (<, <=, >, >=) compare strings lexically and return false for string-vs-number and booleans in v8.",
+				LongHelp: "In v6, ordered comparisons coerced strings, booleans and nil to integers ('10' > '9' was true; '5' < 9 was true; both true and false counted as 0). In v8, comparisons with a boolean are always false, two strings compare lexically ('10' > '9' is false) and mixed string/number comparisons always return false.",
 				Choices:  choices,
 			})
 		}
@@ -1069,18 +1088,19 @@ func checkDivModZeroFloat(doc *syntax.Document, opts Options) []Finding {
 			return
 		}
 
-		leftFloat := isFloatLiteral(expr.Left)
-		rightFloat := isFloatLiteral(expr.Right)
-		if !leftFloat && !rightFloat {
+		if !isProvablyFloat(expr.Left) && !isProvablyFloat(expr.Right) {
 			return
 		}
 
 		var compatEdits []Edit
-		if leftFloat {
-			compatEdits = append(compatEdits, appendFloatModIntEdits(wctx, expr.Left)...)
-		}
-		if rightFloat {
-			compatEdits = append(compatEdits, appendFloatModIntEdits(wctx, expr.Right)...)
+		for _, operand := range []*syntax.Expr{expr.Left, expr.Right} {
+			switch {
+			case isProvablyInt(operand):
+			case needsParensForFilter(operand):
+				compatEdits = append(compatEdits, appendFilterEdits(wctx, operand, "|integer")...)
+			default:
+				compatEdits = append(compatEdits, appendFloatModIntEdits(wctx, operand)...)
+			}
 		}
 
 		findings = append(findings, Finding{
@@ -1094,7 +1114,7 @@ func checkDivModZeroFloat(doc *syntax.Document, opts Options) []Finding {
 				{
 					Key:         ChoiceCompat,
 					Label:       "Truncate float operand(s) via |integer (preserve v6 integer modulo)",
-					Description: "Appends |integer to float literal operand(s) of '%'.",
+					Description: "Appends |integer to the operand(s) of '%' that may be floats.",
 					Edits:       compatEdits,
 				},
 				{
@@ -1139,9 +1159,123 @@ func allZeroDigits(s string) bool {
 	return true
 }
 
-func isFloatLiteral(e *syntax.Expr) bool {
+// isProvablyFloat reports whether e always evaluates to a float.
+func isProvablyFloat(e *syntax.Expr) bool {
 	u := syntax.UnwrapParens(e)
-	return u != nil && u.Kind == syntax.ExprFloat
+	if u == nil {
+		return false
+	}
+	if u.Kind == syntax.ExprFiltered && len(u.Filters) > 0 {
+		return u.Filters[len(u.Filters)-1].Name == "float"
+	}
+	switch u.Kind {
+	case syntax.ExprFloat:
+		return true
+	case syntax.ExprUnary, syntax.ExprNot:
+		return isProvablyFloat(u.Inner)
+	case syntax.ExprBinary:
+		return u.OpTok.Val != "%" && (isProvablyFloat(u.Left) && !isStringLikeExpr(u.Right) || isProvablyFloat(u.Right) && !isStringLikeExpr(u.Left))
+	default:
+		return false
+	}
+}
+
+// isProvablyInt reports whether e always evaluates to an integer.
+func isProvablyInt(e *syntax.Expr) bool {
+	u := syntax.UnwrapParens(e)
+	if u == nil {
+		return false
+	}
+	if u.Kind == syntax.ExprFiltered && len(u.Filters) > 0 {
+		last := u.Filters[len(u.Filters)-1].Name
+		return last == "integer" || last == "length" || last == "wordcount"
+	}
+	switch u.Kind {
+	case syntax.ExprInt:
+		return true
+	case syntax.ExprUnary:
+		return isProvablyInt(u.Inner)
+	case syntax.ExprBinary:
+		return isProvablyInt(u.Left) && isProvablyInt(u.Right)
+	default:
+		return false
+	}
+}
+
+// checkFloatIntEquality finds equality tests of a float with a value that may be
+// an integer.
+func checkFloatIntEquality(doc *syntax.Document, opts Options) []Finding {
+	var findings []Finding
+	check := func(left, right *syntax.Expr, span syntax.Span) {
+		if !mayEqualInt(left, right) && !mayEqualInt(right, left) {
+			return
+		}
+		findings = append(findings, Finding{
+			RuleID:   "float-int-equality",
+			Category: categoryExpr,
+			Severity: SeverityWarn,
+			Span:     span,
+			Summary:  "A float now equals an integer with the same value, e.g. 1.0 == 1.",
+			LongHelp: "In pongo2 v6, values of different number types were never equal, so 1.0 == 1 was false and 1.0 != 1 was true. In v8, numbers are compared by value.",
+		})
+	}
+	syntax.Walk(doc, syntax.WalkOptions{Autoescape: opts.Autoescape},
+		func(_ syntax.WalkContext, node *syntax.Node) {
+			if node.Kind == syntax.NodeTag && node.Tag != nil && node.Tag.IfEqual != nil {
+				check(node.Tag.IfEqual.Left, node.Tag.IfEqual.Right, node.Tag.OpenTag.Span)
+			}
+		},
+		func(_ syntax.WalkContext, expr *syntax.Expr) {
+			if expr.Kind != syntax.ExprRelChain {
+				return
+			}
+			for i, link := range expr.Links {
+				if !isOrderedOp(link.OpTok.Val) {
+					left := relLinkLeft(expr, i)
+					check(left, link.Right, syntax.Span{Start: left.Span.Start, End: link.Right.Span.End})
+				}
+			}
+		})
+	return findings
+}
+
+// mayEqualInt reports whether e is a float that can be a whole number and other
+// can be an integer.
+func mayEqualInt(e, other *syntax.Expr) bool {
+	u := syntax.UnwrapParens(e)
+	if !isProvablyFloat(u) || (u.Kind == syntax.ExprFloat && !allZeroDigits(u.FracTok.Val)) {
+		return false
+	}
+	return !isProvablyFloat(other) && !isStringLikeExpr(other) && !syntax.IsProvablyBool(other)
+}
+
+// checkUnaryMinusProduct finds products whose first factor has a sign and may
+// not be a number.
+func checkUnaryMinusProduct(doc *syntax.Document, opts Options) []Finding {
+	var findings []Finding
+	syntax.Walk(doc, syntax.WalkOptions{Autoescape: opts.Autoescape}, nil, func(_ syntax.WalkContext, expr *syntax.Expr) {
+		if expr.Kind != syntax.ExprBinary || !isProductOp(expr.OpTok.Val) {
+			return
+		}
+		first := expr.Left // in a * b * c, only a * b has the sign on its left
+		if first.Kind != syntax.ExprUnary || first.OpTok.Val != "-" || isObviouslyNumeric(first.Inner) {
+			return
+		}
+		findings = append(findings, Finding{
+			RuleID:   "unary-minus-product",
+			Category: categoryExpr,
+			Severity: SeverityWarn,
+			Span:     expr.Span,
+			Summary:  "'-' in front of a product is an execution error in v8 if the first factor isn't a number, e.g. undefined.",
+			LongHelp: "In pongo2 v6, -a * b was -(a * b), which is 0 if a is undefined or a string. In v8, '-' applies to a alone and fails with 'Negative sign on a non-number expression'. Write -(a * b) if a may be missing.",
+		})
+	})
+	return findings
+}
+
+// isProductOp reports whether op is a multiplicative operator.
+func isProductOp(op string) bool {
+	return op == "*" || op == "/" || op == "%"
 }
 
 func appendFloatModIntEdits(wctx syntax.WalkContext, e *syntax.Expr) []Edit {

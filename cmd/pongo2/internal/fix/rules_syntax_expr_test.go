@@ -2,6 +2,7 @@ package fix
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -764,7 +765,7 @@ func TestExprRules_RewritesAndIdempotency(t *testing.T) {
 			ruleID:       "chained-comparison",
 			mode:         ModeCompat,
 			src:          "{% if a < b < c %}ok{% endif %}",
-			want:         "{% if a < (b < c) %}ok{% endif %}",
+			want:         "{% if a < (b < c)|integer %}ok{% endif %}",
 			wantChanged:  true,
 			checkIdempot: true,
 		},
@@ -773,7 +774,7 @@ func TestExprRules_RewritesAndIdempotency(t *testing.T) {
 			ruleID:       "chained-comparison",
 			mode:         ModeCompat,
 			src:          "{% if a < b < c < d %}ok{% endif %}",
-			want:         "{% if a < (b < (c < d)) %}ok{% endif %}",
+			want:         "{% if a < (b < (c < d)|integer)|integer %}ok{% endif %}",
 			wantChanged:  true,
 			checkIdempot: true,
 		},
@@ -1637,5 +1638,71 @@ func TestLivePongo2V8Execution(t *testing.T) {
 				t.Errorf("rendered %q (from rewritten %q), want %q", got, string(res.Rewritten), tt.want)
 			}
 		})
+	}
+}
+
+// TestExprCompatKeepsV6Output verifies the rewrites of expressions whose value
+// changed, and that they render what pongo2 v6.0.0 and v6.1.0 rendered.
+func TestExprCompatKeepsV6Output(t *testing.T) {
+	t.Parallel()
+	ctx := pongo2.Context{"a": 1, "b": 2, "t": true, "fl": 2.5}
+	for _, tt := range []struct{ src, want, v6 string }{
+		{`{{ 0 >= a == b }}`, `{{ 0 >= (a == b)|integer }}`, `True`},
+		{`{{ 0 < a < b }}`, `{{ 0 < (a < b)|integer }}`, `False`},
+		{`{{ 3 > 2 > 1 == true }}`, `{{ 3 > (2 > (1 == true)|integer)|integer }}`, `True`},
+		{`{{ t == 1 < 2 }}`, `{{ t == (1 < 2) }}`, `True`},
+		{`{{ fl > (a == a) }}`, `{{ fl > (a == a)|integer }}`, `True`},
+		{`{{ true < 1 }}`, `{{ true|integer < 1 }}`, `True`},
+		{`{{ "3" > (a == b) }}`, `{{ "3"|integer > (a == b)|integer }}`, `True`},
+		{`{{ fl|float % 2 }}`, `{{ fl|float|integer % 2 }}`, `0`},
+		{`{{ (fl + 1.0) % 2 }}`, `{{ (fl + 1.0)|integer % 2 }}`, `1`},
+		{`{{ a * 1.5 % 2 }}`, `{{ (a * 1.5)|integer % 2 }}`, `1`},
+		{`{{ fl % 3.5 }}`, `{{ fl|integer % 3.5|integer }}`, `2`},
+		{`{{ -fl|float % 2 }}`, `{{ (-fl|float)|integer % 2 }}`, `0`},
+		{`{% firstof undef fl * 1.0 % 2 a %}`, `{% firstof (undef) (fl * 1.0)|integer % 2 a %}`, `1`},
+	} {
+		opts := Options{Autoescape: true, Verify: true}
+		res := runDefaultEngine(t, opts, ModeCompat, tt.src)
+		if got := string(res.Rewritten); got != tt.want {
+			t.Errorf("%s:\n got %s\nwant %s", tt.src, got, tt.want)
+			continue
+		}
+		if out := renderInPongo2V8(t, tt.want, ctx, nil); out != tt.v6 {
+			t.Errorf("%s renders %q, want the v6 output %q", tt.want, out, tt.v6)
+		}
+		if again := runDefaultEngine(t, opts, ModeCompat, tt.want); again.Changed {
+			t.Errorf("a second run changes %s to %s", tt.want, again.Rewritten)
+		}
+	}
+}
+
+// TestSilentValueChangesAreReported verifies the warnings for changes that can't
+// be fixed automatically and that similar templates don't cause any.
+func TestSilentValueChangesAreReported(t *testing.T) {
+	t.Parallel()
+	for ruleID, tests := range map[string]struct{ warn, quiet []string }{
+		"float-int-equality": {
+			warn: []string{
+				`{{ 1.0 == a }}`, `{{ a != 1.0 }}`, `{{ a|float == b }}`, `{{ (a * 2.0) == 2 }}`, `{{ a|float in l }}`,
+				`{% ifequal 1.0 a %}x{% endifequal %}`, `{% ifnotequal a|float b %}x{% endifnotequal %}`,
+			},
+			quiet: []string{
+				`{{ 1.5 == a }}`, `{{ a == 1 }}`, `{{ a|float == 1.0 }}`, `{{ a|float > 1 }}`, `{{ 1.0 == "1" }}`, `{{ 1.0 + "x" == a }}`,
+				`{% ifequal a 1 %}x{% endifequal %}`,
+			},
+		},
+		"unary-minus-product": {
+			warn:  []string{`{{ -a * 2 }}`, `{{ -a * b * 2 }}`, `{{ -a.b / 2 + 1 }}`},
+			quiet: []string{`{{ -2 * a }}`, `{{ -a + 2 }}`, `{{ -(a * 2) }}`, `{{ -a|integer * 2 }}`, `{{ 2 * a }}`},
+		},
+	} {
+		for wantWarning, srcs := range map[bool][]string{true: tests.warn, false: tests.quiet} {
+			for _, src := range srcs {
+				res := runDefaultEngine(t, Options{Autoescape: true, IncludeWarnings: true}, ModeCompat, src)
+				if got := slices.ContainsFunc(res.Warnings, func(f Finding) bool { return f.RuleID == ruleID }); got != wantWarning {
+					t.Errorf("%s: %s warning = %v, want %v", src, ruleID, got, wantWarning)
+				}
+			}
+		}
 	}
 }

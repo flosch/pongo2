@@ -294,7 +294,7 @@ func TestDefaultRegistry_CrossRuleComposition(t *testing.T) {
 		{
 			name:            "chained-comparison + ordered-string-comparison",
 			src:             `{% if a < b < "10" %}x{% endif %}`,
-			wantCompat:      `{% if a < (b|integer < "10"|integer) %}x{% endif %}`,
+			wantCompat:      `{% if a < (b|integer < "10"|integer)|integer %}x{% endif %}`,
 			wantV8:          `{% if a < b < "10" %}x{% endif %}`,
 			wantCompatRules: []string{"chained-comparison", "ordered-string-comparison"},
 			checkPass2Idemp: true,
@@ -1445,7 +1445,7 @@ func TestDefaultRegistry_P010_P011_P012_EdgeBehaviors(t *testing.T) {
 		if res.Aborted {
 			t.Fatalf("unexpected abort (prompts=%d)\noutput:\n%s", prompts, promptOut.String())
 		}
-		const want = `{% if a %}1{% elif x < (y < z) %}3{% else %}2{% endif %}`
+		const want = `{% if a %}1{% elif x < (y < z)|integer %}3{% else %}2{% endif %}`
 		if string(res.Rewritten) != want || prompts != 2 {
 			t.Errorf("got %q (prompts=%d), want %q (prompts=2)", string(res.Rewritten), prompts, want)
 		}
@@ -1463,13 +1463,13 @@ func TestDefaultRegistry_P010_P011_P012_EdgeBehaviors(t *testing.T) {
 				name:    "skip first then rewrite second",
 				src:     "{% if x < y < z %}first{% endif %}\n{% if a %}1{% else %}2{% elif x < y < z %}3{% endif %}\n",
 				answers: "s\n2\n1\n",
-				want:    "{% if x < y < z %}first{% endif %}\n{% if a %}1{% elif x < (y < z) %}3{% else %}2{% endif %}\n",
+				want:    "{% if x < y < z %}first{% endif %}\n{% if a %}1{% elif x < (y < z)|integer %}3{% else %}2{% endif %}\n",
 			},
 			{
 				name:    "rewrite first deferred then skip second",
 				src:     "{% if a %}1{% else %}2{% elif x < y < z %}3{% endif %}\n{% if x < y < z %}second{% endif %}\n",
 				answers: "2\ns\n1\n",
-				want:    "{% if a %}1{% elif x < (y < z) %}3{% else %}2{% endif %}\n{% if x < y < z %}second{% endif %}\n",
+				want:    "{% if a %}1{% elif x < (y < z)|integer %}3{% else %}2{% endif %}\n{% if x < y < z %}second{% endif %}\n",
 			},
 		}
 		for _, tc := range cases {
