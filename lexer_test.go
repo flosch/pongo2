@@ -1,6 +1,7 @@
 package pongo2
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -113,19 +114,27 @@ func TestLexerMergesSplitHTML(t *testing.T) {
 		{"trimmed verbatim blocks", "a {%- verbatim %}{% endverbatim -%} ", "a"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			const n = 100000
-			input := strings.Repeat(tt.unit, n)
-			start := time.Now()
-			tokens, err := lex("<string>", input)
-			elapsed := time.Since(start)
-			if err != nil {
-				t.Fatalf("lex: %v", err)
+			// lexTime returns the shortest of three times to lex n units.
+			lexTime := func(n int) time.Duration {
+				input := strings.Repeat(tt.unit, n)
+				best := time.Duration(math.MaxInt64)
+				for range 3 {
+					start := time.Now()
+					tokens, err := lex("<string>", input)
+					best = min(best, time.Since(start))
+					if err != nil {
+						t.Fatalf("lex: %v", err)
+					}
+					if len(tokens) != 1 || tokens[0].Val != strings.Repeat(tt.want, n) {
+						t.Fatalf("got %d tokens, want the merged text in one", len(tokens))
+					}
+				}
+				return best
 			}
-			if len(tokens) != 1 || tokens[0].Val != strings.Repeat(tt.want, n) {
-				t.Errorf("got %d tokens, want the merged text in one", len(tokens))
-			}
-			if elapsed > 250*time.Millisecond {
-				t.Errorf("lexing took %v (> 250ms); quadratic merge", elapsed)
+			// Eight times the input takes about 8 times as long, or 64 times if quadratic.
+			small, large := lexTime(12500), lexTime(100000)
+			if large > 25*small {
+				t.Errorf("lexing 8 times the input took %v instead of %v; quadratic merge", large, small)
 			}
 		})
 	}
