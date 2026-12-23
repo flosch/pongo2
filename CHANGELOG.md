@@ -33,6 +33,7 @@
 - **Named arguments and string indexes**: Look up named macro arguments in constant time and index strings without copying them, eliminating quadratic CPU and memory usage.
 - **`pongo2 fix` escaping**: Stop `-mode=compat` from turning escaped output into raw HTML. In v6, `|safe` on a value stored with `{% set %}` or `{% with %}` or passed to an include or macro had no effect; the new rule `safe-binding` and the rules for `join`, `linebreaks`, `urlize`, `truncate*_html` and `escape` now keep such values escaped instead of adding `|safe` where they are rendered.
 - **`pongo2 -root ""`**: Reject an empty `-root`, for example from an unset shell variable, instead of silently turning the confinement off.
+- **`pongo2` command (YAML directive DoS)**: Reject YAML data with more than 100 directives, whose handling takes quadratic time.
 
 ### Bug Fixes
 

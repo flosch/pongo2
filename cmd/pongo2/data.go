@@ -25,6 +25,8 @@ import (
 const maxXMLDepth = 10000
 
 const (
+	// maxYAMLDirectives caps the directives in front of the first YAML document.
+	maxYAMLDirectives = 100
 	// maxYAMLDepth caps YAML nesting depth when walking parsed yaml.Node trees.
 	maxYAMLDepth = 10000
 	// maxYAMLNodeFloor and maxYAMLNodeMultiplier cap total expanded nodes
@@ -247,6 +249,9 @@ func normalizeJSON(v any) any {
 // enforcing alias-expansion budgets and O(K) hash-map duplicate-key checks
 // instead of yaml/v3's O(K^2) mapping unique-key loop.
 func decodeYAML(src []byte) (map[string]any, error) {
+	if err := checkYAMLDirectives(src); err != nil {
+		return nil, err
+	}
 	var doc yaml.Node
 	if err := yaml.Unmarshal(src, &doc); err != nil {
 		return nil, err //nolint:wrapcheck // The message already starts with "yaml: ".
@@ -259,6 +264,32 @@ func decodeYAML(src []byte) (map[string]any, error) {
 		return nil, err
 	}
 	return toMap(v)
+}
+
+// checkYAMLDirectives limits the %TAG directives in front of the first
+// document, each of which yaml/v3 compares with all previous ones.
+func checkYAMLDirectives(src []byte) error {
+	if bytes.HasPrefix(src, []byte{0xFE, 0xFF}) || bytes.HasPrefix(src, []byte{0xFF, 0xFE}) {
+		src = bytes.ReplaceAll(src[2:], []byte{0}, nil) // UTF-16
+	}
+	src = bytes.TrimPrefix(src, []byte("\uFEFF"))
+	directives := 0
+	for line := range bytes.FieldsFuncSeq(src, isYAMLBreak) {
+		switch {
+		case line[0] == '%':
+			if directives++; directives > maxYAMLDirectives {
+				return fmt.Errorf("yaml: more than %d directives", maxYAMLDirectives)
+			}
+		case line[0] != '#' && len(bytes.TrimSpace(line)) > 0 && bytes.TrimSpace(line)[0] != '#':
+			return nil
+		}
+	}
+	return nil
+}
+
+// isYAMLBreak reports whether r ends a line in YAML.
+func isYAMLBreak(r rune) bool {
+	return r == '\n' || r == '\r' || r == '\u0085' || r == '\u2028' || r == '\u2029'
 }
 
 type yamlBudget struct {
