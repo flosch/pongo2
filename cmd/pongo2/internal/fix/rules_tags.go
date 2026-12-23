@@ -34,7 +34,7 @@ func tagRules() []Rule {
 			ID:       "for-loop-scope",
 			Category: categoryTag,
 			Severity: SeverityWarn,
-			Summary:  "Warn on {% for k, v %} nil-shadowing on slices/strings and outer forloop scope inside {% empty %}",
+			Summary:  "Warn on {% for k, v %} nil-shadowing on slices/strings outer forloop scope inside {% empty %} and {% ifchanged %} in nested loops",
 			Check:    checkForLoopScope,
 		},
 		{
@@ -280,6 +280,17 @@ func checkDeprecatedSSI(doc *syntax.Document, opts Options) []Finding {
 func checkForLoopScope(doc *syntax.Document, opts Options) []Finding {
 	var findings []Finding
 	syntax.Walk(doc, syntax.WalkOptions{Autoescape: opts.Autoescape}, func(ctx syntax.WalkContext, node *syntax.Node) {
+		if node.Kind == syntax.NodeTag && node.Tag != nil && node.Tag.Kind == syntax.TagIfChanged && ctx.LoopDepth > 1 {
+			findings = append(findings, Finding{
+				RuleID:   "for-loop-scope",
+				Category: categoryTag,
+				Severity: SeverityWarn,
+				Span:     node.Tag.OpenTag.Span,
+				Summary:  "In v8, {% ifchanged %} in a nested {% for %} starts anew whenever the inner loop does.",
+				LongHelp: "In pongo2 v6, {% ifchanged %} compared the first iteration of the inner loop with the last one of its previous run. " +
+					"In v8, as in Django, the first iteration of every run of the inner loop counts as changed.",
+			})
+		}
 		if node.Kind != syntax.NodeTag || node.Tag == nil || node.Tag.Kind != syntax.TagFor || node.Tag.For == nil {
 			return
 		}
