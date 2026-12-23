@@ -626,14 +626,24 @@ func tagChildNodeLists(tag *syntax.TagNode) [][]*syntax.Node {
 // Rule 3: join-autoescape (FILT-02)
 // ---------------------------------------------------------------------------
 
+// checkJoinAutoescape finds |join filters whose value v8 escapes differently.
 func checkJoinAutoescape(doc *syntax.Document, opts Options) []Finding {
 	var findings []Finding
-	usedPerNode := make(map[*syntax.Node]map[string]bool)
-	var docIdents map[string]bool
+	names := sepNames{doc: doc, usedPerNode: make(map[*syntax.Node]map[string]bool)}
 
 	syntax.Walk(doc, syntax.WalkOptions{Autoescape: opts.Autoescape}, nil,
 		func(wctx syntax.WalkContext, expr *syntax.Expr) {
-			if !wctx.Autoescape || expr.Kind != syntax.ExprFiltered || len(expr.Filters) < 2 {
+			if !wctx.Autoescape || expr.Kind != syntax.ExprFiltered || len(expr.Filters) == 0 {
+				return
+			}
+			var enclosing *syntax.Node
+			if len(wctx.ParentNodes) > 0 {
+				enclosing = wctx.ParentNodes[len(wctx.ParentNodes)-1]
+			}
+
+			role := roleOf(wctx, expr)
+			if join, ok := findRawJoin(wctx, role, expr); ok {
+				findings = append(findings, buildRawJoinFinding(wctx, enclosing, expr, join, &names))
 				return
 			}
 
@@ -641,7 +651,10 @@ func checkJoinAutoescape(doc *syntax.Document, opts Options) []Finding {
 			if !ok {
 				return
 			}
-			bound := roleOf(wctx, expr) == roleBound
+			bound := role == roleBound
+			if bound && v6RenderedRaw(wctx, expr, expr.Filters) {
+				return // The |safe keeps the output raw as in v6.
+			}
 			if bound && (wctx.InTag != syntax.TagSet || !exprMayContainHTML(expr.Filters[joinIdx].Arg)) {
 				findings = append(findings, buildJoinBoundFinding(expr))
 				return
@@ -664,10 +677,6 @@ func checkJoinAutoescape(doc *syntax.Document, opts Options) []Finding {
 			}
 
 			// Subcase A: separator is a literal with HTML metacharacters or a dynamic expression.
-			var enclosing *syntax.Node
-			if len(wctx.ParentNodes) > 0 {
-				enclosing = wctx.ParentNodes[len(wctx.ParentNodes)-1]
-			}
 			if betweenDropsSafe && isKnownSafeSepVar(doc, wctx.ParentNodes, enclosing, joinFC.Arg) {
 				// Separator is already bound to a safe value and trailing |safe is needed after a safe-dropping filter.
 				return
@@ -677,17 +686,17 @@ func checkJoinAutoescape(doc *syntax.Document, opts Options) []Finding {
 
 			switch {
 			case enclosing != nil && enclosing.Kind == syntax.NodeVariable:
-				sepVar := allocTempSepName(enclosing, wctx.BoundVars, nil, usedPerNode)
+				sepVar := names.inVariable(enclosing, wctx.BoundVars)
 				findings = append(findings, buildJoinVarNodeFinding(enclosing, expr, joinFC, safeFC, rawArg, sepVar, hasSafeseq, betweenDropsSafe))
-			case enclosing != nil && enclosing.Kind == syntax.NodeTag && enclosing.Tag != nil && enclosing.Tag.Kind == syntax.TagSet:
-				if docIdents == nil {
-					docIdents = collectDocIdents(doc)
-				}
-				sepVar := allocTempSepName(enclosing, wctx.BoundVars, docIdents, usedPerNode)
+			case enclosing != nil && enclosing.Kind == syntax.NodeTag && enclosing.Tag != nil &&
+				(enclosing.Tag.Kind == syntax.TagSet || enclosing.Tag.Kind == syntax.TagFirstof):
+				sepVar := names.beforeTag(enclosing, wctx.BoundVars)
 				f := buildJoinSetNodeFinding(enclosing, expr, joinFC, safeFC, rawArg, sepVar, hasSafeseq, betweenDropsSafe)
 				if bound {
 					// Raw output would not be compatible: v6 escaped the variable.
 					f.Choices[1] = buildJoinBoundFinding(expr).Choices[0]
+				} else {
+					addFirstofJoinEdits(wctx, expr, joinIdx, safeIdx, betweenDropsSafe, f.Choices)
 				}
 				findings = append(findings, f)
 			default:
@@ -952,19 +961,19 @@ func buildJoinSetNodeFinding(
 		Category: escapeCategory,
 		Severity: SeverityPrompt,
 		Span:     expr.Span,
-		Summary:  fmt.Sprintf("|join:%s|safe inside {%% set %%} now HTML-escapes the separator and untrusted items in v8.", rawArg),
-		LongHelp: fmt.Sprintf("Because {%% with %%} scopes {%% set %%} inside a child context, this rewrite binds {%% set %s = %s|safe %%} immediately before the assignment so the joined string stays marked safe when rendered later.", sepVar, rawArg),
+		Summary:  fmt.Sprintf("|join:%s|safe now HTML-escapes the separator and untrusted items in v8.", rawArg),
+		LongHelp: fmt.Sprintf("Because {%% with %%} scopes {%% set %%} inside a child context, this rewrite binds {%% set %s = %s|safe %%} immediately before the tag so the joined string stays marked safe.", sepVar, rawArg),
 		Choices: []Choice{
 			{
 				Key:         ChoiceV8,
-				Label:       fmt.Sprintf("Bind {%% set %s = %s|safe %%} before assignment and escape items (recommended, XSS-safe)", sepVar, rawArg),
+				Label:       fmt.Sprintf("Bind {%% set %s = %s|safe %%} before the tag and escape items (recommended, XSS-safe)", sepVar, rawArg),
 				Description: "Keeps the separator unescaped while HTML-escaping untrusted items and returning a safe string.",
 				Edits:       v8Edits,
 			},
 			{
 				Key:         ChoiceCompat,
 				Label:       fmt.Sprintf("Bind {%% set %s = %s|safe %%} and add |safeseq (keep raw items and separator safe for later output)", sepVar, rawArg),
-				Description: "Marks string items and separator safe so the assigned value stays unescaped when rendered later.",
+				Description: "Marks string items and separator safe so the value stays unescaped when rendered.",
 				Edits:       compatEdits,
 			},
 			{
