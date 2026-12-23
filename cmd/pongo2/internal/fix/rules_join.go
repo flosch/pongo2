@@ -200,13 +200,12 @@ func buildRawJoinFinding(wctx syntax.WalkContext, node *syntax.Node, expr *synta
 	return finding
 }
 
-// dropsSafe reports whether the first of filters besides |safe always returns an
-// unsafe value.
+// dropsSafe reports whether the first of filters besides |safe is known to
+// return an unsafe value for every input.
 func dropsSafe(filters []syntax.FilterCall) bool {
 	for _, fc := range filters {
 		if fc.Name != "safe" {
-			kind := classifyFilterSafety(fc.Name)
-			return kind == filterDropsSafe || kind == filterConditionalUpper
+			return neverReturnsSafe(fc.Name)
 		}
 	}
 	return false

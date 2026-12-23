@@ -141,7 +141,11 @@ func safeMaySurvive(filters []syntax.FilterCall) bool {
 			if fc.Name != "safe" {
 				return false
 			}
-		case filterDropsSafe, filterAlwaysSafe, filterConditionalUpper:
+		case filterDropsSafe, filterConditionalUpper:
+			if neverReturnsSafe(fc.Name) {
+				return false
+			}
+		case filterAlwaysSafe:
 			return false
 		default:
 			return false
