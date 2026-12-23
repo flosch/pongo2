@@ -657,7 +657,7 @@ func (set *TemplateSet) fromFileLoadedBy(tpl *Template, filename string, shareab
 	if err != nil {
 		return nil, err
 	}
-	if shareable && tpl.compile != nil && !sub.boundToLoading {
+	if shareable && tpl.compile != nil {
 		tpl.compile.parsed[resolvedName] = sub
 	}
 	return sub, nil

@@ -2,10 +2,14 @@ package pongo2
 
 import (
 	"bytes"
+	"fmt"
+	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
+	"time"
 )
 
 func TestTemplateExecuteWriter(t *testing.T) {
@@ -393,4 +397,53 @@ func TestExtendsIncludeNoCrossBranchLeakOrRace(t *testing.T) {
 			t.Errorf("got %q, want %q", got, "CHILD|BASE")
 		}
 	})
+}
+
+// TestRecursiveIncludeDiamondParsesLinearly ensures templates that include one
+// of their ancestors are parsed once, not once per path leading to them.
+func TestRecursiveIncludeDiamondParsesLinearly(t *testing.T) {
+	const depth = 30
+	files := fstest.MapFS{}
+	for i := range depth {
+		next := (i + 1) % depth
+		files[fmt.Sprintf("t%d", i)] = &fstest.MapFile{Data: fmt.Appendf(nil,
+			`%d{%% if n > %d %%}{%% include "t%d" with n=n-1 %%}{%% if 0 %%}{%% include "t%d" %%}{%% endif %%}{%% endif %%}`, i%10, 0, next, next)}
+	}
+	loader := &openCountingLoader{TemplateLoader: NewFSLoader(files)}
+	set := NewSet("recursive-diamond", loader)
+	done := make(chan error, 1)
+	go func() {
+		tpl, err := set.FromFile("t0")
+		if err == nil {
+			var out string
+			out, err = tpl.Execute(Context{"n": depth + 2})
+			if want := strings.Repeat("0123456789", 3) + "012"; err == nil && out != want {
+				err = fmt.Errorf("got %q, want %q", out, want)
+			}
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("parsing did not finish; exponential include parsing")
+	}
+	if n := loader.gets.Load(); n > 3*depth {
+		t.Errorf("loader opened %d files, want at most %d", n, 3*depth)
+	}
+}
+
+// openCountingLoader counts the files opened through a TemplateLoader.
+type openCountingLoader struct {
+	TemplateLoader
+	gets atomic.Int64
+}
+
+// Get opens path and counts it.
+func (l *openCountingLoader) Get(path string) (io.Reader, error) {
+	l.gets.Add(1)
+	return l.TemplateLoader.Get(path)
 }

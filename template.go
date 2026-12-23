@@ -123,11 +123,6 @@ type Template struct {
 	// templates must not be bound as standalone static {% include %} targets.
 	extendsParent bool
 
-	// boundToLoading reports whether parsing this template (or one of its
-	// sub-templates) bound an include directly to a different in-flight ancestor,
-	// making it unsafe to memoize in compile.parsed.
-	boundToLoading bool
-
 	// parseDepth tracks the parser's active nesting depth while this template
 	// is being parsed so sub-templates loaded via include/import/ssi share the
 	// caller's maxParseDepth budget.

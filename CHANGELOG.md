@@ -6,6 +6,7 @@
 
 - **`striptags` filter DoS**: Stop searching for `-->` once none remains in the value, eliminating the quadratic CPU usage on many unclosed `<!-- >` comments introduced in v8.1.0.
 - **Lexer DoS**: Merge text split by `{# #}` comments and empty `{% verbatim %}` blocks in linear time, eliminating quadratic CPU and memory usage on templates that repeat them.
+- **Recursive include DoS**: Parse templates that include one of their ancestors once instead of once per path, eliminating the exponential parse time introduced in v8.1.0.
 
 ### Bug Fixes
 
