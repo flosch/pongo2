@@ -742,12 +742,7 @@ func (vr *variableResolver) resolvePartByType(
 func (vr *variableResolver) resolveIntIndex(current reflect.Value, part *variablePart) (reflect.Value, bool, error) {
 	switch current.Kind() {
 	case reflect.String:
-		// For strings, return the character (rune) at the index (Django-compatible behavior)
-		runes := []rune(current.String())
-		if part.i >= 0 && len(runes) > part.i {
-			return reflect.ValueOf(string(runes[part.i])), false, nil
-		}
-		return reflect.Value{}, true, nil
+		return resolveStringIndex(current.String(), part.i)
 	case reflect.Array, reflect.Slice:
 		if part.i >= 0 && current.Len() > part.i {
 			return current.Index(part.i), false, nil
@@ -757,6 +752,16 @@ func (vr *variableResolver) resolveIntIndex(current reflect.Value, part *variabl
 		return reflect.Value{}, false, fmt.Errorf("can't access an index on type %s (variable %s)",
 			current.Kind().String(), vr.String())
 	}
+}
+
+// resolveStringIndex resolves an index access on a string to the character
+// (rune) at the index, like Django.
+func resolveStringIndex(s string, i int) (reflect.Value, bool, error) {
+	r, ok := runeAt(s, i)
+	if !ok {
+		return reflect.Value{}, true, nil
+	}
+	return reflect.ValueOf(string(r)), false, nil
 }
 
 // resolveIdentifier resolves a field or map key access by name.
@@ -810,13 +815,7 @@ func (vr *variableResolver) resolveSubscript(
 
 	switch current.Kind() {
 	case reflect.String:
-		// For strings, return the character (rune) at the index (Django-compatible behavior)
-		runes := []rune(current.String())
-		si := sv.Integer()
-		if si >= 0 && len(runes) > si {
-			return reflect.ValueOf(string(runes[si])), false, nil
-		}
-		return reflect.Value{}, true, nil
+		return resolveStringIndex(current.String(), sv.Integer())
 	case reflect.Array, reflect.Slice:
 		si := sv.Integer()
 		if si >= 0 && current.Len() > si {
@@ -1481,11 +1480,12 @@ variableLoop:
 // parseCallArguments parses the comma-separated arguments of a function call
 // into part, up to and including the closing bracket.
 func (p *Parser) parseCallArguments(part *variablePart) error {
+	names := make(map[string]bool)
 	for p.Match(TokenSymbol, ")") == nil {
 		if p.Remaining() == 0 {
 			return p.Error("Unexpected EOF, expected function call argument list.", p.lastToken)
 		}
-		if err := p.parseCallArgument(part); err != nil {
+		if err := p.parseCallArgument(part, names); err != nil {
 			return err
 		}
 		if p.Match(TokenSymbol, ")") != nil {
@@ -1499,8 +1499,9 @@ func (p *Parser) parseCallArguments(part *variablePart) error {
 }
 
 // parseCallArgument parses one positional or name=value argument of a
-// function call into part; named arguments must come last, like in Jinja2.
-func (p *Parser) parseCallArgument(part *variablePart) error {
+// function call into part; named arguments must come last, like in Jinja2, and
+// have a name that is not in names yet.
+func (p *Parser) parseCallArgument(part *variablePart, names map[string]bool) error {
 	nameToken := p.PeekType(TokenIdentifier)
 	if nameToken == nil || p.PeekN(1, TokenSymbol, "=") == nil {
 		if len(part.namedArgs) > 0 {
@@ -1513,11 +1514,10 @@ func (p *Parser) parseCallArgument(part *variablePart) error {
 		part.callingArgs = append(part.callingArgs, expr)
 		return nil
 	}
-	for _, arg := range part.namedArgs {
-		if arg.name == nameToken.Val {
-			return p.Error(fmt.Sprintf("Named argument '%s' given more than once.", nameToken.Val), nameToken)
-		}
+	if names[nameToken.Val] {
+		return p.Error(fmt.Sprintf("Named argument '%s' given more than once.", nameToken.Val), nameToken)
 	}
+	names[nameToken.Val] = true
 	p.ConsumeN(2)
 	expr, err := p.ParseExpression()
 	if err != nil {

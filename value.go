@@ -601,15 +601,29 @@ func (v *Value) Index(i int) *Value {
 		item := valueFromReflect(rv.Index(i))
 		return &item
 	case reflect.String:
-		runes := []rune(rv.String())
-		if i < 0 || i >= len(runes) {
+		r, ok := runeAt(rv.String(), i)
+		if !ok {
 			return valueEmpty
 		}
-		return AsValue(string(runes[i]))
+		return AsValue(string(r))
 	default:
 		logf("Value.Index() not available for type: %s\n", rv.Kind().String())
 		return valueNil
 	}
+}
+
+// runeAt returns the character at index i of s, if there is one.
+func runeAt(s string, i int) (rune, bool) {
+	if i < 0 || i >= len(s) {
+		return 0, false
+	}
+	for _, r := range s {
+		if i == 0 {
+			return r, true
+		}
+		i--
+	}
+	return 0, false
 }
 
 // Contains checks whether the underlying value (which must be of type struct, map,
