@@ -2,6 +2,7 @@ package fix
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -1397,16 +1398,6 @@ func joinsUnsafeItems(filters []syntax.FilterCall) bool {
 	return false
 }
 
-// escapesLast reports whether |escape or |e is the last filter besides |safe.
-func escapesLast(filters []syntax.FilterCall) bool {
-	for i := len(filters) - 1; i >= 0; i-- {
-		if name := filters[i].Name; name != "safe" {
-			return name == "escape" || name == "e"
-		}
-	}
-	return false
-}
-
 // buildHTMLGeneratingFilterPrompt builds the shared Prompt finding for
 // linebreaks/linebreaksbr and urlize/urlizetrunc filter calls under autoescape ON.
 func buildHTMLGeneratingFilterPrompt(
@@ -1702,6 +1693,16 @@ func truncateHTMLBehaviorWarning(fc syntax.FilterCall) Finding {
 // Rule 7: escape-double-escape (FILT-12)
 // ---------------------------------------------------------------------------
 
+// lastEscape returns the index of the last |escape or |e in filters, or -1.
+func lastEscape(filters []syntax.FilterCall) int {
+	for i, fc := range slices.Backward(filters) {
+		if fc.Name == "escape" || fc.Name == "e" {
+			return i
+		}
+	}
+	return -1
+}
+
 func checkEscapeDoubleEscape(doc *syntax.Document, opts Options) []Finding {
 	var findings []Finding
 	syntax.Walk(doc, syntax.WalkOptions{Autoescape: opts.Autoescape}, nil,
@@ -1712,7 +1713,7 @@ func checkEscapeDoubleEscape(doc *syntax.Document, opts Options) []Finding {
 
 			role := roleOf(wctx, expr)
 			if role == roleBound {
-				if evalFilterChainSafety(expr.Base, expr.Filters).safe && escapesLast(expr.Filters) {
+				if i := lastEscape(expr.Filters); i >= 0 && safeMaySurvive(expr.Filters[i+1:]) {
 					findings = append(findings, Finding{
 						RuleID:   "escape-double-escape",
 						Category: escapeCategory,
@@ -1775,13 +1776,7 @@ func checkEscapeDoubleEscape(doc *syntax.Document, opts Options) []Finding {
 			if containsSafe(expr) {
 				return
 			}
-			escIdx := -1
-			for i := len(expr.Filters) - 1; i >= 0; i-- {
-				if expr.Filters[i].Name == "escape" || expr.Filters[i].Name == "e" {
-					escIdx = i
-					break
-				}
-			}
+			escIdx := lastEscape(expr.Filters)
 			if escIdx < 0 || !safeMaySurvive(expr.Filters[escIdx+1:]) {
 				return
 			}

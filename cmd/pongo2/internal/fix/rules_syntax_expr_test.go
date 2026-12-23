@@ -1695,6 +1695,23 @@ func TestSilentValueChangesAreReported(t *testing.T) {
 			warn:  []string{`{{ -a * 2 }}`, `{{ -a * b * 2 }}`, `{{ -a.b / 2 + 1 }}`},
 			quiet: []string{`{{ -2 * a }}`, `{{ -a + 2 }}`, `{{ -(a * 2) }}`, `{{ -a|integer * 2 }}`, `{{ 2 * a }}`},
 		},
+		"for-loop-scope": {
+			warn: []string{
+				`{% for i in l %}{% for j in l %}{% ifchanged a %}x{% endifchanged %}{% endfor %}{% endfor %}`,
+				`{% for i in l %}{% for j in l %}{% ifchanged %}x{% endifchanged %}{% endfor %}{% endfor %}`,
+			},
+			quiet: []string{
+				`{% for i in l %}{% ifchanged a %}x{% endifchanged %}{% endfor %}`,
+				`{% for i in l %}{% ifchanged a %}x{% endifchanged %}{% for j in l %}y{% endfor %}{% endfor %}`,
+			},
+		},
+		"escape-double-escape": {
+			warn: []string{
+				`{% set q = s|escape|slice:":3" %}{{ q }}`, `{% with q=s|e|default:"-" %}{{ q }}{% endwith %}`,
+				`{% macro m(q=s|escape|addslashes) %}{{ q }}{% endmacro %}`,
+			},
+			quiet: []string{`{% set q = s|escape|upper %}{{ q }}`, `{% set q = s|escape|length %}{{ q }}`},
+		},
 	} {
 		for wantWarning, srcs := range map[bool][]string{true: tests.warn, false: tests.quiet} {
 			for _, src := range srcs {
