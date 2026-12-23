@@ -1191,8 +1191,9 @@ func (v *Value) EqualValueTo(other *Value) bool {
 }
 
 // compareValuesLess defines a strict weak ordering for template sorting:
-// numbers precede non-numbers, integers compare accurately, NaN precedes finite floats,
-// and non-numbers compare lexicographically by string representation.
+// numbers precede times, which precede all others; integers compare accurately,
+// NaN precedes finite floats, times compare chronologically, and others compare
+// lexicographically by string representation.
 func compareValuesLess(vi, vj *Value) bool {
 	ni, nj := vi.IsNumber(), vj.IsNumber()
 	if ni != nj {
@@ -1210,6 +1211,13 @@ func compareValuesLess(vi, vj *Value) bool {
 			return false
 		}
 		return fi < fj
+	}
+	ti, tj := vi.IsTime(), vj.IsTime()
+	if ti != tj {
+		return ti
+	}
+	if ti && tj {
+		return vi.Time().Before(vj.Time())
 	}
 	return vi.String() < vj.String()
 }

@@ -1232,3 +1232,29 @@ func TestIntegerArithmeticBeyondInt(t *testing.T) {
 		t.Error("big / 0 must fail")
 	}
 }
+
+// TestSortTimesAcrossZones verifies that times are sorted by the moment.
+func TestSortTimesAcrossZones(t *testing.T) {
+	base := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	early := base.In(time.FixedZone("east", 10*3600))
+	late := base.Add(time.Hour).In(time.FixedZone("west", -10*3600))
+	ctx := Context{
+		"times": []time.Time{late, early},
+		"rows":  []map[string]any{{"at": late, "n": "late"}, {"at": early, "n": "early"}},
+		"mixed": []any{"text", late, 5, early},
+	}
+	for src, want := range map[string]string{
+		`{% for x in times sorted %}{{ x|date:"15:04" }} {% endfor %}`:                                                           "22:00 03:00 ",
+		`{% for x in times reversed sorted %}{{ x|date:"15:04" }} {% endfor %}`:                                                  "03:00 22:00 ",
+		`{% for r in rows|dictsort:"at" %}{{ r.n }} {% endfor %}`:                                                                "early late ",
+		`{% for x in mixed sorted %}{% if x == 5 or x == "text" %}{{ x }}{% else %}{{ x|date:"15:04" }}{% endif %} {% endfor %}`: "5 22:00 03:00 text ",
+	} {
+		tpl, err := FromString(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := tpl.Execute(ctx); err != nil || got != want {
+			t.Errorf("%s = %q (%v), want %q", src, got, err, want)
+		}
+	}
+}
