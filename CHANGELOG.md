@@ -36,6 +36,7 @@
 - **`pongo2` command (YAML directive DoS)**: Reject YAML data with more than 100 directives, whose handling takes quadratic time.
 - **`pongo2` command (terminal escapes)**: Show control and text-direction characters from templates and file names as visible symbols in prompts, messages and diffs on a terminal, so that a template can't hide or fake what a prompt is about.
 - **`pongo2 fix` (performance)**: Process templates with many findings, set variables, macros or long lines in about linear instead of quadratic time.
+- **`json_script` filter DoS**: Reject data that contains itself several times at once instead of following every path through it.
 
 ### Bug Fixes
 

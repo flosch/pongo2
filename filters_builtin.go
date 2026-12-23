@@ -4407,7 +4407,7 @@ func unwrapForJSON(v any, depth int, budget *int) (any, error) {
 		return nil, consumeJSONBudget(budget, 4)
 	}
 	if depth > maxRenderDepth {
-		return v, consumeJSONBudget(budget, 1)
+		return nil, fmt.Errorf("json: the value contains itself or nests more than %d levels", maxRenderDepth)
 	}
 	switch x := v.(type) {
 	case *Value:

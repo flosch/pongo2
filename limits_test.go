@@ -1237,3 +1237,32 @@ func TestManyNamedArguments(t *testing.T) {
 		t.Errorf("took %v (> 1s); quadratic argument lookup", elapsed)
 	}
 }
+
+// TestJSONScriptCyclicData verifies that data that contains itself several
+// times is rejected quickly.
+func TestJSONScriptCyclicData(t *testing.T) {
+	t.Parallel()
+	m := map[string]any{}
+	m["a"], m["b"] = m, m
+	l := make([]any, 2)
+	l[0], l[1] = l, l
+	for name, v := range map[string]any{"map": m, "list": l} {
+		tpl, err := pongo2.FromString(`{{ v|json_script }}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := tpl.Execute(pongo2.Context{"v": v})
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Errorf("%s: Execute() must fail", name)
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatalf("%s: Execute() doesn't end", name)
+		}
+	}
+}
