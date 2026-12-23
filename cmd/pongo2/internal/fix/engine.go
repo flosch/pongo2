@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sort"
 
 	"github.com/flosch/pongo2/cmd/pongo2/internal/syntax"
 )
@@ -118,7 +119,7 @@ type orderedFinding struct {
 }
 
 type passOutcome struct {
-	edits            []Edit
+	edits            editSet
 	applied          []AppliedFinding
 	warnings         []Finding
 	skipped          []Finding
@@ -179,18 +180,18 @@ func (e *Engine) Process(filename string, src []byte) (Result, error) {
 		finalHasUnfixedSyntax = outcome.hasUnfixedSyntax
 		res.Applied = append(res.Applied, outcome.applied...)
 
-		if len(outcome.edits) == 0 {
+		if len(outcome.edits.all) == 0 {
 			break
 		}
 
-		next, err := ApplyEdits(current, outcome.edits)
+		next, err := ApplyEdits(current, outcome.edits.all)
 		if err != nil {
 			return Result{}, fmt.Errorf("apply edits to %s: %w", filename, err)
 		}
-		sortedEdits := slices.Clone(outcome.edits)
+		sortedEdits := slices.Clone(outcome.edits.all)
 		slices.SortStableFunc(sortedEdits, compareEdits)
-		fileNoOp = translateSkipDecisionMap(fileNoOp, sortedEdits)
-		recordedNoOp = translateSkipBoolMap(recordedNoOp, sortedEdits)
+		fileNoOp = translateSkipMap(fileNoOp, sortedEdits)
+		recordedNoOp = translateSkipMap(recordedNoOp, sortedEdits)
 		current = next
 	}
 
@@ -338,7 +339,7 @@ func (e *Engine) handleAutoFinding(doc *syntax.Document, finding Finding, out *p
 	if len(finding.AutoEdits) == 0 {
 		return
 	}
-	if EditsConflict(out.edits, finding.AutoEdits) {
+	if out.edits.conflicts(finding.AutoEdits) {
 		out.deferred = true
 		return
 	}
@@ -346,7 +347,7 @@ func (e *Engine) handleAutoFinding(doc *syntax.Document, finding Finding, out *p
 	if pos.Line == 0 {
 		pos = doc.Lines.Pos(finding.Span.Start)
 	}
-	out.edits = append(out.edits, finding.AutoEdits...)
+	out.edits.add(finding.AutoEdits)
 	out.applied = append(out.applied, AppliedFinding{
 		RuleID:   finding.RuleID,
 		Category: finding.Category,
@@ -413,7 +414,7 @@ func (e *Engine) handleAskPrompt(
 	recordedNoOp map[skipKey]bool,
 	out *passOutcome,
 ) error {
-	if findingConflictsWithPending(finding, out.edits) {
+	if findingConflictsWithPending(finding, &out.edits) {
 		out.deferred = true
 		return nil
 	}
@@ -523,7 +524,7 @@ func queueChoice(
 	out *passOutcome,
 ) {
 	if len(ch.Edits) > 0 {
-		if EditsConflict(out.edits, ch.Edits) {
+		if out.edits.conflicts(ch.Edits) {
 			out.deferred = true
 			return
 		}
@@ -531,7 +532,7 @@ func queueChoice(
 		if pos.Line == 0 {
 			pos = doc.Lines.Pos(finding.Span.Start)
 		}
-		out.edits = append(out.edits, ch.Edits...)
+		out.edits.add(ch.Edits)
 		out.applied = append(out.applied, AppliedFinding{
 			RuleID:    finding.RuleID,
 			Category:  finding.Category,
@@ -543,7 +544,7 @@ func queueChoice(
 		return
 	}
 
-	if spanTouchesAccepted(finding.Span, out.edits) {
+	if spanTouchesAccepted(finding.Span, &out.edits) {
 		out.deferred = true
 		return
 	}
@@ -587,23 +588,23 @@ func selectV8Choice(choices []Choice) (Choice, bool) {
 	return Choice{}, false
 }
 
-func findingConflictsWithPending(finding Finding, accepted []Edit) bool {
-	if len(accepted) == 0 {
+func findingConflictsWithPending(finding Finding, accepted *editSet) bool {
+	if len(accepted.all) == 0 {
 		return false
 	}
 	if spanTouchesAccepted(finding.Span, accepted) {
 		return true
 	}
 	for _, ch := range finding.Choices {
-		if len(ch.Edits) > 0 && EditsConflict(accepted, ch.Edits) {
+		if len(ch.Edits) > 0 && accepted.conflicts(ch.Edits) {
 			return true
 		}
 	}
 	return false
 }
 
-func spanTouchesAccepted(sp syntax.Span, accepted []Edit) bool {
-	for _, e := range accepted {
+func spanTouchesAccepted(sp syntax.Span, accepted *editSet) bool {
+	for e := range accepted.near(sp) {
 		if !e.Span.IsEmpty() && e.Span.Overlaps(sp) {
 			return true
 		}
@@ -625,62 +626,28 @@ func makeSkipKey(src []byte, finding Finding) skipKey {
 	}
 }
 
-func translateSkipDecisionMap(m map[skipKey]Decision, sortedEdits []Edit) map[skipKey]Decision {
+// translateSkipMap moves the keys of m to their positions after sortedEdits and
+// drops those whose text was edited.
+func translateSkipMap[V any](m map[skipKey]V, sortedEdits []Edit) map[skipKey]V {
 	if len(m) == 0 {
 		return m
 	}
-	next := make(map[skipKey]Decision, len(m))
+	// shifts[i] is by how much the first i edits move the text after them.
+	shifts := make([]int, len(sortedEdits)+1)
+	for i, e := range sortedEdits {
+		shifts[i+1] = shifts[i] + len(e.NewText) - e.Span.Len()
+	}
+	next := make(map[skipKey]V, len(m))
 	for k, v := range m {
-		if sp, ok := translateSpan(k.span, sortedEdits); ok {
-			k.span = sp
-			next[k] = v
-		}
-	}
-	return next
-}
-
-func translateSkipBoolMap(m map[skipKey]bool, sortedEdits []Edit) map[skipKey]bool {
-	if len(m) == 0 {
-		return m
-	}
-	next := make(map[skipKey]bool, len(m))
-	for k, v := range m {
-		if sp, ok := translateSpan(k.span, sortedEdits); ok {
-			k.span = sp
-			next[k] = v
-		}
-	}
-	return next
-}
-
-func translateSpan(sp syntax.Span, sortedEdits []Edit) (syntax.Span, bool) {
-	newStart := sp.Start
-	newEnd := sp.End
-	for _, ed := range sortedEdits {
-		if !ed.Span.IsEmpty() {
-			switch {
-			case ed.Span.End <= sp.Start:
-				delta := len(ed.NewText) - ed.Span.Len()
-				newStart += delta
-				newEnd += delta
-			case ed.Span.Start >= sp.End:
-			default:
-				return syntax.Span{}, false
-			}
+		before := sort.Search(len(sortedEdits), func(i int) bool { return sortedEdits[i].Span.End > k.span.Start })
+		if before < len(sortedEdits) && sortedEdits[before].Span.Start < k.span.End {
 			continue
 		}
-		pos := ed.Span.Start
-		switch {
-		case pos <= sp.Start:
-			delta := len(ed.NewText)
-			newStart += delta
-			newEnd += delta
-		case pos < sp.End:
-			return syntax.Span{}, false
-		default:
-		}
+		k.span.Start += shifts[before]
+		k.span.End += shifts[before]
+		next[k] = v
 	}
-	return syntax.Span{Start: newStart, End: newEnd}, true
+	return next
 }
 
 func spanText(src []byte, span syntax.Span) string {

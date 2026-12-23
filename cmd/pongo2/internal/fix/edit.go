@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"iter"
 	"slices"
 
 	"github.com/flosch/pongo2/cmd/pongo2/internal/syntax"
@@ -240,14 +241,71 @@ func ApplyEdits(src []byte, edits []Edit) ([]byte, error) {
 //     SideReplace edit (preventing prefix hijacking such as unary '-' vs '('), or
 //   - either edit's non-empty GuardSpan is touched or overlapped by the other's Span.
 func EditsConflict(a, b []Edit) bool {
-	for _, x := range a {
-		for _, y := range b {
+	var accepted editSet
+	accepted.add(a)
+	return accepted.conflicts(b)
+}
+
+// editBucketBytes is the size of the source regions editSet indexes edits by.
+const editBucketBytes = 64
+
+// editSet is a list of edits that finds those near a source position fast.
+type editSet struct {
+	all     []Edit
+	buckets map[int][]int // indexes of the edits that touch each region
+}
+
+// add appends edits to s.
+func (s *editSet) add(edits []Edit) {
+	if s.buckets == nil {
+		s.buckets = make(map[int][]int)
+	}
+	for _, e := range edits {
+		sp := e.extent()
+		for b := sp.Start / editBucketBytes; b <= sp.End/editBucketBytes; b++ {
+			s.buckets[b] = append(s.buckets[b], len(s.all))
+		}
+		s.all = append(s.all, e)
+	}
+}
+
+// near returns at least all edits in s whose extent touches sp.
+func (s *editSet) near(sp syntax.Span) iter.Seq[Edit] {
+	first, last := sp.Start/editBucketBytes, sp.End/editBucketBytes
+	if last-first >= len(s.all) {
+		return slices.Values(s.all)
+	}
+	return func(yield func(Edit) bool) {
+		for b := first; b <= last; b++ {
+			for _, i := range s.buckets[b] {
+				if !yield(s.all[i]) {
+					return
+				}
+			}
+		}
+	}
+}
+
+// conflicts reports whether any of edits conflicts with one in s.
+func (s *editSet) conflicts(edits []Edit) bool {
+	for _, y := range edits {
+		for x := range s.near(y.extent()) {
 			if editsConflictPair(x, y) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// extent returns the source range that e changes or guards.
+func (e Edit) extent() syntax.Span {
+	sp := e.Span
+	if !e.GuardSpan.IsEmpty() {
+		sp.Start = min(sp.Start, e.GuardSpan.Start)
+		sp.End = max(sp.End, e.GuardSpan.End)
+	}
+	return sp
 }
 
 func editsConflictPair(x, y Edit) bool {
