@@ -35,6 +35,7 @@
 - **Subscripts**: Evaluate `list[x]` and `string[x]` to nothing if `x` is undefined or not a number; it returned the first item.
 - **Large unsigned integers**: Calculate with `uint64` values beyond the range of `int` exactly instead of clamping them, so that `n % 10` or `n - 1` are correct.
 - **Sorting times**: Sort times by the moment instead of their text in `sorted` loops, `dictsort` and map keys, which was wrong across time zones.
+- **`cycle ... as name`**: Use the variable like its current value in comparisons, calculations, conditions, function calls, `ifchanged`, `json_script` and attribute access; `{% if name == "odd" %}` was never true.
 
 ## v8.1.0
 

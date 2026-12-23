@@ -362,6 +362,9 @@ func (vr *variableResolver) resolveVal(ctx *ExecutionContext) (Value, error) {
 			isSafe = false
 			var isNil bool
 			var err error
+			if current = unwrapCycle(current); !current.IsValid() {
+				return Value{}, nil
+			}
 			current, methodKind, isNil, err = vr.resolveNextPart(ctx, current, part)
 			if err != nil {
 				return Value{}, err
