@@ -381,16 +381,19 @@ func runFixFiles(eng *fix.Engine, plan fixPlan, stdout, stderr io.Writer) error 
 		changedFiles   int
 		needsChanges   int
 		aborted        bool
+		failed         []error // files that could not be fixed
 	)
 
 	for _, target := range targets {
 		if plan.writeInPlace && target.isSymlink {
-			return fmt.Errorf("refusing to overwrite symlink %s; pass the target path instead", target.path)
+			failed = append(failed, fmt.Errorf("refusing to overwrite symlink %s; pass the target path instead", target.path))
+			continue
 		}
 
 		src, skipReason, err := readTemplateFile(target)
 		if err != nil {
-			return err
+			failed = append(failed, err)
+			continue
 		}
 		if skipReason != "" {
 			_, _ = fmt.Fprintf(stderr, "skipping %s: %s\n", target.path, skipReason)
@@ -400,7 +403,12 @@ func runFixFiles(eng *fix.Engine, plan fixPlan, stdout, stderr io.Writer) error 
 		processedFiles++
 		res, err := eng.Process(target.path, src)
 		if err != nil {
-			return fmt.Errorf("fix %s: %w", target.path, err)
+			err = fmt.Errorf("fix %s: %w", target.path, err)
+			failed = append(failed, err)
+			if errors.Is(err, fix.ErrPromptRequired) {
+				break // The other files would need one as well.
+			}
+			continue
 		}
 		if res.Aborted {
 			aborted = true
@@ -426,7 +434,8 @@ func runFixFiles(eng *fix.Engine, plan fixPlan, stdout, stderr io.Writer) error 
 		case plan.writeInPlace:
 			if res.Changed {
 				if err := writeFileAtomic(target.path, src, res.Rewritten); err != nil {
-					return err
+					failed = append(failed, err)
+					continue
 				}
 				changedFiles++
 			}
@@ -448,7 +457,14 @@ func runFixFiles(eng *fix.Engine, plan fixPlan, stdout, stderr io.Writer) error 
 		}
 	}
 
-	return finishFixFiles(plan, processedFiles, changedFiles, needsChanges, aborted, stderr)
+	err = finishFixFiles(plan, processedFiles, changedFiles, needsChanges, aborted, stderr)
+	if len(failed) > 0 {
+		if err != nil && !errors.Is(err, errChangesNeeded) {
+			failed = append(failed, err)
+		}
+		return errors.Join(failed...)
+	}
+	return err
 }
 
 // writeDiff writes the changes to the file at path as a diff to stdout, without

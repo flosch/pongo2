@@ -1517,3 +1517,34 @@ func TestFixWave5CLIRegressions(t *testing.T) {
 		}
 	})
 }
+
+// TestFixContinuesAfterFailedFiles verifies that a file that can't be fixed is
+// reported without keeping the others from being processed.
+func TestFixContinuesAfterFailedFiles(t *testing.T) {
+	files := map[string]string{
+		"a.html": "{% if %}",
+		"b.html": "{{ x|safe|upper }}",
+		"c.html": "{{ ",
+		"d.html": "{{ z|safe|upper }}",
+	}
+	dir, stdout, _, err := runInDir(t, files, "", "fix", "-mode=compat", "-w", ".")
+	if err == nil || !strings.Contains(err.Error(), "a.html") || !strings.Contains(err.Error(), "c.html") {
+		t.Fatalf("run() = %q, error = %v, want errors for a.html and c.html", stdout, err)
+	}
+	if code := exitCode(err, io.Discard); code != 1 {
+		t.Errorf("exit status = %d, want 1", code)
+	}
+	for name, want := range map[string]string{"a.html": files["a.html"], "b.html": "{{ x|upper|safe }}", "d.html": "{{ z|upper|safe }}"} {
+		if got := readFileText(t, filepath.Join(dir, name)); got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+
+	_, _, stderr, err := runInDir(t, files, "", "fix", "-mode=compat", "-check", ".")
+	if code := exitCode(err, io.Discard); code != 1 {
+		t.Errorf("-check: exit status = %d, want 1 as not all files could be checked", code)
+	}
+	if !strings.Contains(stderr, "2 file(s) need changes") {
+		t.Errorf("-check: stderr = %q, want both other files", stderr)
+	}
+}
