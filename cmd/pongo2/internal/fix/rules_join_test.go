@@ -169,3 +169,42 @@ func TestRawJoinInMacroDefault(t *testing.T) {
 		t.Errorf("got %s with warnings %+v, want one for join-autoescape", res.Rewritten, res.Warnings)
 	}
 }
+
+// TestPassThroughFiltersStayEscapedInCompat verifies that values v6 escaped stay
+// escaped if a later filter returns its input, and with it the safe flag, as it is.
+func TestPassThroughFiltersStayEscapedInCompat(t *testing.T) {
+	t.Parallel()
+	set := pongo2.NewSet("pass-through", pongo2.DefaultLoader)
+	if err := set.RegisterFilter("same", func(in, _ *pongo2.Value) (*pongo2.Value, error) { return in, nil }); err != nil {
+		t.Fatal(err)
+	}
+	for _, src := range []string{
+		`{{ l|join:","|# }}`,
+		`{{ l|join:","|# + s }}`,
+		`{{ l|join:"<br>"|upper|# }}`,
+		`{% firstof l|join:","|# %}`,
+		`{% set q = l|join:","|# %}{{ q }}`,
+		`{% set q = l|join:","|safe|# %}{{ q }}`,
+		`{% set q = s|safe|# %}{{ q }}`,
+		`{% with q=s|safe|lower|# %}{{ q }}{% endwith %}`,
+		`{% macro m(a) %}{{ a }}{% endmacro %}{{ m(s|safe|#) }}`,
+		`{% set q = s|urlize|# %}{{ q }}`,
+		`{{ s|linebreaks|# }}`,
+	} {
+		for _, filter := range []string{"same", "get_digit:1", "random|same"} {
+			in := strings.ReplaceAll(src, "#", filter)
+			res := runDefaultEngine(t, Options{Autoescape: true, Verify: true}, ModeCompat, in)
+			tpl, err := set.FromBytes(res.Rewritten)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := tpl.Execute(pongo2.Context{"l": []string{"<", "<"}, "s": "<<"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(out, "<") {
+				t.Errorf("%s: %s renders raw %q", in, res.Rewritten, out)
+			}
+		}
+	}
+}

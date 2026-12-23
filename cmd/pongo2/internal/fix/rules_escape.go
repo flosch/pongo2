@@ -154,6 +154,18 @@ func classifyFilterSafety(name string) filterSafetyKind {
 	}
 }
 
+// neverReturnsSafe reports whether name is a built-in filter that returns an
+// unsafe value for every input; other filters may return a safe input as it is.
+func neverReturnsSafe(name string) bool {
+	switch name {
+	case "date", "divisibleby", "float", "integer", "length", "length_is", "pluralize",
+		"stringformat", "time", "timesince", "timeuntil", "upper", "urlencode", "wordcount", "yesno":
+		return true
+	default:
+		return false
+	}
+}
+
 func stepFilterSafety(cur filterSafetyState, fc syntax.FilterCall, inFilterTag bool) filterSafetyState {
 	switch classifyFilterSafety(fc.Name) {
 	case filterAlwaysSafe:
