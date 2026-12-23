@@ -359,9 +359,10 @@ When prompting on stderr in `-mode=ask`, enter one of:
   32 MiB are skipped with a notice during directory walks and rejected for
   explicit file arguments or stdin.
 - `-w` writes through a temporary file in the same directory, preserves file
-  permissions, refuses to overwrite symlinks, leaves unchanged files untouched,
-  and verifies rewritten templates parse cleanly in v8 before replacing disk
-  contents.
+  permissions, refuses to overwrite symlinks and read-only files, leaves
+  unchanged files untouched, and verifies rewritten templates parse cleanly in
+  v8 before replacing disk contents. Other hard links to a rewritten file keep
+  the old content, which is reported.
 
 ### Examples
 

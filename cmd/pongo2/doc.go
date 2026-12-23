@@ -47,10 +47,10 @@
 // bytes, line endings, comments, and verbatim blocks. By default, file and
 // directory arguments run in safe dry-run mode and print unified diffs to
 // stdout; pass -w to rewrite files atomically in place (preserving permissions
-// and refusing symlinks), -check to exit with status 3 when changes, pending
-// prompts, or skipped prompts remain, or -o to write a single rewritten
-// template to a file (or "-" for stdout). Passing "-" reads one template from
-// stdin.
+// and refusing symlinks and read-only files), -check to exit with status 3 when
+// changes, pending prompts, or skipped prompts remain, or -o to write a single
+// rewritten template to a file (or "-" for stdout). Passing "-" reads one
+// template from stdin.
 //
 // Unlike render mode, "pongo2 fix" defaults -autoescape to true to match the
 // pongo2 library default; pass -autoescape=false if autoescaping is disabled.

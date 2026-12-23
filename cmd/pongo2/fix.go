@@ -433,9 +433,13 @@ func runFixFiles(eng *fix.Engine, plan fixPlan, stdout, stderr io.Writer) error 
 			}
 		case plan.writeInPlace:
 			if res.Changed {
-				if err := writeFileAtomic(target.path, src, res.Rewritten); err != nil {
+				linked, err := writeFileAtomic(target.path, src, res.Rewritten)
+				if err != nil {
 					failed = append(failed, err)
 					continue
+				}
+				if linked {
+					_, _ = fmt.Fprintf(stderr, "%s: other hard links to this file keep the old content\n", target.path)
 				}
 				changedFiles++
 			}
@@ -668,19 +672,27 @@ func writeFindingList(stderr io.Writer, label string, lines *syntax.LineIndex, k
 }
 
 // writeFileAtomic replaces the content of path with data unless the file no
-// longer contains orig.
-func writeFileAtomic(path string, orig, data []byte) error {
+// longer contains orig or is read-only, and reports whether other hard links to
+// the old file remain.
+func writeFileAtomic(path string, orig, data []byte) (linked bool, err error) {
 	fi, err := os.Lstat(path)
 	if err != nil {
-		return fmt.Errorf("stat %s: %w", path, err)
+		return false, fmt.Errorf("stat %s: %w", path, err)
 	}
 	if fi.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("refusing to overwrite symlink %s; pass the target path instead", path)
+		return false, fmt.Errorf("refusing to overwrite symlink %s; pass the target path instead", path)
 	}
+
+	// Replacing the file only needs a writable directory.
+	f, err := os.OpenFile(path, os.O_WRONLY, 0) //nolint:gosec // the user asked to rewrite this file
+	if err != nil {
+		return false, fmt.Errorf("refusing to overwrite read-only file: %w", err)
+	}
+	_ = f.Close()
 
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".pongo2-fix-*")
 	if err != nil {
-		return fmt.Errorf("create temp file for %s: %w", path, err)
+		return false, fmt.Errorf("create temp file for %s: %w", path, err)
 	}
 	tmpPath := tmp.Name()
 	committed := false
@@ -692,31 +704,31 @@ func writeFileAtomic(path string, orig, data []byte) error {
 
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("write temp file for %s: %w", path, err)
+		return false, fmt.Errorf("write temp file for %s: %w", path, err)
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("sync temp file for %s: %w", path, err)
+		return false, fmt.Errorf("sync temp file for %s: %w", path, err)
 	}
 	if err := tmp.Chmod(fi.Mode().Perm()); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("chmod temp file for %s: %w", path, err)
+		return false, fmt.Errorf("chmod temp file for %s: %w", path, err)
 	}
 	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close temp file for %s: %w", path, err)
+		return false, fmt.Errorf("close temp file for %s: %w", path, err)
 	}
 	current, err := os.ReadFile(path) //nolint:gosec // the user asked to rewrite this file
 	if err != nil {
-		return fmt.Errorf("read %s: %w", path, err)
+		return false, fmt.Errorf("read %s: %w", path, err)
 	}
 	if !bytes.Equal(current, orig) {
-		return fmt.Errorf("%s was changed while it was being fixed; run the command again", path)
+		return false, fmt.Errorf("%s was changed while it was being fixed; run the command again", path)
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
-		return fmt.Errorf("replace %s: %w", path, err)
+		return false, fmt.Errorf("replace %s: %w", path, err)
 	}
 	committed = true
-	return nil
+	return hasHardLinks(fi), nil
 }
 
 func parseExtFilter(raw []string, explicit bool) (extFilter, error) {
