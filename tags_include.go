@@ -64,13 +64,16 @@ func (ctx *ExecutionContext) copyVariablesFor(tpl *Template) (Context, error) {
 	vars := make(Context, len(ctx.Public)+len(ctx.Private))
 	vars.Update(ctx.Public)
 	for k, v := range ctx.Private {
-		if k == "block" || k == "pongo2" {
-			continue
+		if k != "block" && k != "pongo2" {
+			vars[k] = v
 		}
-		if _, isMacro := v.(macroFunc); isMacro && hasExportedMacro(tpl, k) {
-			continue
+	}
+	for cur := tpl; cur != nil; cur = cur.parent {
+		for name := range cur.exportedMacros {
+			if _, isMacro := vars[name].(macroFunc); isMacro {
+				delete(vars, name)
+			}
 		}
-		vars[k] = v
 	}
 	return vars, nil
 }
@@ -99,15 +102,6 @@ func (node *tagIncludeNode) buildIncludeContext(ctx *ExecutionContext, includedT
 		includeCtx[key] = val
 	}
 	return includeCtx, nil
-}
-
-func hasExportedMacro(tpl *Template, name string) bool {
-	for cur := tpl; cur != nil; cur = cur.parent {
-		if _, ok := cur.exportedMacros[name]; ok {
-			return true
-		}
-	}
-	return false
 }
 
 // Execute renders the included template with the appropriate context.
