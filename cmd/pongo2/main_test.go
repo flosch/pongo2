@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -931,16 +932,19 @@ func TestDecodeYAMLLinearKeysAndDuplicates(t *testing.T) {
 		}
 		measure := func(n int) time.Duration {
 			src := build(n)
-			start := time.Now()
-			m, err := decodeYAML(src)
-			elapsed := time.Since(start)
-			if err != nil {
-				t.Fatalf("decodeYAML(%d): %v", n, err)
+			fastest := time.Duration(math.MaxInt64) // the least disturbed by other processes
+			for range 5 {
+				start := time.Now()
+				m, err := decodeYAML(src)
+				fastest = min(fastest, time.Since(start))
+				if err != nil {
+					t.Fatalf("decodeYAML(%d): %v", n, err)
+				}
+				if len(m) != n {
+					t.Fatalf("len(m) = %d, want %d", len(m), n)
+				}
 			}
-			if len(m) != n {
-				t.Fatalf("len(m) = %d, want %d", len(m), n)
-			}
-			return elapsed
+			return fastest
 		}
 		// Warm up once, then compare 4x key growth: O(K) scales ~4x while O(K^2) scales ~16x.
 		_ = measure(500)
