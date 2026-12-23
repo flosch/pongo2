@@ -4027,6 +4027,13 @@ func filterFilesizeformat(in *Value, param *Value) (*Value, error) {
 		}
 	} else if rv := in.getResolvedValue(); rv.IsValid() && rv.CanUint() {
 		size = float64(rv.Uint())
+	} else if rv.Kind() == reflect.String {
+		unsignedSize, err := strconv.ParseUint(strings.TrimPrefix(rv.String(), "+"), 10, 64)
+		if err == nil {
+			size = float64(unsignedSize)
+		} else {
+			size = float64(in.Integer())
+		}
 	} else {
 		size = float64(in.Integer())
 	}
