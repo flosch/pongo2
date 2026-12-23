@@ -172,6 +172,9 @@ func runRender(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		fs.Usage()
 		return errUsage
 	}
+	if cfg.root == "" && isFlagSet(fs, "root") {
+		return errors.New("-root: the directory must not be empty")
+	}
 	if cfg.sandbox {
 		applySandbox(fs, &cfg)
 	}
@@ -260,6 +263,13 @@ func stoppedAtTerminator(fs *flag.FlagSet, consumed []string) bool {
 		i++
 	}
 	return false
+}
+
+// isFlagSet reports whether the flag name was given on the command line.
+func isFlagSet(fs *flag.FlagSet, name string) bool {
+	set := false
+	fs.Visit(func(f *flag.Flag) { set = set || f.Name == name })
+	return set
 }
 
 // applySandbox turns on the -sandbox restrictions in cfg: its bans add to the
