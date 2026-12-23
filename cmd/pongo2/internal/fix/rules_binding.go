@@ -65,6 +65,19 @@ func roleOf(wctx syntax.WalkContext, expr *syntax.Expr) exprRole {
 	}
 }
 
+// isMacroArg reports whether the visited expression expr is an argument of a
+// call or an operand of one.
+func isMacroArg(wctx syntax.WalkContext, expr *syntax.Expr) bool {
+	child := expr
+	for _, parent := range slices.Backward(wctx.ParentExprs) {
+		if parent.Kind == syntax.ExprVar {
+			return isCallArg(parent, child)
+		}
+		child = parent
+	}
+	return false
+}
+
 // isCallArg reports whether arg is an argument of a call in the variable v.
 func isCallArg(v, arg *syntax.Expr) bool {
 	for i := range v.Parts {
@@ -80,6 +93,15 @@ func isCallArg(v, arg *syntax.Expr) bool {
 		}
 	}
 	return false
+}
+
+// v6RenderedRaw reports whether pongo2 v6 rendered the value of expr with the
+// given filters without escaping it, although it lacks a |safe at the output.
+func v6RenderedRaw(wctx syntax.WalkContext, expr *syntax.Expr, filters []syntax.FilterCall) bool {
+	if wctx.InTag == syntax.TagFirstof || isMacroArg(wctx, expr) || roleOf(wctx, expr) == roleOperand {
+		return false // v6 ignored or lost the safe flag of the value.
+	}
+	return v6ResultSafe(filters)
 }
 
 // v6ResultSafe reports whether pongo2 v6 marked the value of the filter chain
@@ -102,8 +124,11 @@ func v6ResultSafe(filters []syntax.FilterCall) bool {
 // |safe followed by filters.
 func safeMaySurvive(filters []syntax.FilterCall) bool {
 	for _, fc := range filters {
+		if fc.Name == "join" {
+			continue // The items of a safe value stay safe.
+		}
 		switch classifyFilterSafety(fc.Name) {
-		case filterPreservesSafe, filterConditionalSlice, filterConditionalDefault:
+		case filterPreservesSafe, filterConditionalSlice, filterConditionalDefault, filterDropsSafeContainer:
 		case filterConditionalAdd:
 			if fc.Arg == nil || syntax.UnwrapParens(fc.Arg).Kind != syntax.ExprVar {
 				return false
@@ -116,13 +141,63 @@ func safeMaySurvive(filters []syntax.FilterCall) bool {
 			if fc.Name != "safe" {
 				return false
 			}
-		case filterDropsSafe, filterAlwaysSafe, filterConditionalUpper, filterDropsSafeContainer:
+		case filterDropsSafe, filterAlwaysSafe, filterConditionalUpper:
 			return false
 		default:
 			return false
 		}
 	}
 	return true
+}
+
+// inputNeedsNoSafe reports whether the input of the filter at idx is already
+// safe or a literal that |safe has no effect on.
+func inputNeedsNoSafe(expr *syntax.Expr, idx int) bool {
+	if evalFilterChainSafety(expr.Base, expr.Filters[:idx]).safe {
+		return true
+	}
+	onlySafe := !slices.ContainsFunc(expr.Filters[:idx], func(fc syntax.FilterCall) bool { return fc.Name != "safe" })
+	return onlySafe && isNonStringLiteral(expr.Base)
+}
+
+// dropSafeFormat is the |stringformat argument that only drops the safe flag.
+const dropSafeFormat = "%s"
+
+// dropSafeEdit returns the edit that drops the safe flag of the result of the
+// HTML-generating filter at idx, so that the output is escaped as in v6.
+func dropSafeEdit(expr *syntax.Expr, idx int) Edit {
+	end := expr.Filters[idx].Span.End
+	return Edit{
+		Span:    syntax.Span{Start: end, End: end},
+		NewText: `|stringformat:"` + dropSafeFormat + `"`,
+		Scope:   expr.Span,
+		Side:    SideClose,
+		Layer:   LayerExpr,
+	}
+}
+
+// marksValueSafe reports whether filters have a |safe that isn't only for the
+// input of an HTML-generating filter.
+func marksValueSafe(filters []syntax.FilterCall) bool {
+	for i, fc := range filters {
+		if fc.Name == "safe" && !marksOnlyInputSafe(filters[i+1:]) {
+			return true
+		}
+	}
+	return false
+}
+
+// marksOnlyInputSafe reports whether filters, which can follow a |safe, have an
+// HTML-generating filter with the one that dropSafeEdit adds.
+func marksOnlyInputSafe(filters []syntax.FilterCall) bool {
+	for i := range filters[:max(len(filters)-1, 0)] {
+		if hasEscapingFilter(filters[i:i+1]) && filters[i+1].Name == "stringformat" {
+			if format, ok := syntax.IsStringLiteral(filters[i+1].Arg); ok && format == dropSafeFormat {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // containsSafe reports whether e applies |safe, also inside of parentheses and
@@ -137,7 +212,7 @@ func containsSafe(e *syntax.Expr) bool {
 	case syntax.ExprBinary:
 		return containsSafe(e.Left) || containsSafe(e.Right)
 	case syntax.ExprFiltered:
-		return hasSafeFilterAfter(e.Filters, -1) || containsSafe(e.Base)
+		return marksValueSafe(e.Filters) || containsSafe(e.Base)
 	case syntax.ExprLogicChain, syntax.ExprNot, syntax.ExprRelChain, syntax.ExprUnary,
 		syntax.ExprVar, syntax.ExprString, syntax.ExprInt, syntax.ExprFloat, syntax.ExprBool, syntax.ExprList:
 		return false
@@ -190,7 +265,7 @@ func checkSafeBinding(doc *syntax.Document, opts Options) []Finding {
 				return
 			}
 			base, filters := flattenFilters(expr)
-			if isNonStringLiteral(base) || v6ResultSafe(filters) || bindsTempSep(wctx, expr) {
+			if isNonStringLiteral(base) || v6RenderedRaw(wctx, expr, filters) || bindsTempSep(wctx, expr) {
 				return
 			}
 			if _, _, _, ok := findJoinFollowedBySafe(expr.Filters); ok {
@@ -268,8 +343,8 @@ func buildHTMLFilterValuePrompt(ruleID string, role exprRole, expr *syntax.Expr,
 	if idx+1 < len(expr.Filters) && (expr.Filters[idx+1].Name == "escape" || expr.Filters[idx+1].Name == "e") {
 		return Finding{}, false
 	}
-	safeBefore := evalFilterChainSafety(expr.Base, expr.Filters[:idx]).safe
-	if safeBefore && (role == roleRaw || !evalFilterChainSafety(expr.Base, expr.Filters).safe) {
+	safeBefore := inputNeedsNoSafe(expr, idx)
+	if safeBefore && (marksValueSafe(expr.Filters[:idx]) || role == roleRaw) && (role == roleRaw || !evalFilterChainSafety(expr.Base, expr.Filters).safe) {
 		return Finding{}, false
 	}
 
@@ -290,14 +365,11 @@ func buildHTMLFilterValuePrompt(ruleID string, role exprRole, expr *syntax.Expr,
 			rest = append(rest, f)
 		}
 	}
-	if role != roleRaw && evalSubChainSafety(rest) {
-		compatEdits = append(compatEdits, Edit{
-			Span:    syntax.Span{Start: expr.Span.End, End: expr.Span.End},
-			NewText: `|stringformat:"%s"`,
-			Scope:   expr.Span,
-			Side:    SideClose,
-			Layer:   LayerExpr,
-		})
+	if role != roleRaw && !hasEscapingFilter(rest) {
+		compatEdits = append(compatEdits, dropSafeEdit(expr, idx))
+	}
+	if len(compatEdits) == 0 {
+		return Finding{}, false
 	}
 
 	v8Label := "Keep as-is"
