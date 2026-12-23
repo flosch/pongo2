@@ -1768,3 +1768,34 @@ func TestNestedIfchangedMemory(t *testing.T) {
 		t.Errorf("%d nested tags grow the heap from %d to %d bytes for %d bytes of content", depth, heap[0], heap[1], size)
 	}
 }
+
+// TestCycleVariableIsValue verifies that the variable of a named cycle can be
+// used like the value it currently has.
+func TestCycleVariableIsValue(t *testing.T) {
+	type user struct{ Name string }
+	ctx := Context{
+		"users": []*user{{"ann"}, {"bob"}},
+		"quote": func(s string) string { return "'" + s + "'" },
+		"names": map[string]string{"a": "x"},
+	}
+	for src, want := range map[string]string{
+		`{% for i in "abc" %}{% cycle 'odd' 'even' as c silent %}{% if c == 'odd' %}O{% else %}E{% endif %}{% endfor %}`:                   "OEO",
+		`{% for i in "abc" %}{% cycle 1 2 as c silent %}{{ c + 1 }}{{ c|add:1 }}{{ c in [1] }},{% endfor %}`:                               "22True,33False,22True,",
+		`{% for i in "ab" %}{% cycle users.0 users.1 as c silent %}{{ c.Name }}{{ quote(c.Name)|safe }}{% endfor %}`:                       "ann'ann'bob'bob'",
+		`{% cycle "a" as c silent %}{{ quote(c)|safe }}{{ names[c] }}{{ c[0] }}{{ c|length }}{% for x in c %}{{ x }}{% endfor %}`:          "'a'xa1a",
+		`{% cycle "a" as c silent %}{{ [c]|json_script }}`:                                                                                 `<script type="application/json">["a"]</script>`,
+		`{% cycle "" undef "x" as c silent %}{% if c %}T{% endif %}{% cycle c %}{% if c %}T{% endif %}{% cycle c %}{% if c %}T{% endif %}`: "T",
+		`{% cycle 1 2 2 as c silent %}{% for i in "abcde" %}{% cycle c %}{% ifchanged c %}{{ c }}{% endifchanged %}{% endfor %}`:           "212",
+		// Advancing still works through other names of the cycle.
+		`{% cycle 1 2 as c silent %}{% with d=c %}{% cycle d %}{{ d }}{{ c }}{% endwith %}`: "22",
+		`{% cycle "<b>" "<i>"|safe as c silent %}{{ c }}{% cycle c %}{{ c }}`:               "&lt;b&gt;<i>",
+	} {
+		tpl, err := FromString(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := tpl.Execute(ctx); err != nil || got != want {
+			t.Errorf("%s = %q (%v), want %q", src, got, err, want)
+		}
+	}
+}

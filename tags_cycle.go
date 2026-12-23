@@ -82,7 +82,7 @@ func (node *tagCycleNode) Execute(ctx *ExecutionContext, writer TemplateWriter) 
 		if err != nil {
 			return err
 		}
-		if t, ok := val.Interface().(*tagCycleValue); ok && t != nil {
+		if t := cycleValueOf(val); t != nil {
 			refIdx := t.node.cycleIdx(ctx)
 			item := t.node.args[refIdx%len(t.node.args)]
 
@@ -130,6 +130,14 @@ func (node *tagCycleNode) Execute(ctx *ExecutionContext, writer TemplateWriter) 
 	return nil
 }
 
+// cycleValueOf returns the cycle val refers to, or nil for any other value.
+func cycleValueOf(val *Value) *tagCycleValue {
+	if val == nil || !val.val.IsValid() || val.val.Type() != typeOfTagCycleValuePtr {
+		return nil
+	}
+	return val.val.Interface().(*tagCycleValue)
+}
+
 // unwrapCycleValue unwraps nested *tagCycleValue references (e.g.
 // {% cycle x 'b' as x %}) so stored cycle values do not chain back to
 // themselves, while preserving explicit safe markings.
@@ -139,8 +147,8 @@ func unwrapCycleValue(val *Value) *Value {
 	}
 	safe := val.safe
 	for range maxDerefDepth {
-		cv, ok := val.Interface().(*tagCycleValue)
-		if !ok || cv == nil || cv.value == nil {
+		cv := cycleValueOf(val)
+		if cv == nil || cv.value == nil {
 			break
 		}
 		val = cv.value

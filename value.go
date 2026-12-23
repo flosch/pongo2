@@ -137,9 +137,28 @@ func valueFromReflect(rv reflect.Value) Value {
 }
 
 func (v *Value) unpackedValue() reflect.Value {
-	rv := v.val
-	for rv.IsValid() && rv.Kind() == reflect.Interface {
-		rv = rv.Elem()
+	return unwrapCycle(v.val)
+}
+
+// unwrapCycle returns the value rv holds, which is the current value for the
+// variable of a {% cycle ... as name %} tag.
+func unwrapCycle(rv reflect.Value) reflect.Value {
+	for range maxDerefDepth {
+		if !rv.IsValid() {
+			break
+		}
+		if rv.Kind() == reflect.Interface {
+			rv = rv.Elem()
+			continue
+		}
+		if rv.Type() != typeOfTagCycleValuePtr {
+			break
+		}
+		cv := rv.Interface().(*tagCycleValue)
+		if cv == nil || cv.value == nil {
+			return reflect.Value{}
+		}
+		rv = cv.value.val
 	}
 	return rv
 }
@@ -155,7 +174,10 @@ func (v *Value) isMarkedSafe() bool {
 		if v.safe {
 			return true
 		}
-		rv := v.unpackedValue()
+		rv := v.val
+		if rv.IsValid() && rv.Kind() == reflect.Interface {
+			rv = rv.Elem()
+		}
 		if !rv.IsValid() || rv.Kind() != reflect.Pointer || !rv.CanInterface() {
 			return false
 		}
@@ -196,6 +218,14 @@ func (v *Value) getResolvedValue() reflect.Value {
 			continue
 		}
 		if rv.Kind() == reflect.Pointer {
+			if rv.Type() == typeOfTagCycleValuePtr {
+				inner := unwrapCycle(rv)
+				if inner.IsValid() && inner.Type() == typeOfTagCycleValuePtr {
+					return reflect.Value{} // refers to itself
+				}
+				rv = inner
+				continue
+			}
 			rv = rv.Elem()
 			continue
 		}
@@ -989,8 +1019,12 @@ func iterateString(s string, fn func(idx, count int, key, value *Value) bool, em
 
 // Interface gives you access to the underlying value.
 func (v *Value) Interface() any {
-	if v.val.IsValid() {
-		return v.val.Interface()
+	rv := v.val
+	if rv.IsValid() && rv.Type() == typeOfTagCycleValuePtr {
+		rv = unwrapCycle(rv)
+	}
+	if rv.IsValid() {
+		return rv.Interface()
 	}
 	return nil
 }

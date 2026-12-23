@@ -132,7 +132,7 @@ func (node *tagIfchangedNode) Execute(ctx *ExecutionContext, writer TemplateWrit
 			if err != nil {
 				return err
 			}
-			nowValues = append(nowValues, val)
+			nowValues = append(nowValues, unwrapCycleValue(val))
 		}
 
 		// Compare old to new values now
