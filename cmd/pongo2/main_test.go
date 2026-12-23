@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -842,6 +843,37 @@ func buildYAMLBinaryAliasBomb(b64Len, refs int) string {
 	}
 	b.WriteString("]\n")
 	return b.String()
+}
+
+// TestDecodeYAMLDirectives verifies that many %TAG directives, which take
+// yaml/v3 quadratic time, are rejected, and that text that looks like one isn't.
+func TestDecodeYAMLDirectives(t *testing.T) {
+	var many strings.Builder
+	for i := range 20000 {
+		fmt.Fprintf(&many, "%%TAG !t%d! t\n", i)
+	}
+	utf16 := []byte{0xFE, 0xFF}
+	for _, c := range []byte(many.String()) {
+		utf16 = append(utf16, 0, c)
+	}
+	for name, src := range map[string]string{
+		"plain":            many.String() + "---\na: 1\n",
+		"after comment":    "\uFEFF# x\n  \n" + many.String() + "---\na: 1\n",
+		"carriage returns": strings.ReplaceAll(many.String(), "\n", "\r") + "---\ra: 1\r",
+		"UTF-16":           string(utf16),
+	} {
+		if _, err := decodeYAML([]byte(src)); err == nil || !strings.Contains(err.Error(), "more than 100 directives") {
+			t.Errorf("%s: err = %v, want too many directives", name, err)
+		}
+	}
+	for _, src := range []string{
+		"%YAML 1.1\n%TAG !t! tag:example.com,2000:\n---\na: 1\n",
+		"---\na: |\n  " + strings.ReplaceAll(many.String(), "\n", "\n  ") + "\n",
+	} {
+		if _, err := decodeYAML([]byte(src)); err != nil {
+			t.Errorf("decodeYAML(%.30q...) error = %v", src, err)
+		}
+	}
 }
 
 func TestDecodeYAMLLinearKeysAndDuplicates(t *testing.T) {
