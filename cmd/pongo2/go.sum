@@ -1,7 +1,7 @@
 github.com/BurntSushi/toml v1.6.1-0.20260415155305-2e90ced6a6c2 h1:DjmkGDRe2feqOm22rok5Y79pXRQYvZ9YaNnC+FWYx4U=
 github.com/BurntSushi/toml v1.6.1-0.20260415155305-2e90ced6a6c2/go.mod h1:ukJfTF/6rtPPRCnwkur4qwRxa8vTRFBF0uk2lLoLwho=
-github.com/flosch/pongo2/v8 v8.1.0 h1:Kwby/3/m3hlq1f0KzccP7jpsrVXr1l8RDFP+rsiprVs=
-github.com/flosch/pongo2/v8 v8.1.0/go.mod h1:1Mq3SBbFwCz1DHoeYV9+74jHKQUlhExEmT66EiAekqg=
+github.com/flosch/pongo2/v8 v8.2.0 h1:UoJS/bHAB/D0U++pViFoH0rbX9uo/ztBHrYAYQjMsIQ=
+github.com/flosch/pongo2/v8 v8.2.0/go.mod h1:1Mq3SBbFwCz1DHoeYV9+74jHKQUlhExEmT66EiAekqg=
 go.yaml.in/yaml/v3 v3.0.6 h1:zcDfvjXEqTQmpjniUBLc91xYJMB2c4QOFxEF/LCEckM=
 go.yaml.in/yaml/v3 v3.0.6/go.mod h1:HVTZu1O7/Vkt2N+BFy8Zza+lnLsABggaTM2ZpNIGuKg=
 golang.org/x/text v0.41.0 h1:vz/seA0lnX87Othu2f/0L24RcgrXD9/YFTSuGjj3rH8=
