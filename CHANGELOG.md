@@ -37,6 +37,7 @@
 - **Sorting times**: Sort times by the moment instead of their text in `sorted` loops, `dictsort` and map keys, which was wrong across time zones.
 - **`cycle ... as name`**: Use the variable like its current value in comparisons, calculations, conditions, function calls, `ifchanged`, `json_script` and attribute access; `{% if name == "odd" %}` was never true.
 - **Macros across includes**: Stop reporting a clash if a template and another one it includes indirectly export a macro of the same name.
+- **`block` in imported macros**: Render the block of the template that defines the macro; the tag failed or rendered a block of the importing template with the same name.
 
 ## v8.1.0
 

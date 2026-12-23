@@ -1761,3 +1761,28 @@ func TestExportedMacroAcrossIncludes(t *testing.T) {
 		t.Errorf("a variable named like a macro must still clash, got %v", err)
 	}
 }
+
+// TestBlockInImportedMacro verifies that a block in an imported macro is the
+// one of the template that defines the macro.
+func TestBlockInImportedMacro(t *testing.T) {
+	set := NewSet("macros", NewFSLoader(fstest.MapFS{
+		"lib.html":    {Data: []byte(`{% macro m() export %}[{% block x %}lib{% endblock %}]{% endmacro %}{% macro n() export %}{{ m() }}{% endmacro %}`)},
+		"outer.html":  {Data: []byte(`{% import "lib.html" n %}{% macro o() export %}{{ n() }}{% endmacro %}`)},
+		"none.html":   {Data: []byte(`{% import "lib.html" m, n %}{{ m() }}{{ n() }}`)},
+		"same.html":   {Data: []byte(`{% import "lib.html" m %}{% block x %}own{% endblock %}{{ m() }}`)},
+		"nested.html": {Data: []byte(`{% import "outer.html" o %}{% block x %}own{% endblock %}{{ o() }}`)},
+		"base.html":   {Data: []byte(`{% macro l() %}({% block x %}base{% endblock %}){% endmacro %}{{ l() }}`)},
+		"child.html":  {Data: []byte(`{% extends "base.html" %}{% block x %}child+{{ block.Super }}{% endblock %}`)},
+	}))
+	for name, want := range map[string]string{
+		"none.html": "[lib][lib]", "same.html": "own[lib]", "nested.html": "own[lib]", "child.html": "(child+base)",
+	} {
+		tpl, err := set.FromFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := tpl.Execute(nil); err != nil || got != want {
+			t.Errorf("%s = %q (%v), want %q", name, got, err, want)
+		}
+	}
+}
