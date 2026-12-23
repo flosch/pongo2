@@ -377,8 +377,10 @@ func escapedByteLen(b byte) int {
 		return 5 // &amp;
 	case '<', '>':
 		return 4 // &lt; / &gt;
-	case '"', '\'':
-		return 6 // &quot; / &#x27;
+	case '"':
+		return 6 // &quot;
+	case '\'':
+		return 5 // &#39;
 	default:
 		return 1
 	}

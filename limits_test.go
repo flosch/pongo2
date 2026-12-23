@@ -1190,3 +1190,24 @@ func TestJSONScriptCyclicData(t *testing.T) {
 		}
 	}
 }
+
+// TestEscapeseqFitsLimit verifies that the size of escaped apostrophes isn't
+// overestimated.
+func TestEscapeseqFitsLimit(t *testing.T) {
+	t.Parallel()
+	set := pongo2.NewSet("escapeseq", pongo2.MustNewLocalFileSystemLoader(""))
+	if err := set.SetLimits(pongo2.Limits{MaxValueBytes: 60}); err != nil {
+		t.Fatal(err)
+	}
+	tpl, err := set.FromString(`{% for c in s|escapeseq %}{{ c }}{% endfor %}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Each item takes 5 bytes for &#39; and 1 byte for the list.
+	if out, err := tpl.Execute(pongo2.Context{"s": strings.Repeat("'", 10)}); err != nil || len(out) != 50 {
+		t.Errorf("Execute() = %q, %v, want 10 escaped apostrophes", out, err)
+	}
+	if _, err := tpl.Execute(pongo2.Context{"s": strings.Repeat("'", 11)}); err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Errorf("Execute() error = %v, want the value size limit", err)
+	}
+}
