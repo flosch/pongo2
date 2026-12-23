@@ -136,6 +136,11 @@ func checkAddFilter(doc *syntax.Document, opts Options) []Finding {
 		if expr.Kind != syntax.ExprFiltered {
 			return
 		}
+		// In v6, -1|add:x was -(1|add:x): unary-minus-filter has to settle the
+		// sign first.
+		if expr.Base != nil && expr.Base.SignTok != nil && expr.Base.SignTok.Val == "-" {
+			return
+		}
 		for i := range expr.Filters {
 			fc := expr.Filters[i]
 			if fc.Name != "add" || fc.Arg == nil || fc.PipeSpan.IsEmpty() || fc.ColonSpan.IsEmpty() {
