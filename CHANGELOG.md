@@ -28,6 +28,7 @@
 - **`pongo2 fix` (nested findings)**: Resolve findings nested more than five levels deep, and report a file whose findings can't all be resolved instead of stopping silently.
 - **`pongo2 fix` (several files)**: Continue with the other files if one can't be read, parsed or written, and exit with status 1 at the end.
 - **`escapeseq` filter**: Stop overestimating the size of escaped apostrophes against `MaxValueBytes`.
+- **`linenumbers` filter**: Keep safe input safe with `MaxValueBytes` set; it was escaped again.
 
 ## v8.1.0
 
