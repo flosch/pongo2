@@ -845,6 +845,40 @@ func buildYAMLBinaryAliasBomb(b64Len, refs int) string {
 	return b.String()
 }
 
+// TestMergeYAMLKeys verifies that mappings with keys other than strings are
+// merged with other files and -D like all others.
+func TestMergeYAMLKeys(t *testing.T) {
+	const tpl = "{% for k, v in svc sorted %}{{ k }}={{ v }};{% endfor %}"
+	files := map[string]string{
+		"t":      tpl,
+		"a.yaml": "svc: {80: web, 443: tls, name: a}",
+		"b.yaml": "svc: {name: b, 80: http}",
+		"c.yaml": "svc: {name: c, port: x}",
+	}
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "define", args: []string{"t", "a.yaml", "-D", "svc.name=x"}, want: "80=web;443=tls;name=x;"},
+		{name: "define number key", args: []string{"t", "a.yaml", "-D", "svc.80=x"}, want: "80=x;443=tls;name=a;"},
+		{name: "both with number keys", args: []string{"t", "a.yaml", "b.yaml"}, want: "80=http;443=tls;name=b;"},
+		{name: "string keys into number keys", args: []string{"t", "a.yaml", "c.yaml"}, want: "80=web;443=tls;name=c;port=x;"},
+		{name: "number keys into string keys", args: []string{"t", "c.yaml", "a.yaml"}, want: "80=web;443=tls;name=a;port=x;"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, _, err := runIn(t, files, "", tt.args...)
+			if err != nil {
+				t.Fatalf("run() error = %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("output = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 // TestDecodeYAMLDirectives verifies that many %TAG directives, which take
 // yaml/v3 quadratic time, are rejected, and that text that looks like one isn't.
 func TestDecodeYAMLDirectives(t *testing.T) {
