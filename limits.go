@@ -532,7 +532,7 @@ var limitedFilters = map[string]limitedFilterFunc{
 	"unordered_list": filterUnorderedListLimited,
 	"make_list":      filterMakelistLimited,
 	"json_script":    filterJSONScriptLimited,
-	"linenumbers":    filterLinenumbersLimited,
+	"linenumbers":    preserveSafetyLimited(filterLinenumbersLimited),
 	"urlize":         filterUrlizeLimited,
 	"urlizetrunc":    filterUrlizetruncLimited,
 	"linebreaks":     filterLinebreaksLimited,
@@ -552,6 +552,15 @@ var customEscapingFilters = map[string]customEscapeFilterFunc{
 	"urlizetrunc":    filterUrlizetruncCustom,
 	"linebreaks":     filterLinebreaksCustom,
 	"linebreaksbr":   filterLinebreaksbrCustom,
+}
+
+// preserveSafetyLimited is [preserveSafety] for a limited filter.
+func preserveSafetyLimited(fn limitedFilterFunc) limitedFilterFunc {
+	return func(in, param *Value, limit int, autoescape bool) (*Value, error) {
+		return preserveSafety(func(in, param *Value) (*Value, error) {
+			return fn(in, param, limit, autoescape)
+		})(in, param)
+	}
 }
 
 func (ctx *ExecutionContext) chargeDictsortSteps(name string, in *Value) error {

@@ -1287,3 +1287,39 @@ func TestEscapeseqFitsLimit(t *testing.T) {
 		t.Errorf("Execute() error = %v, want the value size limit", err)
 	}
 }
+
+// TestBuiltinFiltersSameWithLimits verifies that a value size limit that isn't
+// reached changes neither the output of a filter nor its escaping.
+func TestBuiltinFiltersSameWithLimits(t *testing.T) {
+	t.Parallel()
+	ctx := pongo2.Context{
+		"text": "<b>it's \"x\"</b>\n\nwww.example.com & y",
+		"list": []string{"<i>", "b", "c&"},
+	}
+	limited := pongo2.NewSet("limited", pongo2.MustNewLocalFileSystemLoader(""))
+	if err := limited.SetLimits(pongo2.Limits{MaxValueBytes: 1 << 20}); err != nil {
+		t.Fatal(err)
+	}
+	for _, chain := range []string{
+		`linenumbers`, `linebreaks`, `linebreaksbr`, `urlize`, `urlizetrunc:9`, `escapejs`, `slugify`,
+		`make_list`, `make_list|join:"<"`, `json_script:"i"`, `join:"<b>"`, `escapeseq|join:"<"`, `unordered_list`,
+	} {
+		for _, in := range []string{"text", "text|safe", "list", "list|safeseq"} {
+			src := "{{ " + in + "|" + chain + " }}"
+			render := func(from func(string) (*pongo2.Template, error)) string {
+				tpl, err := from(src)
+				if err != nil {
+					t.Fatal(err)
+				}
+				out, err := tpl.Execute(ctx)
+				if err != nil {
+					return err.Error()
+				}
+				return out
+			}
+			if got, want := render(limited.FromString), render(pongo2.FromString); got != want {
+				t.Errorf("%s with limit = %q, want %q", src, got, want)
+			}
+		}
+	}
+}
