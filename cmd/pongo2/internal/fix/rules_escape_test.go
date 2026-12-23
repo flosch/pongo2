@@ -1191,3 +1191,45 @@ func TestEscapeRules_LivePongo2V8Render(t *testing.T) {
 		})
 	}
 }
+
+// TestHTMLFiltersStayEscapedInCompat verifies that the |safe that ModeCompat
+// adds for the input of |linebreaks and |urlize never makes the output raw,
+// which pongo2 v6 escaped, and that no other rule undoes the edits.
+func TestHTMLFiltersStayEscapedInCompat(t *testing.T) {
+	t.Parallel()
+	for src, want := range map[string]string{
+		`{{ a|urlize }}`:                        `{{ a|safe|urlize|escape }}`,
+		`{{ a|urlize|upper }}`:                  `{{ a|safe|urlize|stringformat:"%s"|upper }}`,
+		`{{ a|linebreaks|first }}`:              `{{ a|safe|linebreaks|stringformat:"%s"|first }}`,
+		`{{ a|urlize|force_escape|add:"<i>" }}`: `{{ a|safe|urlize|stringformat:"%s"|force_escape + "<i>" }}`,
+		`{{ a|linebreaks|urlize|first }}`:       `{{ a|safe|linebreaks|urlize|stringformat:"%s"|first }}`,
+		`{{ a|urlize + 1 }}`:                    `{{ a|safe|urlize|stringformat:"%s" + 1 }}`,
+		`{{ a|urlize|first + b }}`:              `{{ a|safe|urlize|stringformat:"%s"|first + b }}`,
+		`{% set q = a|urlize|default:"-" %}`:    `{% set q = a|safe|urlize|stringformat:"%s"|default:"-" %}`,
+		`{{ m(a|urlize|default:"-") }}`:         `{{ m(a|safe|urlize|stringformat:"%s"|default:"-") }}`,
+		`{{ (1|urlize) + 1 }}`:                  `{{ (1|urlize|stringformat:"%s") + 1 }}`,
+		// Not raw in v6 either, because the safe value was lost.
+		`{% firstof a|truncatechars_html:9 %}`: `{% firstof a|truncatechars_html:9 %}`,
+		`{{ m(a|truncatechars_html:9) }}`:      `{{ m(a|truncatechars_html:9) }}`,
+		`{{ m(a|safe|truncatechars_html:9) }}`: `{{ m(a|truncatechars_html:9) }}`,
+		`{{ m(a|safe|join:b) }}`:               `{{ m(a|join:b) }}`,
+		// Raw in v6.
+		`{{ a|truncatechars_html:9 }}`: `{{ a|safe|truncatechars_html:9 }}`,
+		`{{ a|safe|urlize|upper }}`:    `{{ a|safe|urlize|upper|safe }}`,
+	} {
+		e, err := NewEngine(DefaultRegistry(), Options{Autoescape: true, Verify: true}, ModeCompat, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := e.Process("t.html", []byte(src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(res.Rewritten) != want {
+			t.Errorf("%s:\n got %s\nwant %s", src, res.Rewritten, want)
+		}
+		if again, err := e.Process("t.html", res.Rewritten); err != nil || again.Changed {
+			t.Errorf("%s: a second run changes the result to %s (%v)", src, again.Rewritten, err)
+		}
+	}
+}

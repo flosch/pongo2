@@ -354,6 +354,10 @@ func checkSafeNotLast(doc *syntax.Document, opts Options) []Finding {
 				return
 			}
 
+			if marksOnlyInputSafe(expr.Filters[lastSafeIdx+1:]) {
+				return
+			}
+
 			finalState := evalFilterChainSafety(expr.Base, expr.Filters)
 			if finalState.safe && !joinsUnsafeItems(expr.Filters[lastSafeIdx+1:]) {
 				return
@@ -1392,11 +1396,14 @@ func buildHTMLGeneratingFilterPrompt(
 	tagsDesc string,
 	longHelp string,
 ) (Finding, bool) {
+	if marksOnlyInputSafe(expr.Filters[idx:]) {
+		return Finding{}, false // already done
+	}
 	if role != roleOutput {
 		return buildHTMLFilterValuePrompt(ruleID, role, expr, idx, tagsDesc, longHelp)
 	}
 	fc := expr.Filters[idx]
-	safeBefore := evalFilterChainSafety(expr.Base, expr.Filters[:idx]).safe
+	safeBefore := inputNeedsNoSafe(expr, idx)
 
 	safeIdx := -1
 	for j := idx + 1; j < len(expr.Filters); j++ {
@@ -1411,7 +1418,7 @@ func buildHTMLGeneratingFilterPrompt(
 	}
 
 	// Bare |linebreaks / |urlize: v6 escaped the result once at the output.
-	if hasSafeFilterAfter(expr.Filters, -1) || containsSafe(expr.Base) {
+	if marksValueSafe(expr.Filters) || containsSafe(expr.Base) {
 		return Finding{}, false
 	}
 	if idx+1 < len(expr.Filters) {
@@ -1430,7 +1437,12 @@ func buildHTMLGeneratingFilterPrompt(
 			Layer:   LayerExpr,
 		})
 	}
-	if safeMaySurvive(expr.Filters[idx+1:]) {
+	switch {
+	case hasEscapingFilter(expr.Filters[idx+1:]):
+		// The last one of these filters decides about the output.
+	case idx+1 < len(expr.Filters):
+		compatEdits = append(compatEdits, dropSafeEdit(expr, idx))
+	default:
 		compatEdits = append(compatEdits, Edit{
 			Span:    syntax.Span{Start: expr.Span.End, End: expr.Span.End},
 			NewText: "|escape",
@@ -1594,15 +1606,15 @@ func checkTruncateHTMLAutoescape(doc *syntax.Document, opts Options) []Finding {
 				if !wctx.Autoescape {
 					continue
 				}
-				if evalFilterChainSafety(expr.Base, expr.Filters[:i]).safe {
+				if inputNeedsNoSafe(expr, i) {
 					continue
 				}
 				if hasSafeFilterAfter(expr.Filters, i) {
 					continue
 				}
 
-				if !v6ResultSafe(expr.Filters) {
-					continue // a later filter dropped the safe flag in v6 as well
+				if !v6RenderedRaw(wctx, expr, expr.Filters) {
+					continue // v6 escaped the result as well
 				}
 
 				preScope := syntax.Span{Start: expr.Span.Start, End: fc.PipeSpan.Start}
@@ -1806,7 +1818,7 @@ func checkEscapeDoubleEscape(doc *syntax.Document, opts Options) []Finding {
 }
 
 // doubleEscapeEdit returns where to insert which filter so that the output of
-// expr is escaped again after the |escape at escIdx.
+// expr is escaped (again) after the filter at escIdx, whose result is safe.
 func doubleEscapeEdit(expr *syntax.Expr, escIdx int) (pos int, filter string) {
 	for _, fc := range expr.Filters[escIdx+1:] {
 		if fc.Name == "add" {
