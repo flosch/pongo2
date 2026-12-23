@@ -154,7 +154,7 @@ err := tpl.ExecuteWriter(pongo2.Context{
 
 ## Version
 
-Current version: **8.0.1**
+Current version: **8.2.0**
 
 ## Support
 
