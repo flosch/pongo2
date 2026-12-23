@@ -46,8 +46,8 @@ type diffHunk struct {
 // UnifiedDiff formats a standard unified diff ("--- a/<path>", "+++ b/<path>",
 // "@@ -l,c +l,c @@") with 3 lines of context and coalesced overlapping hunks.
 // It returns an empty string when orig and rewritten are byte-identical.
-// Trailing CR bytes on CRLF lines are stripped for display while preserving
-// exact byte-level change detection and "\ No newline at end of file" markers.
+// Lines keep their bytes, including the CR of CRLF line endings, so that the
+// diff can be applied.
 func UnifiedDiff(path string, orig, rewritten []byte) string {
 	if bytes.Equal(orig, rewritten) {
 		return ""
@@ -67,12 +67,31 @@ func UnifiedDiff(path string, orig, rewritten []byte) string {
 	}
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "--- a/%s\n", label)
-	fmt.Fprintf(&b, "+++ b/%s\n", label)
+	fmt.Fprintf(&b, "--- %s\n", quoteDiffPath("a/"+label))
+	fmt.Fprintf(&b, "+++ %s\n", quoteDiffPath("b/"+label))
 	for _, h := range hunks {
 		writeHunk(&b, ops[h.start:h.end])
 	}
 	return b.String()
+}
+
+// quoteDiffPath quotes a path with special characters like git does.
+func quoteDiffPath(path string) string {
+	special := func(c byte) bool { return c < ' ' || c == '"' || c == '\\' || c == '\x7f' }
+	var b strings.Builder
+	quoted := false
+	for i := range len(path) {
+		if c := path[i]; special(c) {
+			quoted = true
+			fmt.Fprintf(&b, "\\%03o", c)
+		} else {
+			b.WriteByte(c)
+		}
+	}
+	if !quoted {
+		return path
+	}
+	return `"` + b.String() + `"`
 }
 
 // PreviewChoice applies edits to the minimal affected line range of src and
@@ -461,7 +480,7 @@ func writeHunk(b *strings.Builder, ops []diffOp) {
 			b.WriteByte('+')
 		default:
 		}
-		b.WriteString(op.line.display)
+		b.WriteString(strings.TrimSuffix(op.line.raw, "\n"))
 		b.WriteByte('\n')
 		if !op.line.hasNL {
 			b.WriteString(noNewlineMarker)
