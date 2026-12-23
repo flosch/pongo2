@@ -2,7 +2,6 @@ package pongo2
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 )
 
@@ -61,6 +60,7 @@ type tagMacroNode struct {
 	position  *Token
 	name      string
 	argsOrder []string
+	argsIndex map[string]int // position of each name in argsOrder
 	args      map[string]IEvaluator
 	exported  bool
 
@@ -220,9 +220,9 @@ func (node *tagMacroNode) bindArgs(macroCtx *ExecutionContext, args []*Value, na
 	}
 
 	for _, arg := range named {
-		idx := slices.Index(node.argsOrder, arg.name)
+		idx, known := node.argsIndex[arg.name]
 		switch {
-		case idx < 0:
+		case !known:
 			return macroCtx.Error(fmt.Sprintf("Macro '%s' has no argument named '%s'.", node.name, arg.name), node.position)
 		case provided[idx]:
 			return macroCtx.Error(fmt.Sprintf("Macro '%s' got multiple values for argument '%s'.", node.name, arg.name), node.position)
@@ -254,8 +254,9 @@ func (node *tagMacroNode) bindArgs(macroCtx *ExecutionContext, args []*Value, na
 // with optional defaults, and optionally "export" to make it available via import.
 func tagMacroParser(doc *Parser, start *Token, arguments *Parser) (INodeTag, error) {
 	macroNode := &tagMacroNode{
-		position: start,
-		args:     make(map[string]IEvaluator),
+		position:  start,
+		argsIndex: make(map[string]int),
+		args:      make(map[string]IEvaluator),
 	}
 
 	nameToken := arguments.MatchType(TokenIdentifier)
@@ -276,6 +277,7 @@ func tagMacroParser(doc *Parser, start *Token, arguments *Parser) (INodeTag, err
 		if _, dup := macroNode.args[argNameToken.Val]; dup {
 			return nil, arguments.Error(fmt.Sprintf("Duplicate argument name '%s' in macro '%s'.", argNameToken.Val, macroNode.name), argNameToken)
 		}
+		macroNode.argsIndex[argNameToken.Val] = len(macroNode.argsOrder)
 		macroNode.argsOrder = append(macroNode.argsOrder, argNameToken.Val)
 
 		if arguments.Match(TokenSymbol, "=") != nil {

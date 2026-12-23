@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/flosch/pongo2/v8"
 )
@@ -1007,4 +1008,26 @@ func TestLimitsRegisterDefinitionsChargesMaxSteps(t *testing.T) {
 			t.Errorf("got err=%v, want render limit exceeded", err)
 		}
 	})
+}
+
+// TestManyNamedArguments ensures calls with many named arguments are parsed
+// and bound in linear time.
+func TestManyNamedArguments(t *testing.T) {
+	const n = 30000
+	var params, args strings.Builder
+	for i := range n {
+		params.WriteString("a" + strconv.Itoa(i) + ",")
+		args.WriteString("a" + strconv.Itoa(i) + "=1,")
+	}
+	start := time.Now()
+	tpl, err := pongo2.FromString(`{% macro m(` + params.String() + `) %}{{ a7 }}{% endmacro %}{{ m(` + args.String() + `) }}`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if out, err := tpl.Execute(nil); err != nil || out != "1" {
+		t.Errorf("Execute = %q, %v; want 1", out, err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("took %v (> 1s); quadratic argument lookup", elapsed)
+	}
 }
