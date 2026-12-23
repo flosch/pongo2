@@ -1,13 +1,20 @@
 # Changelog
 
-## Unreleased
+## v8.2.0
+
+pongo2 v8.2.0 closes further denial-of-service vectors in the parser, filters and render limits, makes `pongo2 fix` keep output escaped that v6 escaped, and fixes many bugs. No exported function changes its signature, but some fixes change results that templates may rely on; these entries are marked **[Backwards-Incompatible]**.
+
+**Before you upgrade:**
+
+- If you set `Limits.MaxSteps`, check that your templates still render: filters, operators, list items and call arguments now count as steps, so that `{{ name|lower|title }}` takes three steps instead of one.
+- Compare errors with `errors.Is` instead of `==` if your filters, tags or functions return a shared `*pongo2.Error`, and use field names in `pongo2.Error{...}` literals.
 
 ### Security
 
 - **`striptags` filter DoS**: Stop searching for `-->` once none remains in the value, eliminating the quadratic CPU usage on many unclosed `<!-- >` comments introduced in v8.1.0.
 - **Lexer DoS**: Merge text split by `{# #}` comments and empty `{% verbatim %}` blocks in linear time, eliminating quadratic CPU and memory usage on templates that repeat them.
 - **Recursive include DoS**: Parse templates that include one of their ancestors once instead of once per path, eliminating the exponential parse time introduced in v8.1.0.
-- **Render limits**: Count work that `SetLimits` missed against `MaxSteps`: applied filters and operators, list items, call arguments and macro defaults, string indexes, `include … with` pairs, and the template-defined variables copied for each `include`, parsed `ssi` and imported macro call. Templates loaded by a dynamically included template now count against the parse budget as well. Renders close to their `MaxSteps` may need a higher limit.
+- **[Backwards-Incompatible]** **Render limits**: Count work that `SetLimits` missed against `MaxSteps`: applied filters and operators, list items, call arguments and macro defaults, string indexes, `include … with` pairs, and the template-defined variables copied for each `include`, parsed `ssi` and imported macro call. Templates loaded by a dynamically included template now count against the parse budget as well. Renders close to their `MaxSteps` may need a higher limit.
 - **Named arguments and string indexes**: Look up named macro arguments in constant time and index strings without copying them, eliminating quadratic CPU and memory usage.
 - **`pongo2 fix` escaping**: Stop `-mode=compat` from turning escaped output into raw HTML. In v6, `|safe` on a value stored with `{% set %}` or `{% with %}` or passed to an include or macro had no effect; the new rule `safe-binding` and the rules for `join`, `linebreaks`, `urlize`, `truncate*_html` and `escape` now keep such values escaped instead of adding `|safe` where they are rendered.
 - **`pongo2 fix` (custom filters)**: Expect custom filters, `|get_digit` and `|random` to return safe values unchanged, so that `-mode=compat` keeps values escaped that v6 escaped, such as `{% set x = y|safe|custom %}{{ x }}`.
@@ -15,16 +22,16 @@
 - **`pongo2` command (YAML directive DoS)**: Reject YAML data with more than 100 directives, whose handling takes quadratic time.
 - **`pongo2` command (terminal escapes)**: Show control and text-direction characters from templates and file names as visible symbols in prompts, messages and diffs on a terminal, so that a template can't hide or fake what a prompt is about.
 - **`pongo2 fix` (performance)**: Process templates with many findings, set variables, macros or long lines in about linear instead of quadratic time.
-- **`json_script` filter DoS**: Reject data that contains itself several times at once instead of following every path through it.
+- **[Backwards-Incompatible]** **`json_script` filter DoS**: Reject data that contains itself several times at once instead of following every path through it. Data nested more than 1000 levels deep is an error as well.
 - **Methods of nil pointers**: Render nothing instead of panicking when a template calls a method promoted from an embedded struct through a nil pointer.
 - **Shared `*Error` values**: Add the location to a copy of an `*Error` returned by a filter, tag or function instead of changing it, which was a data race and reported the location of the first failure for all later ones. `errors.Is` still finds the original.
 - **Nested `ifchanged` tags**: Remember a checksum of the rendered content instead of a copy per tag, so that a small template with many nested tags no longer holds a multiple of its output in memory.
 
 ### Bug Fixes
 
-- **`in` operator**: Evaluate `undefined in "text"` to false; a missing variable was treated as the empty string, which every string contains.
+- **[Backwards-Incompatible]** **`in` operator**: Evaluate `undefined in "text"` to false; a missing variable was treated as the empty string, which every string contains. `Value.Contains` behaves the same in Go.
 - **`pongo2 fix -w` lost edits**: Refuse to overwrite a template that was saved while its prompt was open instead of discarding that change.
-- **`pongo2 fix` exit status**: Exit with status 1 instead of 0 if the input ends before every prompt is answered, and don't treat `/dev/null` as a terminal, so that cron and CI jobs notice incomplete runs.
+- **[Backwards-Incompatible]** **`pongo2 fix` exit status**: Exit with status 1 instead of 0 if the input ends before every prompt is answered, and don't treat `/dev/null` as a terminal, so that cron and CI jobs notice incomplete runs.
 - **`pongo2 fix` (argument lists)**: Keep every variable in front of a parenthesized `{% firstof %}`, `{% cycle %}` or similar argument from being parsed as a call, and rewrite `|add` on signed values without moving the sign.
 - **`pongo2 fix` (`autoescape-propagation`)**: Report macro calls and `block.Super` only where v6 really ignored the enclosing `{% autoescape %}` tag, i.e. with a loop, `{% with %}` or macro in between, instead of changing output that is the same in both versions.
 - **`pongo2` command (YAML merging)**: Merge mappings that have keys other than strings, such as port numbers, key by key with later files and `-D` instead of replacing them.
@@ -38,12 +45,12 @@
 - **`pongo2 fix` (warnings)**: Warn about `{% ifchanged %}` in nested loops, which now starts anew with every inner loop, and about stored `|escape` values that later filters keep safe.
 - **`escapeseq` filter**: Stop overestimating the size of escaped apostrophes against `MaxValueBytes`.
 - **`linenumbers` filter**: Keep safe input safe with `MaxValueBytes` set; it was escaped again.
-- **Subscripts**: Evaluate `list[x]` and `string[x]` to nothing if `x` is undefined or not a number; it returned the first item.
-- **Large unsigned integers**: Calculate with `uint64` values beyond the range of `int` exactly instead of clamping them, so that `n % 10` or `n - 1` are correct.
-- **Sorting times**: Sort times by the moment instead of their text in `sorted` loops, `dictsort` and map keys, which was wrong across time zones.
+- **[Backwards-Incompatible]** **Subscripts**: Evaluate `list[x]` and `string[x]` to nothing if `x` is undefined, a boolean or not a number; it returned the first item.
+- **Large unsigned integers**: Calculate with `uint64` values beyond the range of `int` exactly instead of clamping them, so that `n % 10` or `n - 1` are correct. Results beyond the range of `int` are a `uint64` or a float.
+- **[Backwards-Incompatible]** **Sorting times**: Sort times by the moment instead of their text in `sorted` loops, `dictsort` and map keys, which was wrong across time zones.
 - **`cycle ... as name`**: Use the variable like its current value in comparisons, calculations, conditions, function calls, `ifchanged`, `json_script` and attribute access; `{% if name == "odd" %}` was never true.
 - **Macros across includes**: Stop reporting a clash if a template and another one it includes indirectly export a macro of the same name.
-- **`block` in imported macros**: Render the block of the template that defines the macro; the tag failed or rendered a block of the importing template with the same name.
+- **[Backwards-Incompatible]** **`block` in imported macros**: Render the block of the template that defines the macro; the tag failed or rendered a block of the importing template with the same name.
 - **`ExecutionContext.Shared`**: Share it with included templates as documented; custom tags saw an empty context in each include.
 
 ## v8.1.0
