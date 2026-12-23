@@ -163,16 +163,42 @@ func inputNeedsNoSafe(expr *syntax.Expr, idx int) bool {
 // dropSafeFormat is the |stringformat argument that only drops the safe flag.
 const dropSafeFormat = "%s"
 
-// dropSafeEdit returns the edit that drops the safe flag of the result of the
-// HTML-generating filter at idx, so that the output is escaped as in v6.
-func dropSafeEdit(expr *syntax.Expr, idx int) Edit {
-	end := expr.Filters[idx].Span.End
-	return Edit{
+// escapeResultEdits returns the edits that make v8 escape the result of the
+// HTML-generating filter at idx, or of a later one, as v6 did. Every choice that
+// marks the input of the filter safe needs them, whatever other rules do.
+func escapeResultEdits(expr *syntax.Expr, idx int, isOutput bool) []Edit {
+	last := idx
+	for i := idx + 1; i < len(expr.Filters); i++ {
+		if isHTMLGenerator(expr.Filters[i].Name) {
+			last = i
+		}
+	}
+	end, filter := expr.Filters[last].Span.End, `|stringformat:"`+dropSafeFormat+`"`
+	if last+1 == len(expr.Filters) {
+		if isOutput {
+			filter = "|escape"
+		}
+	} else if next := expr.Filters[last+1].Name; next == "escape" || next == "e" || marksOnlyInputSafe(expr.Filters[last:]) {
+		return nil
+	}
+	return []Edit{{
 		Span:    syntax.Span{Start: end, End: end},
-		NewText: `|stringformat:"` + dropSafeFormat + `"`,
+		NewText: filter,
 		Scope:   expr.Span,
 		Side:    SideClose,
 		Layer:   LayerExpr,
+		// The rules for the other filters must not add another one.
+		GuardSpan: expr.Span,
+	}}
+}
+
+// isHTMLGenerator reports whether the filter name adds markup to its input.
+func isHTMLGenerator(name string) bool {
+	switch name {
+	case "linebreaks", "linebreaksbr", "urlize", "urlizetrunc":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -188,7 +214,7 @@ func marksValueSafe(filters []syntax.FilterCall) bool {
 }
 
 // marksOnlyInputSafe reports whether filters, which can follow a |safe, have an
-// HTML-generating filter with the one that dropSafeEdit adds.
+// HTML-generating filter with the one that escapeResultEdits adds.
 func marksOnlyInputSafe(filters []syntax.FilterCall) bool {
 	for i := range filters[:max(len(filters)-1, 0)] {
 		if hasEscapingFilter(filters[i:i+1]) && filters[i+1].Name == "stringformat" {
@@ -357,16 +383,12 @@ func buildHTMLFilterValuePrompt(ruleID string, role exprRole, expr *syntax.Expr,
 			Scope:   syntax.Span{Start: expr.Span.Start, End: fc.PipeSpan.Start},
 			Side:    SideClose,
 			Layer:   LayerExpr,
+			// The rules for the other filters have to see this |safe.
+			GuardSpan: expr.Span,
 		}}, compatEdits...)
 	}
-	var rest []syntax.FilterCall
-	for _, f := range expr.Filters[idx+1:] {
-		if f.Name != "safe" {
-			rest = append(rest, f)
-		}
-	}
-	if role != roleRaw && !hasEscapingFilter(rest) {
-		compatEdits = append(compatEdits, dropSafeEdit(expr, idx))
+	if role != roleRaw {
+		compatEdits = append(compatEdits, escapeResultEdits(expr, idx, false)...)
 	}
 	if len(compatEdits) == 0 {
 		return Finding{}, false
