@@ -374,6 +374,13 @@ func TestExitStatus(t *testing.T) {
 		{name: "help", args: []string{"-h"}, wantCode: 0},
 		{name: "no arguments", wantCode: 2},
 		{name: "unknown flag", args: []string{"-nope", "t"}, wantCode: 2},
+		{
+			name:     "empty root",
+			files:    map[string]string{"t": "x"},
+			args:     []string{"-root", "", "t"},
+			wantCode: 1,
+			wantErr:  "-root: the directory must not be empty",
+		},
 		{name: "stdin twice", args: []string{"-", "-"}, wantCode: 1, wantErr: "can be read only once"},
 		{name: "unknown format", args: []string{"-f", "ini", "t"}, wantCode: 1, wantErr: `unknown format "ini"`},
 		{
