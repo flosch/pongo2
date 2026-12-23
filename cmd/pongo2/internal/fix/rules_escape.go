@@ -2063,32 +2063,33 @@ func filterTagHasDynamicArg(filters []syntax.FilterCall) bool {
 // ---------------------------------------------------------------------------
 
 func checkAutoescapePropagation(doc *syntax.Document, opts Options) []Finding {
-	macros := collectDeclaredAndImportedMacros(doc)
+	scopes := collectMacroScopes(doc)
 	var findings []Finding
-
-	wantSrc := syntax.EscapeExplicitOff
-	enclosingMode := "off"
-	restoreMode := "on"
-	effectVerb := "disabling"
-	if !opts.Autoescape {
-		wantSrc = syntax.EscapeExplicitOn
-		enclosingMode = "on"
-		restoreMode = "off"
-		effectVerb = "enabling"
-	}
 
 	syntax.Walk(doc, syntax.WalkOptions{Autoescape: opts.Autoescape},
 		func(wctx syntax.WalkContext, node *syntax.Node) {
-			if wctx.AutoescapeSrc != wantSrc {
-				return
+			// Only calls that ran with another mode in v6 are affected.
+			targets := make(map[string]bool)
+			if wctx.Autoescape != opts.Autoescape {
+				targets[includeTarget] = true
 			}
-			desc, canWrap, ok := autoescapePropagationTarget(node, macros)
+			if len(wctx.ParentNodes) > 0 {
+				for name, scope := range scopes {
+					targets[name] = v6Autoescape(wctx.ParentNodes, scope, opts.Autoescape) != wctx.Autoescape
+				}
+				targets["block"] = v6Autoescape(wctx.ParentNodes, blockScope(wctx.ParentNodes), opts.Autoescape) != wctx.Autoescape
+			}
+			desc, canWrap, ok := autoescapePropagationTarget(node, targets)
 			if !ok {
 				return
 			}
+			enclosingMode, restoreMode, effectVerb := "off", "on", "disabling"
+			if wctx.Autoescape {
+				enclosingMode, restoreMode, effectVerb = "on", "off", "enabling"
+			}
 
 			summary := fmt.Sprintf("{%% autoescape %s %%} now propagates into %s in v8, %s HTML escaping inside it.", enclosingMode, desc, effectVerb)
-			longHelp := fmt.Sprintf("In pongo2 v6, {%% include %%}, {%% ssi ... parsed %%}, macro calls, and {{ block.Super }} ignored an enclosing {%% autoescape %s %%} block and ran with the TemplateSet default (autoescape %s). In v8, {%% autoescape %s %%} propagates into them.", enclosingMode, restoreMode, enclosingMode)
+			longHelp := fmt.Sprintf("In pongo2 v6, {%% include %%} and {%% ssi ... parsed %%} ignored an enclosing {%% autoescape %s %%} block, and so did macro calls and {{ block.Super }} if a {%% for %%}, {%% with %%} or macro lay between their definition and that block. In v8, {%% autoescape %s %%} always propagates into them.", enclosingMode, enclosingMode)
 
 			if !canWrap {
 				findings = append(findings, Finding{
@@ -2130,53 +2131,102 @@ func checkAutoescapePropagation(doc *syntax.Document, opts Options) []Finding {
 	return findings
 }
 
-func collectDeclaredAndImportedMacros(doc *syntax.Document) map[string]bool {
-	macros := make(map[string]bool)
+// includeTarget is the key for include and ssi tags among the propagation
+// targets, next to the names of macros and "block" for block.Super.
+const includeTarget = "include tag"
+
+// collectMacroScopes returns the scopes that the macros of doc are defined or
+// imported in: the innermost node with a context of its own, or nil.
+func collectMacroScopes(doc *syntax.Document) map[string]*syntax.Node {
+	scopes := make(map[string]*syntax.Node)
 	syntax.Walk(doc, syntax.WalkOptions{},
-		func(_ syntax.WalkContext, node *syntax.Node) {
+		func(wctx syntax.WalkContext, node *syntax.Node) {
 			if node.Kind != syntax.NodeTag || node.Tag == nil {
 				return
 			}
-			switch node.Tag.Kind {
-			case syntax.TagMacro:
-				if node.Tag.Macro != nil && node.Tag.Macro.NameTok.Val != "" {
-					macros[node.Tag.Macro.NameTok.Val] = true
-				}
-			case syntax.TagImport:
-				if node.Tag.Import != nil {
-					for i := range node.Tag.Import.Specs {
-						spec := &node.Tag.Import.Specs[i]
-						if spec.AliasTok != nil && spec.AliasTok.Val != "" {
-							macros[spec.AliasTok.Val] = true
-						} else if spec.NameTok.Val != "" {
-							macros[spec.NameTok.Val] = true
-						}
+			switch {
+			case node.Tag.Kind == syntax.TagMacro && node.Tag.Macro != nil:
+				scopes[node.Tag.Macro.NameTok.Val] = innermostScope(wctx.ParentNodes)
+			case node.Tag.Kind == syntax.TagImport && node.Tag.Import != nil:
+				for i := range node.Tag.Import.Specs {
+					spec := &node.Tag.Import.Specs[i]
+					name := spec.NameTok.Val
+					if spec.AliasTok != nil {
+						name = spec.AliasTok.Val
 					}
+					scopes[name] = innermostScope(wctx.ParentNodes)
 				}
-			case syntax.TagIf, syntax.TagFor, syntax.TagFilter, syntax.TagAutoescape,
-				syntax.TagSpaceless, syntax.TagWith, syntax.TagBlock, syntax.TagIfEqual,
-				syntax.TagIfNotEqual, syntax.TagIfChanged, syntax.TagInclude,
-				syntax.TagExtends, syntax.TagFirstof, syntax.TagCycle, syntax.TagSet,
-				syntax.TagWidthRatio, syntax.TagSSI, syntax.TagLorem, syntax.TagNow,
-				syntax.TagTemplateTag, syntax.TagUnknown:
-			default:
 			}
 		},
 		nil,
 	)
-	return macros
+	delete(scopes, "")
+	return scopes
 }
 
-func autoescapePropagationTarget(node *syntax.Node, macros map[string]bool) (desc string, canWrap, ok bool) {
+// hasOwnScope reports whether pongo2 v6 ran the body of node in a context of
+// its own.
+func hasOwnScope(node *syntax.Node) bool {
+	if node == nil || node.Tag == nil {
+		return false
+	}
+	kind := node.Tag.Kind
+	return kind == syntax.TagFor || kind == syntax.TagWith || kind == syntax.TagMacro
+}
+
+// innermostScope returns the last of the nested nodes with a scope of its own,
+// or nil.
+func innermostScope(parents []*syntax.Node) *syntax.Node {
+	for i := len(parents) - 1; i >= 0; i-- {
+		if hasOwnScope(parents[i]) {
+			return parents[i]
+		}
+	}
+	return nil
+}
+
+// blockScope returns the scope that the innermost block among parents runs in.
+func blockScope(parents []*syntax.Node) *syntax.Node {
+	for i := len(parents) - 1; i >= 0; i-- {
+		if parents[i] != nil && parents[i].Tag != nil && parents[i].Tag.Kind == syntax.TagBlock {
+			return innermostScope(parents[:i])
+		}
+	}
+	return nil
+}
+
+// v6Autoescape returns the autoescape mode that a macro defined in scope ran
+// with in pongo2 v6 when it was called below parents: that of the scope, as an
+// {% autoescape %} tag in a deeper scope did not change it.
+func v6Autoescape(parents []*syntax.Node, scope *syntax.Node, mode bool) bool {
+	reached := scope == nil
+	for _, node := range parents {
+		if node == nil || node.Tag == nil {
+			continue
+		}
+		if hasOwnScope(node) {
+			if reached {
+				return mode
+			}
+			reached = node == scope
+		}
+		if node.Tag.Kind == syntax.TagAutoescape && node.Tag.Autoescape != nil {
+			mode = node.Tag.Autoescape.Mode == "on"
+		}
+	}
+	return mode
+}
+
+func autoescapePropagationTarget(node *syntax.Node, targets map[string]bool) (desc string, canWrap, ok bool) {
 	switch node.Kind {
 	case syntax.NodeTag:
-		return tagAutoescapePropagationTarget(node.Tag, macros)
+		return tagAutoescapePropagationTarget(node.Tag, targets)
 	case syntax.NodeVariable:
 		if node.Variable != nil {
-			if desc, direct := directPropagationTarget(node.Variable.Expr, macros); direct {
+			if desc, direct := directPropagationTarget(node.Variable.Expr, targets); direct {
 				return desc, true, true
 			}
-			if desc, found := exprHasPropagationTarget(node.Variable.Expr, macros); found {
+			if desc, found := exprHasPropagationTarget(node.Variable.Expr, targets); found {
 				return desc, false, true
 			}
 		}
@@ -2186,50 +2236,50 @@ func autoescapePropagationTarget(node *syntax.Node, macros map[string]bool) (des
 	return "", false, false
 }
 
-func tagAutoescapePropagationTarget(tag *syntax.TagNode, macros map[string]bool) (desc string, canWrap, ok bool) {
+func tagAutoescapePropagationTarget(tag *syntax.TagNode, targets map[string]bool) (desc string, canWrap, ok bool) {
 	if tag == nil {
 		return "", false, false
 	}
 	switch tag.Kind {
 	case syntax.TagInclude:
-		return "{% include %}", true, true
+		return "{% include %}", true, targets[includeTarget]
 	case syntax.TagSSI:
 		if tag.SSI != nil && tag.SSI.ParsedTok != nil {
-			return "{% ssi ... parsed %}", true, true
+			return "{% ssi ... parsed %}", true, targets[includeTarget]
 		}
 	case syntax.TagSet:
 		if tag.Set != nil {
-			if desc, direct := directPropagationTarget(tag.Set.Value, macros); direct {
+			if desc, direct := directPropagationTarget(tag.Set.Value, targets); direct {
 				return desc, true, true
 			}
-			if desc, found := exprHasPropagationTarget(tag.Set.Value, macros); found {
+			if desc, found := exprHasPropagationTarget(tag.Set.Value, targets); found {
 				return desc, false, true
 			}
 		}
 	case syntax.TagWith:
 		if tag.With != nil {
 			for i := range tag.With.Pairs {
-				if desc, found := exprHasPropagationTarget(tag.With.Pairs[i].Value, macros); found {
+				if desc, found := exprHasPropagationTarget(tag.With.Pairs[i].Value, targets); found {
 					return desc, false, true
 				}
 			}
 		}
 	case syntax.TagFirstof:
 		if tag.Firstof != nil {
-			if desc, found := exprSliceHasPropagationTarget(tag.Firstof.Args, macros); found {
+			if desc, found := exprSliceHasPropagationTarget(tag.Firstof.Args, targets); found {
 				return desc, false, true
 			}
 		}
 	case syntax.TagCycle:
 		if tag.Cycle != nil {
-			if desc, found := exprSliceHasPropagationTarget(tag.Cycle.Args, macros); found {
+			if desc, found := exprSliceHasPropagationTarget(tag.Cycle.Args, targets); found {
 				return desc, false, true
 			}
 		}
 	case syntax.TagIf:
 		if tag.If != nil {
 			for i := range tag.If.Branches {
-				if desc, found := exprHasPropagationTarget(tag.If.Branches[i].Cond, macros); found {
+				if desc, found := exprHasPropagationTarget(tag.If.Branches[i].Cond, targets); found {
 					return desc, false, true
 				}
 			}
@@ -2244,80 +2294,80 @@ func tagAutoescapePropagationTarget(tag *syntax.TagNode, macros map[string]bool)
 	return "", false, false
 }
 
-func directPropagationTarget(expr *syntax.Expr, macros map[string]bool) (string, bool) {
+func directPropagationTarget(expr *syntax.Expr, targets map[string]bool) (string, bool) {
 	u := syntax.UnwrapParens(expr)
 	if u == nil || u.Kind != syntax.ExprVar || len(u.Parts) != 1 {
 		return "", false
 	}
-	if u.Ident.Val == "block" && u.Parts[0].Kind == syntax.VarPartField && u.Parts[0].IdentTok.Val == "Super" {
+	if targets["block"] && u.Ident.Val == "block" && u.Parts[0].Kind == syntax.VarPartField && u.Parts[0].IdentTok.Val == "Super" {
 		return "block.Super", true
 	}
-	if macros[u.Ident.Val] && u.Parts[0].Kind == syntax.VarPartCall {
+	if u.Ident.Val != "block" && targets[u.Ident.Val] && u.Parts[0].Kind == syntax.VarPartCall {
 		return fmt.Sprintf("macro %s()", u.Ident.Val), true
 	}
 	return "", false
 }
 
-func exprHasPropagationTarget(expr *syntax.Expr, macros map[string]bool) (string, bool) {
+func exprHasPropagationTarget(expr *syntax.Expr, targets map[string]bool) (string, bool) {
 	if expr == nil {
 		return "", false
 	}
 	switch expr.Kind {
 	case syntax.ExprVar:
-		return varExprHasPropagationTarget(expr, macros)
+		return varExprHasPropagationTarget(expr, targets)
 	case syntax.ExprFiltered:
-		if desc, ok := exprHasPropagationTarget(expr.Base, macros); ok {
+		if desc, ok := exprHasPropagationTarget(expr.Base, targets); ok {
 			return desc, true
 		}
 		for i := range expr.Filters {
-			if desc, ok := exprHasPropagationTarget(expr.Filters[i].Arg, macros); ok {
+			if desc, ok := exprHasPropagationTarget(expr.Filters[i].Arg, targets); ok {
 				return desc, true
 			}
 		}
 	case syntax.ExprLogicChain:
-		return exprSliceHasPropagationTarget(expr.Terms, macros)
+		return exprSliceHasPropagationTarget(expr.Terms, targets)
 	case syntax.ExprNot, syntax.ExprParen, syntax.ExprUnary:
-		return exprHasPropagationTarget(expr.Inner, macros)
+		return exprHasPropagationTarget(expr.Inner, targets)
 	case syntax.ExprRelChain:
-		return relChainHasPropagationTarget(expr, macros)
+		return relChainHasPropagationTarget(expr, targets)
 	case syntax.ExprBinary:
-		if desc, ok := exprHasPropagationTarget(expr.Left, macros); ok {
+		if desc, ok := exprHasPropagationTarget(expr.Left, targets); ok {
 			return desc, true
 		}
-		return exprHasPropagationTarget(expr.Right, macros)
+		return exprHasPropagationTarget(expr.Right, targets)
 	case syntax.ExprList:
-		return exprSliceHasPropagationTarget(expr.Elems, macros)
+		return exprSliceHasPropagationTarget(expr.Elems, targets)
 	case syntax.ExprString, syntax.ExprInt, syntax.ExprFloat, syntax.ExprBool:
 	default:
 	}
 	return "", false
 }
 
-func varExprHasPropagationTarget(expr *syntax.Expr, macros map[string]bool) (string, bool) {
-	if expr.Ident.Val == "block" && len(expr.Parts) > 0 &&
+func varExprHasPropagationTarget(expr *syntax.Expr, targets map[string]bool) (string, bool) {
+	if targets["block"] && expr.Ident.Val == "block" && len(expr.Parts) > 0 &&
 		expr.Parts[0].Kind == syntax.VarPartField && expr.Parts[0].IdentTok.Val == "Super" {
 		return "block.Super", true
 	}
-	if macros[expr.Ident.Val] && len(expr.Parts) > 0 && expr.Parts[0].Kind == syntax.VarPartCall {
+	if expr.Ident.Val != "block" && targets[expr.Ident.Val] && len(expr.Parts) > 0 && expr.Parts[0].Kind == syntax.VarPartCall {
 		return fmt.Sprintf("macro %s()", expr.Ident.Val), true
 	}
-	return varPartsHavePropagationTarget(expr.Parts, macros)
+	return varPartsHavePropagationTarget(expr.Parts, targets)
 }
 
-func varPartsHavePropagationTarget(parts []syntax.VarPart, macros map[string]bool) (string, bool) {
+func varPartsHavePropagationTarget(parts []syntax.VarPart, targets map[string]bool) (string, bool) {
 	for i := range parts {
 		part := &parts[i]
 		switch part.Kind {
 		case syntax.VarPartSubscript:
-			if desc, ok := exprHasPropagationTarget(part.Subscript, macros); ok {
+			if desc, ok := exprHasPropagationTarget(part.Subscript, targets); ok {
 				return desc, true
 			}
 		case syntax.VarPartCall:
-			if desc, ok := exprSliceHasPropagationTarget(part.Args, macros); ok {
+			if desc, ok := exprSliceHasPropagationTarget(part.Args, targets); ok {
 				return desc, true
 			}
 			for j := range part.NamedArgs {
-				if desc, ok := exprHasPropagationTarget(part.NamedArgs[j].Value, macros); ok {
+				if desc, ok := exprHasPropagationTarget(part.NamedArgs[j].Value, targets); ok {
 					return desc, true
 				}
 			}
@@ -2328,21 +2378,21 @@ func varPartsHavePropagationTarget(parts []syntax.VarPart, macros map[string]boo
 	return "", false
 }
 
-func relChainHasPropagationTarget(expr *syntax.Expr, macros map[string]bool) (string, bool) {
-	if desc, ok := exprHasPropagationTarget(expr.Left, macros); ok {
+func relChainHasPropagationTarget(expr *syntax.Expr, targets map[string]bool) (string, bool) {
+	if desc, ok := exprHasPropagationTarget(expr.Left, targets); ok {
 		return desc, true
 	}
 	for i := range expr.Links {
-		if desc, ok := exprHasPropagationTarget(expr.Links[i].Right, macros); ok {
+		if desc, ok := exprHasPropagationTarget(expr.Links[i].Right, targets); ok {
 			return desc, true
 		}
 	}
 	return "", false
 }
 
-func exprSliceHasPropagationTarget(exprs []*syntax.Expr, macros map[string]bool) (string, bool) {
+func exprSliceHasPropagationTarget(exprs []*syntax.Expr, targets map[string]bool) (string, bool) {
 	for _, e := range exprs {
-		if desc, ok := exprHasPropagationTarget(e, macros); ok {
+		if desc, ok := exprHasPropagationTarget(e, targets); ok {
 			return desc, true
 		}
 	}

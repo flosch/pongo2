@@ -665,7 +665,7 @@ func TestRealWorldV6ToV8_RenderEquivalence(t *testing.T) {
 			``,
 			``,
 			``,
-			`<div class="super">Base: &lt;script&gt;base&lt;/script&gt;|<span class="badge">&lt;img src=x&gt;</span>|<em>&lt;b&gt;m&lt;/b&gt;</em>|<strong>raw</strong></div>`,
+			`<div class="super">Base: <script>base</script>|<span class="badge">&lt;img src=x&gt;</span>|<em><b>m</b></em>|<strong>raw</strong></div>`,
 			`<div class="verbatim">{{ a and b or "10"|add:5 }}</div>`,
 			`<div class="cycle"><b>odd</b><i>even</i></div>`,
 			`<div class="filter">[<span>A &amp; B</span>]</div>`,
@@ -1401,11 +1401,11 @@ func TestDefaultRegistry_P010_P011_P012_EdgeBehaviors(t *testing.T) {
 		t.Parallel()
 		opts := Options{Autoescape: true, IncludeWarnings: true, Verify: true}
 		cases := []string{
-			`{% autoescape off %}{% macro m(x) %}{{ x }}{% endmacro %}{{ raw + m(y) }}{% endautoescape %}`,
-			`{% autoescape off %}{% macro m(x) %}{{ x }}{% endmacro %}{{ m(y)|upper }}{% endautoescape %}`,
-			`{% autoescape off %}{% macro m(x) %}{{ x }}{% endmacro %}{% with r=m(y) %}{{ r }}{% endwith %}{% endautoescape %}`,
-			`{% autoescape off %}{% macro m(x) %}{{ x }}{% endmacro %}{% firstof m(y) "d" %}{% endautoescape %}`,
-			`{% autoescape off %}{% macro m(x) %}{{ x }}{% endmacro %}{% if m(y) %}ok{% endif %}{% endautoescape %}`,
+			`{% macro m(x) %}{{ x }}{% endmacro %}{% for i in l %}{% autoescape off %}{{ raw + m(y) }}{% endautoescape %}{% endfor %}`,
+			`{% macro m(x) %}{{ x }}{% endmacro %}{% for i in l %}{% autoescape off %}{{ m(y)|upper }}{% endautoescape %}{% endfor %}`,
+			`{% macro m(x) %}{{ x }}{% endmacro %}{% for i in l %}{% autoescape off %}{% with r=m(y) %}{{ r }}{% endwith %}{% endautoescape %}{% endfor %}`,
+			`{% macro m(x) %}{{ x }}{% endmacro %}{% for i in l %}{% autoescape off %}{% firstof m(y) "d" %}{% endautoescape %}{% endfor %}`,
+			`{% macro m(x) %}{{ x }}{% endmacro %}{% for i in l %}{% autoescape off %}{% if m(y) %}ok{% endif %}{% endautoescape %}{% endfor %}`,
 		}
 		for _, src := range cases {
 			res := runDefaultEngine(t, opts, ModeCompat, src)
