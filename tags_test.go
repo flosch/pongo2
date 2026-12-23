@@ -2,6 +2,7 @@ package pongo2
 
 import (
 	"errors"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -1742,4 +1743,28 @@ func TestMacroRetainedPastScopeExitDoesNotPanicOrAliasPool(t *testing.T) {
 			t.Errorf("got %q, want %q (pooled ExecutionContext aliasing)", got, "SECRET_A")
 		}
 	})
+}
+
+// TestNestedIfchangedMemory verifies that nested ifchanged tags don't keep a
+// copy of the content per level.
+func TestNestedIfchangedMemory(t *testing.T) {
+	const depth, size = 200, 100_000
+	tpl, err := FromString(strings.Repeat("{% ifchanged %}", depth) + "{{ s }}{{ held() }}" + strings.Repeat("{% endifchanged %}", depth) + "{{ held() }}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var heap []uint64
+	held := func() string {
+		runtime.GC()
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		heap = append(heap, m.HeapAlloc)
+		return ""
+	}
+	if _, err := tpl.Execute(Context{"s": strings.Repeat("x", size), "held": held}); err != nil {
+		t.Fatal(err)
+	}
+	if limit := heap[0] + depth*size/4; heap[1] > limit {
+		t.Errorf("%d nested tags grow the heap from %d to %d bytes for %d bytes of content", depth, heap[0], heap[1], size)
+	}
 }
