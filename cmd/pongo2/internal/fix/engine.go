@@ -11,7 +11,9 @@ import (
 	"github.com/flosch/pongo2/cmd/pongo2/internal/syntax"
 )
 
-const maxPasses = 5
+// maxPasses limits how often a file is rewritten; each pass resolves at least
+// one more level of nested findings.
+const maxPasses = 100
 
 // ErrPromptRequired is returned when [Engine.Process] encounters a
 // [SeverityPrompt] finding under [ModeAsk] without [Options.CheckOnly] and no
@@ -50,7 +52,8 @@ type Result struct {
 	Aborted bool
 	// Applied lists every automatic and prompt finding accepted during processing.
 	Applied []AppliedFinding
-	// Warnings holds advisory SeverityWarn findings when Options.IncludeWarnings is true.
+	// Warnings holds advisory SeverityWarn findings when Options.IncludeWarnings is true,
+	// and always a note if the engine gave up with findings left.
 	Warnings []Finding
 	// SkippedPrompts holds SeverityPrompt findings skipped by mode or interactive choice.
 	SkippedPrompts []Finding
@@ -130,8 +133,7 @@ type passOutcome struct {
 }
 
 // Process parses src, runs all selected rules, resolves automatic and prompt
-// findings across convergence passes (up to 5 passes for conflicting or
-// cascading rewrites), and optionally verifies rewritten templates with
+// findings across convergence passes (for conflicting or cascading rewrites), and optionally verifies rewritten templates with
 // [VerifyV8].
 //
 // If an interactive prompt returns [DecisionQuit], Process aborts the file
@@ -153,6 +155,7 @@ func (e *Engine) Process(filename string, src []byte) (Result, error) {
 	fileNoOp := make(map[skipKey]Decision)
 	recordedNoOp := make(map[skipKey]bool)
 	finalHasUnfixedSyntax := false
+	converged := false
 
 	for pass := range maxPasses {
 		doc, err := syntax.Parse(filename, current)
@@ -181,6 +184,7 @@ func (e *Engine) Process(filename string, src []byte) (Result, error) {
 		res.Applied = append(res.Applied, outcome.applied...)
 
 		if len(outcome.edits.all) == 0 {
+			converged = true
 			break
 		}
 
@@ -197,6 +201,15 @@ func (e *Engine) Process(filename string, src []byte) (Result, error) {
 
 	res.Rewritten = current
 	res.Changed = !bytes.Equal(orig, current)
+	if !converged {
+		res.Warnings = append(res.Warnings, Finding{
+			RuleID:   "incomplete",
+			Category: categorySyntax,
+			Severity: SeverityWarn,
+			Pos:      syntax.Pos{Line: 1, Col: 1},
+			Summary:  fmt.Sprintf("Stopped after %d passes, findings may be left; run the command again on the result.", maxPasses),
+		})
+	}
 
 	if res.Changed && e.opts.Verify {
 		if err := VerifyV8(filename, current); err != nil {

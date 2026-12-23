@@ -46,6 +46,7 @@
 - **`pongo2 fix` (`autoescape-propagation`)**: Report macro calls and `block.Super` only where v6 really ignored the enclosing `{% autoescape %}` tag, i.e. with a loop, `{% with %}` or macro in between, instead of changing output that is the same in both versions.
 - **`pongo2` command (YAML merging)**: Merge mappings that have keys other than strings, such as port numbers, key by key with later files and `-D` instead of replacing them.
 - **`pongo2 fix` (diffs)**: Keep the carriage returns of CRLF files and quote special characters in file names so that `git apply` and `patch` accept the diffs.
+- **`pongo2 fix` (nested findings)**: Resolve findings nested more than five levels deep, and report a file whose findings can't all be resolved instead of stopping silently.
 
 ## v8.1.0
 

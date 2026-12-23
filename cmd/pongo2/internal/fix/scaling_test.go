@@ -3,6 +3,7 @@ package fix
 import (
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -67,6 +68,37 @@ func TestEditSetNear(t *testing.T) {
 		}
 		if touching != want || near > 4 {
 			t.Fatalf("near(%d) returned %d edits, %d touching; want at most 4, %d touching", pos, near, touching, want)
+		}
+	}
+}
+
+// TestProcessDeepNesting verifies that findings nested in others are all
+// resolved, however many passes that takes, or else reported.
+func TestProcessDeepNesting(t *testing.T) {
+	t.Parallel()
+	e, err := NewEngine(DefaultRegistry(), Options{Autoescape: true}, ModeCompat, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	process := func(src []byte) Result {
+		res, err := e.Process("t.html", src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	for _, tt := range []struct {
+		depth          int
+		wantIncomplete bool
+	}{{12, false}, {maxPasses + 10, true}} {
+		src := "{{ " + strings.Repeat("f(", tt.depth) + "a" + strings.Repeat(" or b)", tt.depth) + " }}"
+		res := process([]byte(src))
+		incomplete := slices.ContainsFunc(res.Warnings, func(f Finding) bool { return f.RuleID == "incomplete" })
+		if incomplete != tt.wantIncomplete {
+			t.Errorf("depth %d: incomplete = %v, want %v", tt.depth, incomplete, tt.wantIncomplete)
+		}
+		if changes := process(res.Rewritten).Changed; changes != tt.wantIncomplete {
+			t.Errorf("depth %d: a second run changes the result = %v, want %v", tt.depth, changes, tt.wantIncomplete)
 		}
 	}
 }
