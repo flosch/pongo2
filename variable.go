@@ -807,6 +807,15 @@ func (vr *variableResolver) resolveIdentifier(current reflect.Value, part *varia
 	}
 }
 
+// subscriptIndex converts v to an index, unless it isn't a number.
+func subscriptIndex(v *Value) (int, bool) {
+	if v.IsFloat() {
+		return v.Integer(), true
+	}
+	n, ok := exactInt64(v)
+	return int(n), ok && int64(int(n)) == n
+}
+
 // resolveSubscript resolves a subscript access (e.g., foo[bar]).
 func (vr *variableResolver) resolveSubscript(
 	ctx *ExecutionContext,
@@ -821,10 +830,14 @@ func (vr *variableResolver) resolveSubscript(
 
 	switch current.Kind() {
 	case reflect.String:
-		return resolveStringIndex(ctx, current.String(), sv.Integer())
+		si, ok := subscriptIndex(sv)
+		if !ok {
+			return reflect.Value{}, true, nil
+		}
+		return resolveStringIndex(ctx, current.String(), si)
 	case reflect.Array, reflect.Slice:
-		si := sv.Integer()
-		if si >= 0 && current.Len() > si {
+		si, ok := subscriptIndex(sv)
+		if ok && si >= 0 && current.Len() > si {
 			return current.Index(si), false, nil
 		}
 		return reflect.Value{}, true, nil

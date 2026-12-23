@@ -1142,3 +1142,24 @@ func TestPongo2MetaAndContextUpdateImmutable(t *testing.T) {
 	}()
 	wg.Wait()
 }
+
+// TestSubscriptNeedsIndex verifies that only numbers select list items and
+// characters.
+func TestSubscriptNeedsIndex(t *testing.T) {
+	ctx := Context{"l": []string{"a", "b"}, "s": "xy", "one": "1", "f": 1.0, "nothing": nil}
+	for src, want := range map[string]string{
+		"{{ l[undef] }}|{{ l[nothing] }}|{{ s[undef] }}": "||",
+		`{{ l["foo"] }}|{{ s["foo"] }}|{{ l[""] }}`:      "||",
+		"{{ l[l] }}|{{ l[true] }}":                       "|",
+		"{{ l[0] }}{{ l[1] }}{{ s[1] }}{{ l[2] }}":       "aby",
+		"{{ l[one] }}{{ l[f] }}{{ l[-1] }}":              "bb",
+	} {
+		tpl, err := FromString(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := tpl.Execute(ctx); err != nil || got != want {
+			t.Errorf("%s = %q (%v), want %q", src, got, err, want)
+		}
+	}
+}
