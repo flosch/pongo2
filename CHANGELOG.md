@@ -13,6 +13,7 @@
 ### Bug Fixes
 
 - **`in` operator**: Evaluate `undefined in "text"` to false; a missing variable was treated as the empty string, which every string contains.
+- **`pongo2 fix` (argument lists)**: Keep every variable in front of a parenthesized `{% firstof %}`, `{% cycle %}` or similar argument from being parsed as a call, and rewrite `|add` on signed values without moving the sign.
 
 ## v8.1.0
 

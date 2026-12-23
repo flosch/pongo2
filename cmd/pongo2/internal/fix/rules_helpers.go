@@ -20,34 +20,37 @@ func guardPrevTagArgEditsFromCtx(wctx syntax.WalkContext, targetStart int) []Edi
 	return guardPrevTagArgEdits(owner.Tag, targetStart)
 }
 
+// guardPrevTagArgEdits is guardPrevTagArgEditsFromCtx for the arguments of tag.
 func guardPrevTagArgEdits(tag *syntax.TagNode, targetStart int) []Edit {
 	args := multiArgTagExprs(tag)
 	for i := 1; i < len(args); i++ {
 		if args[i] == nil || args[i].Span.Start != targetStart {
 			continue
 		}
-		prev := args[i-1]
-		if prev == nil || !endsInCallableVar(prev) {
-			return nil
+		// The parentheses around an argument need the same guard in turn.
+		var edits []Edit
+		for j := i - 1; j >= 0 && endsInCallableVar(args[j]); j-- {
+			prev := args[j]
+			edits = append(edits,
+				Edit{
+					Span:      syntax.Span{Start: prev.Span.Start, End: prev.Span.Start},
+					NewText:   "(",
+					Scope:     prev.Span,
+					Side:      SideOpen,
+					Layer:     LayerTag,
+					GuardSpan: prev.Span,
+				},
+				Edit{
+					Span:      syntax.Span{Start: prev.Span.End, End: prev.Span.End},
+					NewText:   ")",
+					Scope:     prev.Span,
+					Side:      SideClose,
+					Layer:     LayerTag,
+					GuardSpan: prev.Span,
+				},
+			)
 		}
-		return []Edit{
-			{
-				Span:      syntax.Span{Start: prev.Span.Start, End: prev.Span.Start},
-				NewText:   "(",
-				Scope:     prev.Span,
-				Side:      SideOpen,
-				Layer:     LayerTag,
-				GuardSpan: prev.Span,
-			},
-			{
-				Span:      syntax.Span{Start: prev.Span.End, End: prev.Span.End},
-				NewText:   ")",
-				Scope:     prev.Span,
-				Side:      SideClose,
-				Layer:     LayerTag,
-				GuardSpan: prev.Span,
-			},
-		}
+		return edits
 	}
 	return nil
 }
