@@ -147,7 +147,7 @@ func TestSyntaxRules_AutoAndPromptRewrites(t *testing.T) {
 			checkIdempot: true,
 		},
 		{
-			name:         "empty filter tag with trim markers prompts and compat unwraps",
+			name:         "empty filter tag with trim markers unwraps",
 			ruleID:       "empty-filter-tag",
 			mode:         ModeCompat,
 			src:          "pre{%- filter %}hello{% endfilter -%}post",
@@ -156,13 +156,31 @@ func TestSyntaxRules_AutoAndPromptRewrites(t *testing.T) {
 			checkIdempot: true,
 		},
 		{
-			name:         "empty filter tag with trim markers skipped in safe mode",
+			name:         "empty filter tag with trim markers removes the trimmed whitespace",
 			ruleID:       "empty-filter-tag",
 			mode:         ModeSafe,
-			src:          "pre{%- filter %}hello{% endfilter %}post",
-			want:         "pre{%- filter %}hello{% endfilter %}post",
-			wantChanged:  false,
-			checkIdempot: false,
+			src:          "pre \t{%- filter -%}\r\n hello\n{%- endfilter -%} post",
+			want:         "prehellopost",
+			wantChanged:  true,
+			checkIdempot: true,
+		},
+		{
+			name:         "empty filter tag keeps whitespace without trim markers",
+			ruleID:       "empty-filter-tag",
+			mode:         ModeSafe,
+			src:          "pre {% filter -%} hello {% endfilter %} post",
+			want:         "pre hello  post",
+			wantChanged:  true,
+			checkIdempot: true,
+		},
+		{
+			name:         "empty filter tag trims a blank body once",
+			ruleID:       "empty-filter-tag",
+			mode:         ModeSafe,
+			src:          "a {%- filter -%} \n {%- endfilter -%} b",
+			want:         "ab",
+			wantChanged:  true,
+			checkIdempot: true,
 		},
 		{
 			name:         "filter trailing pipe removed",
@@ -203,7 +221,7 @@ func TestSyntaxRules_AutoAndPromptRewrites(t *testing.T) {
 			checkIdempot: true,
 		},
 		{
-			name:         "empty firstof with trim marker prompts and compat removes",
+			name:         "empty firstof with trim markers removed",
 			ruleID:       "empty-firstof-tag",
 			mode:         ModeCompat,
 			src:          "a{%- firstof -%}b",
@@ -212,13 +230,13 @@ func TestSyntaxRules_AutoAndPromptRewrites(t *testing.T) {
 			checkIdempot: true,
 		},
 		{
-			name:         "empty firstof with trim marker skipped in safe mode",
+			name:         "empty firstof tags with trim markers remove the trimmed whitespace",
 			ruleID:       "empty-firstof-tag",
 			mode:         ModeSafe,
-			src:          "a{%- firstof %}b",
-			want:         "a{%- firstof %}b",
-			wantChanged:  false,
-			checkIdempot: false,
+			src:          "a {%- firstof %} b {%- firstof -%} {%- firstof -%}\n c",
+			want:         "a bc",
+			wantChanged:  true,
+			checkIdempot: true,
 		},
 		{
 			name:         "non-empty firstof unchanged",
@@ -414,6 +432,26 @@ func TestSyntaxRules_AutoAndPromptRewrites(t *testing.T) {
 				assertRulesIdempotent(t, rules, o, checkMode, res.Rewritten)
 			}
 		})
+	}
+}
+
+// TestRemovedTagsTrimBlocks verifies that removing a tag also removes the
+// whitespace that v6 trimmed because of TrimBlocks and LStripBlocks.
+func TestRemovedTagsTrimBlocks(t *testing.T) {
+	t.Parallel()
+	const src = "a\n  {% filter %}\n b\n  {% endfilter %}\nc {% firstof %}\nd {% if x %}1{% else %}2 {%- elif y %}3{% endif %}"
+	for _, tt := range []struct {
+		opts Options
+		want string
+	}{
+		{Options{}, "a\n  \n b\n  \nc \nd {% if x %}1{% else %}2{% endif %}"},
+		{Options{TrimBlocks: true}, "a\n   b\n  c d {% if x %}1{% else %}2{% endif %}"},
+		{Options{LStripBlocks: true}, "a\n\n b\n\nc\nd {% if x %}1{% else %}2{% endif %}"},
+	} {
+		res := runRules(t, syntaxRules(), tt.opts, ModeCompat, nil, src)
+		if got := string(res.Rewritten); got != tt.want {
+			t.Errorf("TrimBlocks=%v, LStripBlocks=%v:\ngot  %q\nwant %q", tt.opts.TrimBlocks, tt.opts.LStripBlocks, got, tt.want)
+		}
 	}
 }
 

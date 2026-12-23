@@ -1,6 +1,7 @@
 package fix
 
 import (
+	"bytes"
 	"fmt"
 
 	"github.com/flosch/pongo2/cmd/pongo2/internal/syntax"
@@ -142,7 +143,7 @@ func checkEmptyFilterTag(doc *syntax.Document, opts Options) []Finding {
 		ft := tag.Filter
 
 		if len(ft.Filters) == 0 && ft.TrailingPipe == nil {
-			findings = append(findings, buildEmptyFilterFinding(node, tag, ft))
+			findings = append(findings, buildEmptyFilterFinding(doc.Source, node, tag, ft, opts))
 			return
 		}
 
@@ -172,55 +173,32 @@ func checkEmptyFilterTag(doc *syntax.Document, opts Options) []Finding {
 	return findings
 }
 
-func buildEmptyFilterFinding(node *syntax.Node, tag *syntax.TagNode, ft *syntax.FilterTag) Finding {
-	edits := []Edit{
-		{
-			Span:    tag.OpenTag.Span,
-			NewText: "",
-			Scope:   node.Span,
-			Side:    SideReplace,
-			Layer:   LayerTag,
-		},
-		{
-			Span:    ft.EndTag.Span,
-			NewText: "",
-			Scope:   node.Span,
-			Side:    SideReplace,
-			Layer:   LayerTag,
-		},
-	}
-
-	hasTrim := hasTagHeaderMarker(tag.OpenTag) || hasEndTagMarker(ft.EndTag)
-	if !hasTrim {
-		return Finding{
-			RuleID:    "empty-filter-tag",
-			Category:  categorySyntax,
-			Severity:  SeverityAuto,
-			Span:      tag.OpenTag.Span,
-			Summary:   "Empty {% filter %} tag is a parse error in v8; unwrap and keep its body.",
-			LongHelp:  "In v6, {% filter %}body{% endfilter %} rendered body unchanged. In v8, the filter tag requires at least one filter name.",
-			AutoEdits: edits,
-		}
-	}
-
+// buildEmptyFilterFinding builds the finding that unwraps a {% filter %} block
+// without filters.
+func buildEmptyFilterFinding(src []byte, node *syntax.Node, tag *syntax.TagNode, ft *syntax.FilterTag, opts Options) Finding {
+	openSpan := withTrimmedSpace(src, tag.OpenTag.OpenTok, tag.OpenTag.CloseTok, 0, opts)
+	endSpan := withTrimmedSpace(src, ft.EndTag.OpenTok, ft.EndTag.CloseTok, openSpan.End, opts)
 	return Finding{
 		RuleID:   "empty-filter-tag",
 		Category: categorySyntax,
-		Severity: SeverityPrompt,
-		Span:     node.Span,
-		Summary:  "Empty {% filter %} tag with whitespace trim markers is a parse error in v8.",
-		LongHelp: "Removing the empty {% filter %}/{% endfilter %} tags also removes their '-'/'+' whitespace trim markers, which can change adjacent whitespace. Choose whether to unwrap the tags or leave them for manual whitespace adjustment.",
-		Choices: []Choice{
+		Severity: SeverityAuto,
+		Span:     tag.OpenTag.Span,
+		Summary:  "Empty {% filter %} tag is a parse error in v8; unwrap and keep its body.",
+		LongHelp: "In v6, {% filter %}body{% endfilter %} rendered body unchanged. In v8, the filter tag requires at least one filter name. Whitespace that the tags trimmed is removed with them.",
+		AutoEdits: []Edit{
 			{
-				Key:         ChoiceCompat,
-				Label:       "Remove empty filter and endfilter tags (drops trim markers)",
-				Description: "Unwraps the block body and removes both tags.",
-				Edits:       edits,
+				Span:    openSpan,
+				NewText: "",
+				Scope:   node.Span,
+				Side:    SideReplace,
+				Layer:   LayerTag,
 			},
 			{
-				Key:         ChoiceSkip,
-				Label:       "Leave unchanged for manual whitespace adjustment",
-				Description: "Keeps the tags so you can adjust surrounding whitespace manually.",
+				Span:    endSpan,
+				NewText: "",
+				Scope:   node.Span,
+				Side:    SideReplace,
+				Layer:   LayerTag,
 			},
 		},
 	}
@@ -236,47 +214,20 @@ func checkEmptyFirstofTag(doc *syntax.Document, opts Options) []Finding {
 			return
 		}
 
-		edits := []Edit{{
-			Span:    node.Span,
-			NewText: "",
-			Scope:   node.Span,
-			Side:    SideReplace,
-			Layer:   LayerTag,
-		}}
-
-		if !hasTagHeaderMarker(node.Tag.OpenTag) {
-			findings = append(findings, Finding{
-				RuleID:    "empty-firstof-tag",
-				Category:  categorySyntax,
-				Severity:  SeverityAuto,
-				Span:      node.Span,
-				Summary:   "Empty {% firstof %} tag is a parse error in v8; remove it.",
-				LongHelp:  "In v6, {% firstof %} with no arguments emitted nothing. In v8, {% firstof %} requires at least one argument.",
-				AutoEdits: edits,
-			})
-			return
-		}
-
 		findings = append(findings, Finding{
 			RuleID:   "empty-firstof-tag",
 			Category: categorySyntax,
-			Severity: SeverityPrompt,
+			Severity: SeverityAuto,
 			Span:     node.Span,
-			Summary:  "Empty {% firstof %} tag with whitespace trim markers is a parse error in v8.",
-			LongHelp: "Removing this empty {% firstof %} tag also drops its '-'/'+' whitespace trim markers, which may affect surrounding whitespace.",
-			Choices: []Choice{
-				{
-					Key:         ChoiceCompat,
-					Label:       "Remove empty firstof tag (drops trim markers)",
-					Description: "Deletes the empty {% firstof %} tag.",
-					Edits:       edits,
-				},
-				{
-					Key:         ChoiceSkip,
-					Label:       "Leave unchanged for manual whitespace adjustment",
-					Description: "Keeps the tag for manual editing.",
-				},
-			},
+			Summary:  "Empty {% firstof %} tag is a parse error in v8; remove it.",
+			LongHelp: "In v6, {% firstof %} with no arguments emitted nothing. In v8, {% firstof %} requires at least one argument. Whitespace that the tag trimmed is removed with it.",
+			AutoEdits: []Edit{{
+				Span:    withTrimmedSpace(doc.Source, node.Tag.OpenTag.OpenTok, node.Tag.OpenTag.CloseTok, 0, opts),
+				NewText: "",
+				Scope:   node.Span,
+				Side:    SideReplace,
+				Layer:   LayerTag,
+			}},
 		})
 	}, nil)
 	return findings
@@ -329,8 +280,9 @@ func checkIfBranchOrder(doc *syntax.Document, opts Options) []Finding {
 			}
 			branchSpan := syntax.Span{Start: branchStart, End: branchEnd}
 
+			trimmed := withTrimmedSpace(doc.Source, branch.Tag.OpenTok, branch.Tag.CloseTok, ifTag.Branches[i-1].Tag.Span.End, opts)
 			deleteEdit := Edit{
-				Span:    branchSpan,
+				Span:    syntax.Span{Start: trimmed.Start, End: branchEnd},
 				NewText: "",
 				Scope:   node.Span,
 				Side:    SideReplace,
@@ -570,12 +522,26 @@ func checkIncludeEmptyWith(doc *syntax.Document, opts Options) []Finding {
 	return findings
 }
 
-func hasTagHeaderMarker(h syntax.TagHeader) bool {
-	return h.OpenTok.Marker != 0 || h.CloseTok.Marker != 0
-}
-
-func hasEndTagMarker(e syntax.EndTag) bool {
-	return e.OpenTok.Marker != 0 || e.CloseTok.Marker != 0
+// withTrimmedSpace returns the span of the tag between openTok and closeTok with
+// the whitespace around it that pongo2 v6 trimmed because of the tag, but
+// nothing before minStart.
+func withTrimmedSpace(src []byte, openTok, closeTok syntax.Token, minStart int, opts Options) syntax.Span {
+	const spaceChars = " \n\r\t"
+	start, end := openTok.Span.Start, closeTok.Span.End
+	before, after := src[min(minStart, start):start], src[end:]
+	switch {
+	case openTok.Marker == '-':
+		start -= len(before) - len(bytes.TrimRight(before, spaceChars))
+	case opts.LStripBlocks:
+		start -= len(before) - len(bytes.TrimRight(before, " \t"))
+	}
+	switch {
+	case closeTok.Marker == '-':
+		end += len(after) - len(bytes.TrimLeft(after, spaceChars))
+	case opts.TrimBlocks && bytes.HasPrefix(after, []byte("\n")):
+		end++
+	}
+	return syntax.Span{Start: start, End: end}
 }
 
 func isHorizSpace(b byte) bool {
