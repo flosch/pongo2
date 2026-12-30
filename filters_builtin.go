@@ -112,6 +112,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"golang.org/x/text/cases"
+	"golang.org/x/text/language"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -3302,20 +3304,33 @@ func filterTitle(in *Value, param *Value) (*Value, error) {
 	s := in.String()
 
 	// Titlecase: capitalize the first letter after any non-alphanumeric character.
-	// This matches Python's str.title() behavior.
-	runes := []rune(s)
+	// Use Unicode titlecase mappings (including SpecialCasing such as ß -> Ss
+	// and ﬁ -> Fi) for non-ASCII word-initial runes to match Python's str.title().
+	var b strings.Builder
+	b.Grow(len(s))
 	capitalizeNext := true
-	for i, r := range runes {
+	var titleCaser cases.Caser
+	titleCaserReady := false
+	for _, r := range s {
 		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			b.WriteRune(r)
 			capitalizeNext = true
 		} else if capitalizeNext {
-			runes[i] = unicode.ToUpper(r)
+			if r < utf8.RuneSelf {
+				b.WriteRune(unicode.ToUpper(r))
+			} else {
+				if !titleCaserReady {
+					titleCaser = cases.Title(language.Und)
+					titleCaserReady = true
+				}
+				b.WriteString(titleCaser.String(string(r)))
+			}
 			capitalizeNext = false
 		} else {
-			runes[i] = unicode.ToLower(r)
+			b.WriteRune(unicode.ToLower(r))
 		}
 	}
-	result := string(runes)
+	result := b.String()
 
 	// Fix apostrophe case: "It'S" -> "It's" (Django regex: ([a-z])'([A-Z]))
 	result = reTitleApostrophe.ReplaceAllStringFunc(result, func(m string) string {

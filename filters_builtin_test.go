@@ -2794,6 +2794,42 @@ func TestFilterTitleNonString(t *testing.T) {
 	}
 }
 
+// TestFilterTitleUnicodeTitlecase ensures word-initial runes use Unicode
+// titlecase and SpecialCasing mappings like Python's str.title().
+func TestFilterTitleUnicodeTitlecase(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string
+	}{
+		{"ß", "Ss"},
+		{"hello ß", "Hello Ss"},
+		{"straße", "Straße"},
+		{"ﬁle", "File"},
+		{"ﬂower", "Flower"},
+		{"ﬃce", "Ffice"},
+		{"ﬄ", "Ffl"},
+		{"ǆaba", "ǅaba"},
+		{"ǄABA", "ǅaba"},
+		{"ǉubav", "ǈubav"},
+		{"ǌiva", "ǋiva"},
+		{"ǳ", "ǲ"},
+		{"café's", "Café's"},
+		{"it's 1st", "It's 1st"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			got, err := filterTitle(AsValue(tt.input), nil)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got.String() != tt.want {
+				t.Errorf("filterTitle(%q) = %q, want %q", tt.input, got.String(), tt.want)
+			}
+		})
+	}
+}
+
 // TestFilterGetdigitEdgeCases tests get_digit edge cases
 func TestFilterGetdigitEdgeCases(t *testing.T) {
 	tests := []struct {
