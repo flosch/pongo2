@@ -6159,3 +6159,38 @@ func TestFilterStriptagsUnclosedComments(t *testing.T) {
 		})
 	}
 }
+
+// TestFilterUrlizeTrailingPunctuation ensures that punctuation which ends a
+// sentence or closes a bracket is not made part of the link.
+func TestFilterUrlizeTrailingPunctuation(t *testing.T) {
+	link := func(href, title string) string {
+		return `<a href="` + href + `" rel="nofollow">` + title + `</a>`
+	}
+	tests := []struct{ input, want string }{
+		{
+			"See www.example.com.",
+			"See " + link("https://www.example.com", "www.example.com") + ".",
+		},
+		{
+			"http://example.com/a, then more",
+			link("http://example.com/a", "http://example.com/a") + ", then more",
+		},
+		{
+			"(see http://example.com/a).",
+			"(see " + link("http://example.com/a", "http://example.com/a") + ").",
+		},
+		{
+			"http://example.com/a_(b)",
+			link("http://example.com/a_(b)", "http://example.com/a_(b)"),
+		},
+	}
+	for _, tt := range tests {
+		got, err := filterUrlize(AsValue(tt.input), nil)
+		if err != nil {
+			t.Fatalf("urlize(%q): %v", tt.input, err)
+		}
+		if got.String() != tt.want {
+			t.Errorf("urlize(%q) = %q, want %q", tt.input, got.String(), tt.want)
+		}
+	}
+}
