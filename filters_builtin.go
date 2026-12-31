@@ -2230,6 +2230,8 @@ var (
 	// Email regex matches dotted/plus/hyphenated local parts and multi-label domains
 	// at start of text or after whitespace.
 	filterUrlizeEmailRegexp = regexp.MustCompile(`(?:^|\s)[0-9A-Za-z._%+\-]+@[0-9A-Za-z\-]+(?:\.[0-9A-Za-z\-]+)+`)
+	// An HTML entity at the end of a URL, whose ";" must stay with it.
+	filterUrlizeEntityRegexp = regexp.MustCompile(`&#?[0-9A-Za-z]+;$`)
 )
 
 // filterUrlizeHelper turns URLs and email addresses in input into links. Link
@@ -2414,6 +2416,24 @@ func urlizeTextWrite(b *valueLimitBuilder, input string, escapeTitle, escapeText
 	return urlizeEmailsWrite(b, input[last:], escapeText, trunc, remLimit)
 }
 
+// urlizeTrailingLen returns how many bytes at the end of url belong to the
+// sentence around it: punctuation, and closing brackets that were never opened.
+func urlizeTrailingLen(url string) int {
+	end := len(url)
+	for end > 0 {
+		switch c := url[end-1]; {
+		case strings.IndexByte(".,:!", c) >= 0:
+		case c == ';' && !filterUrlizeEntityRegexp.MatchString(url[:end]):
+		case c == ')' && strings.Count(url[:end], ")") > strings.Count(url[:end], "("):
+		case c == ']' && strings.Count(url[:end], "]") > strings.Count(url[:end], "["):
+		default:
+			return len(url) - end
+		}
+		end--
+	}
+	return len(url)
+}
+
 // urlizeURLWrite renders a matched URL (preserving any leading whitespace) as a link into b.
 func urlizeURLWrite(b *valueLimitBuilder, rawURL string, escapeTitle bool, trunc int) error {
 	trimStart := 0
@@ -2422,6 +2442,8 @@ func urlizeURLWrite(b *valueLimitBuilder, rawURL string, escapeTitle bool, trunc
 	}
 	prefix := rawURL[:trimStart]
 	rawURL = rawURL[trimStart:]
+	cut := len(rawURL) - urlizeTrailingLen(rawURL)
+	rawURL, trailing := rawURL[:cut], rawURL[cut:]
 
 	href := urlQuote(rawURL, filterIRIChars)
 	if _, err := b.WriteString(prefix); err != nil {
@@ -2445,7 +2467,10 @@ func urlizeURLWrite(b *valueLimitBuilder, rawURL string, escapeTitle bool, trunc
 	if err := writeHTMLSegment(b, title, escapeTitle); err != nil {
 		return err
 	}
-	_, err := b.WriteString(`</a>`)
+	if _, err := b.WriteString(`</a>`); err != nil {
+		return err
+	}
+	_, err := b.WriteString(trailing)
 	return err
 }
 
