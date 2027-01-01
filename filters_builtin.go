@@ -3712,6 +3712,8 @@ func isLeapYear(year int) bool {
 //
 // For a list of maps, this sorts by the value of the specified key.
 // For a list of structs, this sorts by the specified field name.
+// A dotted key such as "author.age" sorts by the nested value, and an
+// integer key sorts a list of lists by that index, like Django.
 func filterDictsort(in *Value, param *Value) (*Value, error) {
 	return dictsortHelper(in, param, false)
 }
@@ -3741,6 +3743,45 @@ func (d dictsortItems) Less(i, j int) bool {
 	return compareValuesLess(d.entries[i].sortBy, d.entries[j].sortBy)
 }
 
+// dictsortKey resolves the dictsort argument against an item the way
+// Django resolves it as a template lookup: a dotted argument such as
+// "author.age" walks nested maps and structs, and a numeric argument
+// (or numeric segment) indexes into a list, so a list of lists can be
+// sorted by element. An exact key match wins over the dotted walk, so
+// maps that literally contain a dotted key keep sorting by it. It
+// returns nil when any step of the lookup is missing.
+func dictsortKey(item, param *Value) *Value {
+	if item.IsMap() || item.IsStruct() {
+		if sortVal := item.GetItem(param); !sortVal.IsNil() {
+			return sortVal
+		}
+	}
+
+	if !param.IsString() && !param.IsInteger() {
+		return nil
+	}
+
+	cur := item
+	for _, segment := range strings.Split(param.String(), ".") {
+		switch {
+		case cur.IsMap() || cur.IsStruct():
+			cur = cur.GetItem(AsValue(segment))
+		case cur.IsSliceOrArray():
+			idx, err := strconv.Atoi(segment)
+			if err != nil {
+				return nil
+			}
+			cur = cur.Index(idx)
+		default:
+			return nil
+		}
+		if cur.IsNil() {
+			return nil
+		}
+	}
+	return cur
+}
+
 func dictsortHelper(in *Value, param *Value, reverse bool) (*Value, error) {
 	if !in.IsSliceOrArray() {
 		return in, nil
@@ -3762,11 +3803,8 @@ func dictsortHelper(in *Value, param *Value, reverse bool) (*Value, error) {
 
 		// Get the sort key value using Value methods
 		sortBy := AsValue("")
-		if item.IsMap() || item.IsStruct() {
-			sortVal := item.GetItem(param)
-			if !sortVal.IsNil() {
-				sortBy = sortVal
-			}
+		if sortVal := dictsortKey(item, param); sortVal != nil && !sortVal.IsNil() {
+			sortBy = sortVal
 		}
 
 		items.entries = append(items.entries, struct {
