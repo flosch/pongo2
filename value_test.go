@@ -3,6 +3,7 @@ package pongo2
 import (
 	"fmt"
 	"math"
+	"strings"
 	"testing"
 	"time"
 )
@@ -1256,5 +1257,54 @@ func TestSortTimesAcrossZones(t *testing.T) {
 		if got, err := tpl.Execute(ctx); err != nil || got != want {
 			t.Errorf("%s = %q (%v), want %q", src, got, err, want)
 		}
+	}
+}
+
+func TestValueStringSliceBoundaries(t *testing.T) {
+	tests := []struct {
+		name          string
+		input, output string
+		start, end    int
+	}{
+		{"negative bounds", "aé日", "", -4, -1},
+		{"single multibyte character", "aé日", "é", 1, 2},
+		{"equal bounds", "aé日", "", 1, 1},
+		{"reversed bounds", "aé日", "", 2, 1},
+		{"end beyond the input", "aé日", "é日", 1, 10},
+		{"start beyond the input", "aé日", "", 10, 20},
+		{"empty input", "", "", 0, 1},
+		{"replacement per invalid byte", "a\xff\xfeé", "\uFFFD\uFFFD", 1, 3},
+		{"valid selection in otherwise invalid input", "\xffé日\xfe", "é日", 1, 3},
+		{"original replacement character", "a\uFFFD日", "\uFFFD", 1, 2},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got := AsValue(test.input).Slice(test.start, test.end).String()
+			if got != test.output {
+				t.Fatalf("got %q, want %q", got, test.output)
+			}
+		})
+	}
+}
+
+func BenchmarkValueStringSlice(b *testing.B) {
+	for _, test := range []struct {
+		name       string
+		input      string
+		start, end int
+	}{
+		{"short ASCII", "abcdef", 1, 4},
+		{"large prefix", strings.Repeat("abcé日", 4096), 10, 20},
+		{"large suffix", strings.Repeat("abcé日", 4096), 20470, 20480},
+		{"full Unicode", strings.Repeat("abcé日", 4096), 0, 20480},
+	} {
+		b.Run(test.name, func(b *testing.B) {
+			value := AsValue(test.input)
+			b.ReportAllocs()
+			for b.Loop() {
+				_ = value.Slice(test.start, test.end)
+			}
+		})
 	}
 }
