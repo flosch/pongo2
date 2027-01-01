@@ -606,36 +606,40 @@ func (v *Value) Slice(i, j int) *Value {
 		}
 		return AsValue(rv.Slice(i, j).Interface())
 	case reflect.String:
-		i = max(i, 0)
-		if j <= i {
-			return AsValue("")
-		}
-
-		s := rv.String()
-		start, end := len(s), len(s)
-		index := 0
-		for offset := range s {
-			if index == j {
-				end = offset
-				break
-			}
-			if index == i {
-				start = offset
-			}
-			index++
-		}
-
-		selected := s[start:end]
-		if !utf8.ValidString(selected) {
-			// Keep the same replacement-rune behavior as converting the full input.
-			return AsValue(string([]rune(selected)))
-		}
-		// A small result should not hold the entire input in memory.
-		return AsValue(strings.Clone(selected))
+		return AsValue(sliceRunes(rv.String(), i, j))
 	default:
 		logf("Value.Slice() not available for type: %s\n", rv.Kind().String())
 		return valueNil
 	}
+}
+
+// sliceRunes returns the rune range [i, j), clamped to the input.
+func sliceRunes(s string, i, j int) string {
+	i = max(i, 0)
+	if j <= i {
+		return ""
+	}
+
+	start, end := len(s), len(s)
+	index := 0
+	for offset := range s {
+		if index == j {
+			end = offset
+			break
+		}
+		if index == i {
+			start = offset
+		}
+		index++
+	}
+
+	selected := s[start:end]
+	if !utf8.ValidString(selected) {
+		// Keep the same replacement-rune behavior as converting the full input.
+		return string([]rune(selected))
+	}
+	// A small result should not hold the entire input in memory.
+	return strings.Clone(selected)
 }
 
 // Index gets the i-th item of an array, slice or string. Otherwise
