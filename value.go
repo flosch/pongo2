@@ -606,13 +606,32 @@ func (v *Value) Slice(i, j int) *Value {
 		}
 		return AsValue(rv.Slice(i, j).Interface())
 	case reflect.String:
-		runes := []rune(rv.String())
-		length := len(runes)
 		i = max(i, 0)
-		j = max(j, i)
-		j = min(j, length)
-		i = min(i, j)
-		return AsValue(string(runes[i:j]))
+		if j <= i {
+			return AsValue("")
+		}
+
+		s := rv.String()
+		start, end := len(s), len(s)
+		index := 0
+		for offset := range s {
+			if index == j {
+				end = offset
+				break
+			}
+			if index == i {
+				start = offset
+			}
+			index++
+		}
+
+		selected := s[start:end]
+		if !utf8.ValidString(selected) {
+			// Keep the same replacement-rune behavior as converting the full input.
+			return AsValue(string([]rune(selected)))
+		}
+		// A small result should not hold the entire input in memory.
+		return AsValue(strings.Clone(selected))
 	default:
 		logf("Value.Slice() not available for type: %s\n", rv.Kind().String())
 		return valueNil
